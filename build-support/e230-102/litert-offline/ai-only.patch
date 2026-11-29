@@ -1,5 +1,4 @@
 diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
-index caeaffc..f32256b 100644
 --- a/android/app/src/main/AndroidManifest.xml
 +++ b/android/app/src/main/AndroidManifest.xml
 @@ -23,6 +23,7 @@
@@ -10,6 +9,19 @@ index caeaffc..f32256b 100644
    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
    <uses-permission android:name="android.permission.ACCESS_LOCATION_EXTRA_COMMANDS" />
+@@ -59,6 +60,12 @@
+ 
+   <queries>
++    <intent>
++      <action android:name="android.speech.RecognitionService"/>
++    </intent>
++    <intent>
++      <action android:name="android.speech.action.RECOGNIZE_SPEECH"/>
++    </intent>
+     <intent>
+       <action android:name="android.intent.action.TTS_SERVICE"/>
+     </intent>
+     <intent>
 diff --git a/android/app/src/main/java/app/organicmaps/search/SearchAdapter.java b/android/app/src/main/java/app/organicmaps/search/SearchAdapter.java
 index e5b8d64..173d5c5 100644
 --- a/android/app/src/main/java/app/organicmaps/search/SearchAdapter.java
@@ -53,7 +65,6 @@ index e5b8d64..173d5c5 100644
      notifyDataSetChanged();
    }
 diff --git a/android/app/src/main/java/app/organicmaps/search/SearchFragment.java b/android/app/src/main/java/app/organicmaps/search/SearchFragment.java
-index eb32e12..8543edc 100644
 --- a/android/app/src/main/java/app/organicmaps/search/SearchFragment.java
 +++ b/android/app/src/main/java/app/organicmaps/search/SearchFragment.java
 @@ -5,6 +5,9 @@ import android.content.Context;
@@ -180,17 +191,16 @@ index eb32e12..8543edc 100644
      }
  
      @Override
-@@ -194,7 +154,16 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
+@@ -194,7 +154,15 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
      @Override
      protected void startVoiceRecognition(Intent intent)
      {
 -      startVoiceRecognitionForResult.launch(intent);
-+      if (android.os.Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(requireContext())) {
-+        voiceError("端末内の音声認識を利用できません");
-+        return;
-+      }
++      if (speech != null || externalVoice || permissionPending) return;
++      if (!localVoiceAvailable()) { launchStandardVoice(); return; }
 +      if (androidx.core.content.ContextCompat.checkSelfPermission(requireContext(), android.Manifest.permission.RECORD_AUDIO)
 +          != android.content.pm.PackageManager.PERMISSION_GRANTED) {
++        permissionPending = true;
 +        voicePermission.launch(android.Manifest.permission.RECORD_AUDIO);
 +        return;
 +      }
@@ -198,7 +208,7 @@ index eb32e12..8543edc 100644
      }
  
      @Override
-@@ -247,16 +216,69 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
+@@ -247,16 +215,136 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
    private String mInitialLocale;
    private boolean mInitialSearchOnMap = false;
  
@@ -206,8 +216,70 @@ index eb32e12..8543edc 100644
 -      registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),
 -                                activityResult -> mToolbarController.onVoiceRecognitionResult(activityResult));
 +  private SpeechRecognizer speech;
++  private boolean externalVoice, permissionPending;
++  private android.media.AudioManager voiceAudio;
++  private android.media.AudioFocusRequest voiceFocus;
++  private final android.media.AudioManager.OnAudioFocusChangeListener voiceFocusListener = change -> {};
++  private boolean localVoiceAvailable() {
++    try { return android.os.Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(requireContext()); }
++    catch (RuntimeException e) { return false; }
++  }
++  private void acquireVoiceFocus() {
++    releaseVoiceFocus();
++    voiceAudio = (android.media.AudioManager) requireContext().getSystemService(Context.AUDIO_SERVICE);
++    if (voiceAudio == null) return;
++    try {
++      if (android.os.Build.VERSION.SDK_INT >= 26) {
++        voiceFocus = new android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
++            .setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
++            .setOnAudioFocusChangeListener(voiceFocusListener).build();
++        voiceAudio.requestAudioFocus(voiceFocus);
++      } else voiceAudio.requestAudioFocus(voiceFocusListener, android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
++    } catch (RuntimeException e) { releaseVoiceFocus(); }
++  }
++  private void releaseVoiceFocus() {
++    try {
++      if (voiceAudio != null) {
++        if (android.os.Build.VERSION.SDK_INT >= 26 && voiceFocus != null) voiceAudio.abandonAudioFocusRequest(voiceFocus);
++        else voiceAudio.abandonAudioFocus(voiceFocusListener);
++      }
++    } catch (RuntimeException ignored) {} finally { voiceAudio = null; voiceFocus = null; }
++  }
++  private final ActivityResultLauncher<Intent> standardVoice = registerForActivityResult(
++      new ActivityResultContracts.StartActivityForResult(), result -> {
++        if (!externalVoice) return;
++        externalVoice = false;
++        releaseVoiceFocus();
++        if (getView() == null || liteStatus == null) return;
++        if (result.getResultCode() != android.app.Activity.RESULT_OK) { liteStatus.setVisibility(View.GONE); return; }
++        Intent data = result.getData();
++        acceptVoice(data == null ? null : data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS));
++      });
++  private void acceptVoice(ArrayList<String> words) {
++    if (getView() == null || liteStatus == null) return;
++    if (words == null || words.isEmpty() || TextUtils.isEmpty(words.get(0))) voiceError("音声を認識できませんでした");
++    else setQuery(words.get(0), false);
++  }
++  private void launchStandardVoice() {
++    if (getView() == null || externalVoice) return;
++    releaseSpeech();
++    try {
++      acquireVoiceFocus();
++      externalVoice = true;
++      standardVoice.launch(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
++          .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
++          .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ja-JP"));
++      liteStatus.setVisibility(View.VISIBLE);
++      liteStatus.setText("標準音声認識中…");
++    } catch (RuntimeException e) {
++      externalVoice = false;
++      releaseVoiceFocus();
++      voiceError("標準音声認識を起動できません");
++    }
++  }
 +  private final ActivityResultLauncher<String> voicePermission =
 +      registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
++        permissionPending = false;
 +        if (getView() == null) return;
 +        if (granted) listenOnDevice();
 +        else voiceError("マイクの使用が許可されていません");
@@ -222,7 +294,9 @@ index eb32e12..8543edc 100644
 +  private void listenOnDevice() {
 +    if (android.os.Build.VERSION.SDK_INT < 31 || speech != null) return;
 +    try {
++      acquireVoiceFocus();
 +      speech = SpeechRecognizer.createOnDeviceSpeechRecognizer(requireContext());
++      final SpeechRecognizer activeSpeech = speech;
 +      speech.setRecognitionListener(new RecognitionListener() {
 +        public void onReadyForSpeech(Bundle b) {}
 +        public void onBeginningOfSpeech() {}
@@ -232,15 +306,16 @@ index eb32e12..8543edc 100644
 +        public void onPartialResults(Bundle b) {}
 +        public void onEvent(int event, Bundle b) {}
 +        public void onError(int code) {
-+          releaseSpeech();
-+          if (getView() != null) voiceError("端末内の音声認識エラー (" + code + ")");
-+        }
-+        public void onResults(Bundle results) {
++          if (speech != activeSpeech) return;
 +          releaseSpeech();
 +          if (getView() == null) return;
-+          ArrayList<String> words = results == null ? null : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-+          if (words == null || words.isEmpty() || TextUtils.isEmpty(words.get(0))) voiceError("音声を認識できませんでした");
-+          else setQuery(words.get(0), false);
++          if (code == SpeechRecognizer.ERROR_CLIENT || code == SpeechRecognizer.ERROR_SERVER || code == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || code == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE || code == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) launchStandardVoice();
++          else voiceError("端末内の音声認識エラー (" + code + ")");
++        }
++        public void onResults(Bundle results) {
++          if (speech != activeSpeech) return;
++          releaseSpeech();
++          acceptVoice(results == null ? null : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION));
 +        }
 +      });
 +      Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -251,15 +326,17 @@ index eb32e12..8543edc 100644
 +      liteStatus.setText("端末内で音声を認識中…");
 +    } catch (RuntimeException e) {
 +      releaseSpeech();
-+      voiceError("端末内の音声認識を開始できません");
++      launchStandardVoice();
 +    }
 +  }
 +
 +  private void releaseSpeech() {
 +    if (speech != null) {
-+      speech.destroy();
++      SpeechRecognizer old = speech;
 +      speech = null;
++      try { old.destroy(); } catch (RuntimeException ignored) {}
 +    }
++    releaseVoiceFocus();
 +  }
  
    private final ActivityResultLauncher<Intent> mContactPickerLauncher =
@@ -272,7 +349,7 @@ index eb32e12..8543edc 100644
              }
            }
    );
-@@ -310,7 +332,7 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
+@@ -310,7 +398,7 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
      toolbar.setLayoutParams(lp);
  
      UiUtils.showIf(hasQuery, mResultsFrame);
@@ -281,7 +358,7 @@ index eb32e12..8543edc 100644
  
      if (hasQuery)
        mTabFrame.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-@@ -327,7 +349,7 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
+@@ -327,7 +415,7 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
  
    private void updateResultsPlaceholder()
    {
@@ -290,7 +367,7 @@ index eb32e12..8543edc 100644
  
      UiUtils.showIf(show, mResultsPlaceholder);
    }
-@@ -351,13 +373,16 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
+@@ -351,13 +439,16 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
      ViewPager2 pager = mTabFrame.findViewById(R.id.pages);
  
      mToolbarController = new ToolbarController(view);
@@ -312,7 +389,7 @@ index eb32e12..8543edc 100644
      TabLayout tabLayout = root.findViewById(R.id.tabs);
  
      if (Config.isSearchHistoryEnabled())
-@@ -412,12 +437,11 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
+@@ -412,12 +503,11 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
  
      mToolbarController.activate();
  
@@ -327,17 +404,17 @@ index eb32e12..8543edc 100644
    }
  
    @Override
-@@ -441,8 +465,7 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
+@@ -441,8 +531,7 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
    @Override
    public void onPause()
    {
 -    if (consentDialog != null) consentDialog.dismiss();
 -    cancelAiSearch();
-+
++    if (!externalVoice) releaseSpeech();
      MwmApplication.from(requireContext()).getLocationHelper().removeListener(mLocationListener);
      super.onPause();
    }
-@@ -457,13 +480,10 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
+@@ -457,13 +546,12 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
    @Override
    public void onDestroyView()
    {
@@ -348,6 +425,8 @@ index eb32e12..8543edc 100644
 -    cancelAiSearch();
 -    aiSearch.close();
 -    aiSearch = null;
++    externalVoice = false;
++    permissionPending = false;
 +    releaseSpeech();
 +    lite.close();
 +    lite = null;
@@ -355,7 +434,7 @@ index eb32e12..8543edc 100644
      aiFix = null;
      super.onDestroyView();
    }
-@@ -475,7 +495,7 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
+@@ -475,7 +563,7 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
        v.removeOnScrollListener(mRecyclerListener);
  
      mAttachedRecyclers.clear();
@@ -364,7 +443,7 @@ index eb32e12..8543edc 100644
      super.onDestroy();
    }
  
-@@ -490,6 +510,7 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
+@@ -490,6 +578,7 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
    void setQuery(String text, boolean isCategory)
    {
      mToolbarController.setQuery(text, isCategory);
@@ -372,7 +451,7 @@ index eb32e12..8543edc 100644
    }
  
    private void readArguments()
-@@ -557,30 +578,10 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
+@@ -557,30 +646,10 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
  
    void showAllResultsOnMap()
    {
@@ -407,7 +486,7 @@ index eb32e12..8543edc 100644
    }
  
    private void updateSearchView()
-@@ -593,79 +594,17 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
+@@ -593,79 +662,17 @@ public class SearchFragment extends BaseMwmFragment implements SearchListener, C
  
    private void stopSearch()
    {
