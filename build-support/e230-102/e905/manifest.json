@@ -1,7 +1,7 @@
 {
   "libs/map/cb6_signal_renderer.inc": {
     "expected_post_e856_sha256": "e573d4f61655030bf0fdc79b33a1062f552ac74e4685edbfb2ca2a24b6faf1af",
-    "replacement_sha256": "7ba3b5090106ff4e3cc4d32069f2035a104406378a774d5ca8aa739764c144f6"
+    "replacement_sha256": "47121d8c7af4966a4c1956274bcfaffa72deac4a823ddaf6f3667d27a8275b05"
   },
   "android/sdk/src/main/cpp/app/organicmaps/sdk/cb6_signal_jni.inc": {
     "expected_post_e856_sha256": "cfa9f41ba4a4c94248c3214e462224a3f69985b72b998f36d12099d2e9d2299f",

@@ -71,8 +71,8 @@ inline Result select(std::vector<Point> const & input,std::vector<Member> const 
     if(p.mwm!=(pass==1))continue;
     if(!p.vehicle||!std::isfinite(p.lat)||!std::isfinite(p.lon)){++out.rejected;continue;}
     auto group=matchedGroup(p);
-    // E1005: unresolved signals are not rendered. Only confirmed intersection groups survive.
-    if(group<=0){++out.rejected;continue;}
+    // B13: index every valid SQLite candidate before grouping; unresolved points stay independent.
+    if(!p.mwm)selectedSqlite[cell(p.lat,p.lon)].push_back(p);
     if(group>0&&claimed.count(group)){++out.rejected;continue;}
     if(p.mwm){
       bool duplicate=false;auto k=cell(p.lat,p.lon);
@@ -83,7 +83,6 @@ inline Result select(std::vector<Point> const & input,std::vector<Member> const 
       if(duplicate){++out.rejected;continue;}
     }
     if(group>0)claimed.insert(group);
-    if(!p.mwm)selectedSqlite[cell(p.lat,p.lon)].push_back(p);
     Point mark=p;
     if(group>0){
       auto const & center=centers.at(group);
