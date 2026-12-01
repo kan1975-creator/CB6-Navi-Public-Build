@@ -90,6 +90,7 @@ jobs:
           test "$(git -C comaps rev-parse HEAD)" = "$COMAPS_SHA"
           git -C comaps submodule sync --recursive
           git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
           git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
           git -C comaps submodule update --init --recursive --depth=1 --jobs=4 2>&1 | tee handoff/build-support/e230-102/out/submodules.log
           git -C comaps submodule status --recursive > handoff/build-support/e230-102/out/submodules.txt
