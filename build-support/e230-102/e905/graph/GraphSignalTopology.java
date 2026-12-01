@@ -5,68 +5,80 @@ import android.location.Location;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 
-/** Build-time road graph membership. No graph traversal or network at runtime. */
+/** Immutable offline membership index; no road traversal at runtime. */
 final class GraphSignalTopology {
-  private static volatile Map<Long, Entry> cached;
+  private static final double CELL=0.01;
+  private static volatile Index cached;
   private static final class Entry {
-    final long member, center;
-    final double lat, lon, centerLat, centerLon;
-    Entry(String[] row) {
-      member=Long.parseLong(row[0]); center=Long.parseLong(row[1]);
-      lat=Double.parseDouble(row[2]); lon=Double.parseDouble(row[3]);
-      centerLat=Double.parseDouble(row[4]); centerLon=Double.parseDouble(row[5]);
-      if (member<=0 || center<=0 || !SignalPolicy.validCoordinate(lat,lon)
-          || !SignalPolicy.validCoordinate(centerLat,centerLon))
+    final long member,center;
+    final double lat,lon,centerLat,centerLon;
+    Entry(String[] r) {
+      member=Long.parseLong(r[0]); center=Long.parseLong(r[1]);
+      lat=Double.parseDouble(r[2]); lon=Double.parseDouble(r[3]);
+      centerLat=Double.parseDouble(r[4]); centerLon=Double.parseDouble(r[5]);
+      if(member<=0||center<=0||!SignalPolicy.validCoordinate(lat,lon)||!SignalPolicy.validCoordinate(centerLat,centerLon))
         throw new IllegalArgumentException("Invalid graph topology row");
     }
   }
-  private static Map<Long, Entry> entries(Context context) throws Exception {
-    Map<Long, Entry> result=cached;
-    if (result!=null) return result;
-    synchronized(GraphSignalTopology.class) {
-      if (cached!=null) return cached;
-      HashMap<Long, Entry> rows=new HashMap<>();
-      try (BufferedReader reader=new BufferedReader(new InputStreamReader(
-          context.getAssets().open("cb6_graph_topology.csv"),StandardCharsets.UTF_8))) {
-        if (!"member_id,center_id,member_lat,member_lon,center_lat,center_lon".equals(reader.readLine()))
-          throw new IllegalStateException("Invalid graph topology header");
-        String line;
-        while((line=reader.readLine())!=null) {
-          String[] fields=line.split(",",-1);
-          if (fields.length!=6) throw new IllegalStateException("Invalid graph topology columns");
-          Entry e=new Entry(fields);
-          if (rows.put(e.member,e)!=null) throw new IllegalStateException("Duplicate graph member");
-        }
-      }
-      for (Entry e:rows.values()) {
-        Entry root=rows.get(e.center);
-        if (root==null || root.center!=e.center || root.centerLat!=e.centerLat || root.centerLon!=e.centerLon)
-          throw new IllegalStateException("Invalid graph topology root");
-      }
-      cached=Collections.unmodifiableMap(rows);
-      return cached;
-    }
+  private static int bin(double v){return (int)Math.floor(v/CELL);}
+  private static long key(int y,int x){return ((long)y<<32)|(x&0xffffffffL);}
+  private static final class Index {
+    final Map<Long,Entry> rows=new HashMap<>();
+    final Map<Long,List<Entry>> grid=new HashMap<>();
   }
-  static void apply(Context context,List<SignalSnapshot.Point> points,
+  private static synchronized Index entries(Context context) throws Exception {
+    if(cached!=null)return cached;
+    Index idx=new Index();
+    try(BufferedReader reader=new BufferedReader(new InputStreamReader(context.getAssets().open("cb6_graph_topology.csv"),StandardCharsets.UTF_8))) {
+      if(!"member_id,center_id,member_lat,member_lon,center_lat,center_lon".equals(reader.readLine()))throw new IllegalStateException("Invalid graph topology header");
+      String line;
+      while((line=reader.readLine())!=null){
+        String[] fields=line.split(",",-1);
+        if(fields.length!=6)throw new IllegalStateException("Invalid graph topology columns");
+        Entry e=new Entry(fields);
+        if(idx.rows.put(e.member,e)!=null)throw new IllegalStateException("Duplicate graph member");
+      }
+    }
+    for(Entry e:idx.rows.values()){
+      Entry root=idx.rows.get(e.center);
+      if(root==null||root.center!=e.center||root.centerLat!=e.centerLat||root.centerLon!=e.centerLon)throw new IllegalStateException("Invalid graph topology root");
+      idx.grid.computeIfAbsent(key(bin(e.lat),bin(e.lon)),k->new ArrayList<>()).add(e);
+    }
+    cached=idx;return idx;
+  }
+  static void apply(Context context,double lat,double lon,List<SignalSnapshot.Point> points,
       ArrayList<SignalSnapshot.Point> members,ArrayList<SignalSnapshot.Point> centers) throws Exception {
-    Map<Long, Entry> rows=entries(context);
-    // Retire legacy distance topology. An unresolved ID stays independent.
-    members.clear(); centers.clear();
-    float[] distance=new float[1];
-    for (SignalSnapshot.Point point:points) {
-      Entry e=rows.get(point.id);
-      if (e==null) continue;
-      Location.distanceBetween(point.lat,point.lon,e.lat,e.lon,distance);
-      // IDs are exact OSM node IDs; stale coordinates never acquire a new group.
-      if (distance[0]>0.5f) continue;
-      members.add(point);
-      centers.add(new SignalSnapshot.Point(e.center,e.centerLat,e.centerLon,point.distance));
+    Index idx=entries(context);
+    members.clear();centers.clear();
+    Set<Long> seen=new HashSet<>();
+    float[] d=new float[1];
+    for(SignalSnapshot.Point p:points){
+      seen.add(p.id);
+      Entry e=idx.rows.get(p.id);if(e==null)continue;
+      Location.distanceBetween(p.lat,p.lon,e.lat,e.lon,d);
+      if(d[0]>0.5f)continue;
+      members.add(p);centers.add(new SignalSnapshot.Point(e.center,e.centerLat,e.centerLon,p.distance));
+    }
+    // Conservative bounding rectangle for the existing radius, then exact distance.
+    double radius=SignalPolicy.RADIUS_M;
+    double dy=(radius+1)/110000.0;
+    double maxLat=Math.min(90,Math.abs(lat)+dy);
+    double dx=maxLat>=89.99?180:Math.min(180,(radius+1)/(110000.0*Math.cos(Math.toRadians(maxLat))));
+    int y0=bin(Math.max(-90,lat-dy)),y1=bin(Math.min(90,lat+dy));
+    int x0=bin(lon-dx),x1=bin(lon+dx);
+    for(int y=y0;y<=y1;y++)for(int x=x0;x<=x1;x++){
+      int wrapped=x;while(wrapped< -18000)wrapped+=36000;while(wrapped>18000)wrapped-=36000;
+      List<Entry> bucket=idx.grid.get(key(y,wrapped));if(bucket==null)continue;
+      for(Entry e:bucket){
+        if(seen.contains(e.member))continue;
+        Location.distanceBetween(lat,lon,e.lat,e.lon,d);
+        if(d[0]>radius)continue;
+        seen.add(e.member);
+        members.add(new SignalSnapshot.Point(e.member,e.lat,e.lon,d[0]));
+        centers.add(new SignalSnapshot.Point(e.center,e.centerLat,e.centerLon,d[0]));
+      }
     }
   }
 }
