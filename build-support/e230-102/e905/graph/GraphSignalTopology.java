@@ -57,8 +57,7 @@ final class GraphSignalTopology {
     for(SignalSnapshot.Point p:points){
       seen.add(p.id);
       Entry e=idx.rows.get(p.id);if(e==null)continue;
-      Location.distanceBetween(p.lat,p.lon,e.lat,e.lon,d);
-      if(d[0]>0.5f)continue;
+      // Exact OSM member ID is authoritative; coordinate drift does not erase membership.
       members.add(p);centers.add(new SignalSnapshot.Point(e.center,e.centerLat,e.centerLon,p.distance));
     }
     // Conservative bounding rectangle for the existing radius, then exact distance.
