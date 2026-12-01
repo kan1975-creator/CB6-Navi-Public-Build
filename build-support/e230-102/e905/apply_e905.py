@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Apply E900 C++/JNI and E905 Java after their exact baselines; no network."""
-import hashlib,json,sys
+import csv, gzip, hashlib, json, struct, subprocess, sys
 from pathlib import Path
 if len(sys.argv)!=2:raise SystemExit('usage: apply_e905.py COMAPS_ROOT')
 root=Path(sys.argv[1]).resolve();here=Path(__file__).resolve().parent
@@ -29,5 +29,19 @@ provider.write_text(text.replace(anchor,'    GraphSignalTopology.apply(context,l
 (java_dir/'GraphSignalTopology.java').write_bytes((graph/'GraphSignalTopology.java').read_bytes())
 assets=root/'android/app/src/main/assets'
 assets.mkdir(parents=True,exist_ok=True)
-(assets/'cb6_graph_topology.csv').write_bytes((graph/'cb6_graph_topology.csv').read_bytes())
-print('Offline road graph topology connected to existing snapshot member/center IDs')
+# Compile direct memberships offline. Coordinates are read exclusively from the signed SQLite.
+with (graph / 'cb6_graph_topology.csv').open(newline='') as base:
+    membership = {int(r['member_id']): int(r['center_id']) for r in csv.DictReader(base)}
+with gzip.open(here / 'b53/crossing_members.csv.gz', 'rt', newline='') as additions:
+    for row in csv.DictReader(additions):
+        member, center = int(row['member_id']), int(row['center_id'])
+        if member in membership:
+            raise ValueError(f'Duplicate road membership {member}')
+        membership[member] = center
+with (assets / 'cb6_signal_members.bin').open('wb') as output:
+    output.write(struct.pack('>i', len(membership)))
+    for member, center in sorted(membership.items()):
+        if membership.get(center) != center:
+            raise ValueError(f'Indirect road membership {member}')
+        output.write(struct.pack('>qq', member, center))
+subprocess.run(['git', 'apply', str(here / 'b53/sqlite_signals.patch')], cwd=root, check=True)

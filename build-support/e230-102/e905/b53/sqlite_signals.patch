@@ -1,0 +1,884 @@
+--- a/libs/map/cb6_signal_state.hpp
++++ b/libs/map/cb6_signal_state.hpp
+@@ -1,9 +1,20 @@
+ #pragma once
++#include "geometry/rect2d.hpp"
++#include <cmath>
+ #include <cstdint>
++#include <unordered_map>
+ #include <vector>
++
+ struct Cb6SignalSnapshot
+ {
+-  std::vector<int64_t> ids, memberIds, centerIds;
+-  std::vector<double> lats, lons, memberLats, memberLons, centerLats, centerLons;
+-  std::vector<uint8_t> forward;
++  static int Cell(double coordinate) { return static_cast<int>(std::floor(coordinate / 0.02)); }
++  static uint64_t Key(int x, int y)
++  {
++    return (uint64_t(static_cast<uint32_t>(x)) << 32) | static_cast<uint32_t>(y);
++  }
++  void Insert(m2::PointD const & point) { grid[Key(Cell(point.x), Cell(point.y))].push_back(point); }
++
++  std::unordered_map<uint64_t, std::vector<m2::PointD>> grid;
++  m2::RectD coverage;
++  bool valid = false, visible = false;
+ };
+--- a/libs/map/cb6_signal_renderer.inc
++++ b/libs/map/cb6_signal_renderer.inc
+@@ -1,233 +1,36 @@
+-#include <algorithm>
+-#include <cmath>
+-#include <cstdint>
+-#include <unordered_map>
+-#include <unordered_set>
+-#include <vector>
+-
+-namespace cb6_reset {
+-struct Point { int64_t id; double lat, lon; bool mwm; bool forward = false; bool vehicle = true; };
+-struct Member { int64_t id, center; double lat, lon, centerLat, centerLon; };
+-struct Result { std::vector<Point> marks; size_t rejected = 0; };
+-inline double meters(double a, double b, double c, double d) {
+-  constexpr double pi=3.14159265358979323846, r=6371000.0;
+-  double p=a*pi/180.0,q=c*pi/180.0,dp=(c-a)*pi/180.0,dl=(d-b)*pi/180.0;
+-  double x=std::sin(dp/2)*std::sin(dp/2)+std::cos(p)*std::cos(q)*std::sin(dl/2)*std::sin(dl/2);
+-  return 2*r*std::asin(std::min(1.0,std::sqrt(x)));
+-}
+-struct Cell { int64_t a,b; bool operator==(Cell const & x) const {return a==x.a && b==x.b;} };
+-struct Hash { size_t operator()(Cell const & x) const {auto a=std::hash<int64_t>{}(x.a),b=std::hash<int64_t>{}(x.b);return a^(b+size_t{0x9e3779b9}+(a<<6)+(a>>2));} };
+-// 0.000005 degrees: +/- 3 bins encloses 0.5 m for Hokkaido and more northerly latitudes.
+-constexpr double step=0.000005;
+-inline Cell cell(double lat,double lon){return {static_cast<int64_t>(std::floor(lat/step)),static_cast<int64_t>(std::floor(lon/step))};}
+-inline Result select(std::vector<Point> const & input,std::vector<Member> const & topology,bool visible){
+-  Result out;
+-  if(!visible){out.rejected=input.size();return out;}
+-  std::unordered_map<int64_t,Member> byId;
+-  std::unordered_set<int64_t> badIds,badCenters;
+-  std::unordered_map<int64_t,Member> centers;
+-  std::unordered_map<Cell,std::vector<size_t>,Hash> memberGrid;
+-  for(size_t i=0;i<topology.size();++i){
+-    auto const & m=topology[i];
+-    // E981 intersection IDs are authoritative even for wide junctions: the
+-    // representative may be farther than 15 m from an individual signal.
+-    // Reject invalid coordinates, but do not discard a valid ID by distance.
+-    if(m.id<=0||m.center<=0||!std::isfinite(m.lat)||!std::isfinite(m.lon)||
+-       !std::isfinite(m.centerLat)||!std::isfinite(m.centerLon)||
+-       std::abs(m.lat)>90.0||std::abs(m.centerLat)>90.0||
+-       std::abs(m.lon)>180.0||std::abs(m.centerLon)>180.0)continue;
+-    auto it=byId.find(m.id);
+-    if(it==byId.end())byId.emplace(m.id,m);
+-    else if(it->second.center!=m.center||meters(it->second.lat,it->second.lon,m.lat,m.lon)>0.5)badIds.insert(m.id);
+-    auto ct=centers.find(m.center);
+-    if(ct==centers.end())centers.emplace(m.center,m);
+-    else if(meters(ct->second.centerLat,ct->second.centerLon,m.centerLat,m.centerLon)>0.5)badCenters.insert(m.center);
+-    memberGrid[cell(m.lat,m.lon)].push_back(i);
+-  }
+-  std::unordered_set<int64_t> claimed;
+-  // E966: SQLite candidates take precedence; MWM only fills uncovered points.
+-  std::unordered_map<Cell,std::vector<Point>,Hash> selectedSqlite;
+-  auto matchedGroup=[&](Point const & p)->int64_t{
+-    if(p.id>0 && !badIds.count(p.id)){
+-      auto it=byId.find(p.id);
+-      if(it!=byId.end()&&!badCenters.count(it->second.center))return it->second.center;
+-    }
+-    if(!p.mwm)return 0;
+-    auto k=cell(p.lat,p.lon);
+-    int64_t group=0;
+-    for(int y=-3;y<=3;++y)for(int x=-3;x<=3;++x){
+-      auto it=memberGrid.find({k.a+y,k.b+x});
+-      if(it==memberGrid.end())continue;
+-      for(auto i:it->second){
+-        auto const & m=topology[i];
+-        if(badIds.count(m.id)||badCenters.count(m.center)||meters(p.lat,p.lon,m.lat,m.lon)>0.5)continue;
+-        if(group!=0&&group!=m.center)return 0;
+-        group=m.center;
+-      }
+-    }
+-    return group;
+-  };
+-  for(int pass=0;pass<2;++pass)for(auto const & p:input){
+-    if(p.mwm!=(pass==1))continue;
+-    if(!std::isfinite(p.lat)||!std::isfinite(p.lon)){++out.rejected;continue;}
+-    auto group=matchedGroup(p);
+-    // B13: index every valid SQLite candidate before grouping; unresolved points stay independent.
+-    if(!p.mwm)selectedSqlite[cell(p.lat,p.lon)].push_back(p);
+-    if(group>0&&claimed.count(group)){++out.rejected;continue;}
+-    if(p.mwm){
+-      bool duplicate=false;auto k=cell(p.lat,p.lon);
+-      for(int y=-3;y<=3&&!duplicate;++y)for(int x=-3;x<=3&&!duplicate;++x){
+-        auto it=selectedSqlite.find({k.a+y,k.b+x});if(it==selectedSqlite.end())continue;
+-        for(auto const & original:it->second)if(meters(p.lat,p.lon,original.lat,original.lon)<=0.5){duplicate=true;break;}
+-      }
+-      if(duplicate){++out.rejected;continue;}
+-    }
+-    if(group>0)claimed.insert(group);
+-    Point mark=p;
+-    if(group>0){
+-      auto const & center=centers.at(group);
+-      mark.id=group;mark.lat=center.centerLat;mark.lon=center.centerLon;
+-    }
+-    out.marks.push_back(mark);
+-  }
+-  return out;
+-}
+-}
+-
+-// E764: shared cache generation invalidation on new CB6 snapshot.
+-namespace
+-{
+-uint64_t & Cb6SignalSnapshotGeneration()
+-{
+-  static uint64_t generation = 0;
+-  return generation;
+-}
+-}
+-// E230: approved E229 merge and grouping logic, invoked for the rendered viewport.
+ void Framework::SetCb6Signals(Cb6SignalSnapshot snapshot)
+ {
+-  ++Cb6SignalSnapshotGeneration();
+   m_cb6Signals = std::move(snapshot);
+   UpdateCb6Signals(m_currentModelView);
+ }
+ 
+ void Framework::UpdateCb6Signals(ScreenBase const & screen)
+ {
+-  auto const mode = df::Cb6Mode(df::GetDrawTileScale(screen), gui::RulerHelper::GetMetricRulerMeters(screen));
+-  auto const & ids = m_cb6Signals.ids;
+-  auto const & lats = m_cb6Signals.lats;
+-  auto const & lons = m_cb6Signals.lons;
+-  auto const & forward = m_cb6Signals.forward;
+-  auto const & memberLats = m_cb6Signals.memberLats;
+-  auto const & memberLons = m_cb6Signals.memberLons;
+-  auto const & centerLats = m_cb6Signals.centerLats;
+-  auto const & centerLons = m_cb6Signals.centerLons;
+-  auto const & memberIds = m_cb6Signals.memberIds;
+-  auto const & centerIds = m_cb6Signals.centerIds;
+-  int const n = static_cast<int>(lats.size());
+-  int const topologyN = static_cast<int>(memberLats.size());
+-  // E764: cache MWM coordinates across small viewport moves. All access remains
+-  // on the existing Framework viewport thread; no FeatureType escapes callback.
++  auto & state = m_cb6Signals;
++  auto const visible = df::Cb6Mode(df::GetDrawTileScale(screen), gui::RulerHelper::GetMetricRulerMeters(screen))
++                       != df::Cb6SignalMode::Hidden;
+   auto const rect = screen.ClipRect();
+-  auto const dx = rect.maxX() - rect.minX();
+-  auto const dy = rect.maxY() - rect.minY();
+-  auto const queryRect = m2::RectD(rect.minX() - dx * 0.5, rect.minY() - dy * 0.5,
+-                                   rect.maxX() + dx * 0.5, rect.maxY() + dy * 0.5);
+-  struct MwmViewportCache
+-  {
+-    m2::RectD coverage;
+-    std::vector<ms::LatLon> signals;
+-    bool valid = false;
+-  };
+-  static Framework const * cachedOwner = nullptr;
+-  static MwmViewportCache cache;
+-  static uint64_t cachedGeneration = ~uint64_t{0};
+-  // The marks are generated for the full cached coverage, not only the screen.
+-  // Therefore a pan inside the coverage needs neither MWM I/O nor mark edits.
+-  static bool marksValid = false;
+-  static df::Cb6SignalMode renderedMode = df::Cb6SignalMode::Hidden;
+-  // Never reuse viewport marks or MWM coordinates across Framework instances.
+-  if (cachedOwner != this)
+-  {
+-    cache.valid = false;
+-    marksValid = false;
+-    cachedGeneration = ~uint64_t{0};
+-    cachedOwner = this;
+-  }
+-  if (cachedGeneration != Cb6SignalSnapshotGeneration())
+-  {
+-    cache.valid = false;
+-    marksValid = false;
+-    cachedGeneration = Cb6SignalSnapshotGeneration();
+-  }
+-  // Coverage containment is checked against the *current* screen, not its centre.
+-  bool const cacheHit = cache.valid && cache.coverage.IsPointInside(m2::PointD(rect.minX(), rect.minY()))
+-      && cache.coverage.IsPointInside(m2::PointD(rect.maxX(), rect.maxY()));
+-  // Hidden marks are independent of viewport coverage. Do not clear and notify
+-  // on every pan when the mode remains hidden.
+-  if (marksValid && renderedMode == mode &&
+-      (mode == df::Cb6SignalMode::Hidden || cacheHit))
+-    return;
+-  // Hidden mode must not query MWM. Keep bookmark edits on the original thread.
+-  if (mode == df::Cb6SignalMode::Hidden)
+-  {
+-    auto session = GetBookmarkManager().GetEditSession();
+-    session.ClearGroup(UserMark::Type::CB6_SIGNAL);
+-    session.SetIsVisible(UserMark::Type::CB6_SIGNAL, false);
+-    session.NotifyChanges();
+-    marksValid = true;
+-    renderedMode = mode;
+-    return;
+-  }
+-  // Query first; preserve existing visible marks if data loading fails.
+-  if (!cacheHit)
+-  {
+-    std::vector<ms::LatLon> fetched;
+-    static uint32_t const signalType = classif().GetTypeByPath({"highway", "traffic_signals"});
+-    GetDataSource().ForEachInRect([&](FeatureType & ft)
+-    {
+-      if (ft.GetGeomType() != feature::GeomType::Point) return;
+-      if (!queryRect.IsPointInside(ft.GetCenter())) return;
+-      feature::TypesHolder types(ft);
+-      if (!types.Has(signalType)) return;
+-      fetched.push_back(mercator::ToLatLon(ft.GetCenter()));
+-    }, queryRect, scales::GetUpperScale());
+-    cache.signals = std::move(fetched);
+-    cache.coverage = queryRect;
+-    cache.valid = true;
+-  }
+-  // Include the complete coverage in marks; Drape culls off-screen marks.
+-  // This is essential: otherwise an early return would hide signals after panning.
+-  std::vector<ms::LatLon> const & mwmSignals = cache.signals;
+-  // Only now mutate the marks, after the MWM query has completed.
++  if (state.valid && state.visible == visible && (!visible || state.coverage.IsRectInside(rect))) return;
++
+   auto session = GetBookmarkManager().GetEditSession();
+   session.ClearGroup(UserMark::Type::CB6_SIGNAL);
+-  session.SetIsVisible(UserMark::Type::CB6_SIGNAL, true);
+-
+-  // RESET: one selection stage for MWM and supplemental signals. No fixed count cap.
+-  std::vector<cb6_reset::Member> topology;
+-  topology.reserve(topologyN);
+-  for (int t = 0; t < topologyN; ++t)
+-    topology.push_back({memberIds[t], centerIds[t], memberLats[t], memberLons[t], centerLats[t], centerLons[t]});
+-  std::vector<cb6_reset::Point> candidates;
+-  candidates.reserve(mwmSignals.size() + lats.size());
+-  for (auto const & mwm : mwmSignals)
+-    candidates.push_back({0, mwm.m_lat, mwm.m_lon, true, false, true});
+-  for (int i = 0; i < n; ++i)
++  session.SetIsVisible(UserMark::Type::CB6_SIGNAL, visible);
++  if (visible)
+   {
+-    if (!cache.coverage.IsPointInside(mercator::FromLatLon(lats[i], lons[i]))) continue;
+-    candidates.push_back({ids[i], lats[i], lons[i], false, forward[i] == 1, true});
+-  }
+-  auto const selected = cb6_reset::select(candidates, topology, true);
+-  for (auto const & p : selected.marks)
+-  {
+-    auto * mark = session.CreateUserMark<Cb6SignalMark>(mercator::FromLatLon(p.lat, p.lon));
+-    mark->SetFullScale(mode == df::Cb6SignalMode::All);
+-    mark->SetForward(p.forward);
+-    mark->SetShowAt200m(true);
++    state.coverage = rect;
++    state.coverage.Inflate(rect.SizeX() * 0.5, rect.SizeY() * 0.5);
++    auto const & area = state.coverage;
++    for (int y = state.Cell(area.minY()); y <= state.Cell(area.maxY()); ++y)
++      for (int x = state.Cell(area.minX()); x <= state.Cell(area.maxX()); ++x)
++      {
++        auto const it = state.grid.find(state.Key(x, y));
++        if (it == state.grid.end()) continue;
++        for (auto const & point : it->second)
++          if (area.IsPointInside(point))
++            session.CreateUserMark<Cb6SignalMark>(point)->SetShowAt200m(true);
++      }
+   }
+   session.NotifyChanges();
+-  marksValid = true;
+-  renderedMode = mode;
++  state.visible = visible;
++  state.valid = true;
+ }
+-
+--- a/libs/map/cb6_signal_mark.hpp
++++ b/libs/map/cb6_signal_mark.hpp
+@@ -22,7 +22,7 @@
+   {
+     auto symbols = make_unique_dp<SymbolNameZoomInfo>();
+     if (m_showAt200m)
+-      symbols->insert({15, "cb6-signal-xs"});
++      symbols->insert({1, "cb6-signal-xs"});
+     if (m_forward)
+     {
+       symbols->insert({17, "cb6-signal-m"});
+@@ -36,7 +36,7 @@
+   }
+   int GetMinZoom() const override
+   {
+-    if (m_showAt200m) return 15;
++    if (m_showAt200m) return 1;
+     return 17;
+   }
+ 
+--- a/libs/map/routing_manager.cpp
++++ b/libs/map/routing_manager.cpp
+@@ -791,7 +791,9 @@
+   { return m_callbacks.m_dataSourceGetter().GetMwmIdByCountryFile(numMwmIds->GetFile(numMwmId)); };
+ 
+   RoadWarningsCollection roadWarnings;
++#ifndef __ANDROID__
+   vector<std::pair<m2::PointD, FeatureID>> trafficLights;
++#endif
+ 
+   bool const isTransitRoute = (m_currentRouterType == RouterType::Transit);
+   shared_ptr<TransitRouteDisplay> transitRouteDisplay;
+@@ -854,8 +856,10 @@
+     }
+ 
+     CollectRoadWarnings(segments, startPt, subroute->m_baseDistance, getMwmId, roadWarnings);
++#ifndef __ANDROID__
+     if (m_currentRouterType == RouterType::Vehicle)
+       CollectTrafficLights(segments, startPt, trafficLights);
++#endif
+ 
+     auto const subrouteId =
+         m_drapeEngine.SafeCallWithResult(&df::DrapeEngine::AddSubroute, df::SubrouteConstPtr(subroute.release()));
+@@ -881,8 +885,10 @@
+   if (hasWarnings && m_currentRouterType == RouterType::Vehicle)
+     CreateRoadWarningMarks(std::move(roadWarnings));
+ 
++#ifndef __ANDROID__
+   if (!trafficLights.empty() && m_currentRouterType == RouterType::Vehicle)
+     CreateTrafficLightMarks(std::move(trafficLights));
++#endif
+ 
+   return hasWarnings;
+ }
+--- a/libs/drape_frontend/cb6_signal_scale.hpp
++++ b/libs/drape_frontend/cb6_signal_scale.hpp
+@@ -15,7 +15,7 @@
+ inline Cb6SignalMode Cb6Mode(int zoom, double rulerMeters)
+ {
+   // Absolute visibility guards take precedence over the full-detail override.
+-  if (zoom <= 14 || !std::isfinite(rulerMeters) || rulerMeters >= 500.0 || rulerMeters <= 0.0)
++  if (!std::isfinite(rulerMeters) || rulerMeters >= 500.0 || rulerMeters <= 0.0)
+     return Cb6SignalMode::Hidden;
+   if (zoom >= 17 || rulerMeters <= 100.0) return Cb6SignalMode::All;
+   return Cb6SignalMode::VerifiedGroups;
+--- a/android/sdk/src/main/java/app/organicmaps/sdk/Framework.java
++++ b/android/sdk/src/main/java/app/organicmaps/sdk/Framework.java
+@@ -134,7 +134,7 @@
+   public static native String nativeGetAddress(double lat, double lon);
+ 
+   // Signal-only snapshot. Main thread; arrays must have equal lengths.
+-  public static native void nativeSetCb6Signals(double originLat, double originLon, long[] ids, double[] lat, double[] lon, boolean[] forward, double[] memberLat, double[] memberLon, double[] centerLat, double[] centerLon, long[] memberIds, long[] centerIds);
++  public static native void nativeSetCb6Signals(double[] lat, double[] lon);
+ 
+   public static native void nativePlacePageActivationListener(@NonNull PlacePageActivationListener listener);
+ 
+--- a/android/sdk/src/main/cpp/app/organicmaps/sdk/cb6_signal_jni.inc
++++ b/android/sdk/src/main/cpp/app/organicmaps/sdk/cb6_signal_jni.inc
+@@ -1,116 +1,22 @@
+-// Included inside Framework.cpp's existing extern "C" section.
+-// Caller: Android main thread, matching BookmarkManager's thread contract.
+ JNIEXPORT void JNICALL Java_app_organicmaps_sdk_Framework_nativeSetCb6Signals(
+-    JNIEnv * env, jclass, jdouble originLat, jdouble originLon, jlongArray idArray, jdoubleArray latArray, jdoubleArray lonArray, jbooleanArray forwardArray, jdoubleArray memberLatArray, jdoubleArray memberLonArray, jdoubleArray centerLatArray, jdoubleArray centerLonArray, jlongArray memberIdArray, jlongArray centerIdArray)
++    JNIEnv * env, jclass, jdoubleArray latArray, jdoubleArray lonArray)
+ {
+-  if (!idArray || !latArray || !lonArray || !forwardArray || !memberLatArray || !memberLonArray || !centerLatArray || !centerLonArray || !memberIdArray || !centerIdArray)
++  if (!latArray || !lonArray) return;
++  jsize const size = env->GetArrayLength(latArray);
++  if (env->GetArrayLength(lonArray) != size) return;
++  std::vector<double> lats(size), lons(size);
++  if (size > 0)
+   {
+-    LOG(LINFO, ("CB6-SIGNAL-DIAG", "jni-reject-null"));
+-    return;
+-  }
+-  jsize const n = env->GetArrayLength(latArray);
+-  LOG(LINFO, ("CB6-SIGNAL-DIAG", "jni-enter", n));
+-  if (env->GetArrayLength(idArray) != n || env->GetArrayLength(lonArray) != n || env->GetArrayLength(forwardArray) != n) return;
+-  jsize const topologyN = env->GetArrayLength(memberLatArray);
+-  if (env->GetArrayLength(memberLonArray) != topologyN || env->GetArrayLength(centerLatArray) != topologyN || env->GetArrayLength(centerLonArray) != topologyN || env->GetArrayLength(memberIdArray) != topologyN || env->GetArrayLength(centerIdArray) != topologyN) return;
+-  std::vector<jdouble> memberLats(topologyN), memberLons(topologyN), centerLats(topologyN), centerLons(topologyN);
+-  std::vector<jlong> memberIds(topologyN), centerIds(topologyN);
+-  if (topologyN > 0)
+-  {
+-    env->GetDoubleArrayRegion(memberLatArray, 0, topologyN, memberLats.data()); if (env->ExceptionCheck()) return;
+-    env->GetDoubleArrayRegion(memberLonArray, 0, topologyN, memberLons.data()); if (env->ExceptionCheck()) return;
+-    env->GetDoubleArrayRegion(centerLatArray, 0, topologyN, centerLats.data()); if (env->ExceptionCheck()) return;
+-    env->GetDoubleArrayRegion(centerLonArray, 0, topologyN, centerLons.data()); if (env->ExceptionCheck()) return;
+-    env->GetLongArrayRegion(memberIdArray, 0, topologyN, memberIds.data()); if (env->ExceptionCheck()) return;
+-    env->GetLongArrayRegion(centerIdArray, 0, topologyN, centerIds.data()); if (env->ExceptionCheck()) return;
+-  }
+-  std::vector<jlong> ids(n);
+-  std::vector<jdouble> lats(n), lons(n);
+-  std::vector<jboolean> forward(n);
+-  if (n > 0)
+-  {
+-    env->GetLongArrayRegion(idArray, 0, n, ids.data());
++    env->GetDoubleArrayRegion(latArray, 0, size, lats.data());
+     if (env->ExceptionCheck()) return;
+-    env->GetDoubleArrayRegion(latArray, 0, n, lats.data());
+-    if (env->ExceptionCheck()) return;
+-    env->GetDoubleArrayRegion(lonArray, 0, n, lons.data());
+-    if (env->ExceptionCheck()) return;
+-    env->GetBooleanArrayRegion(forwardArray, 0, n, forward.data());
++    env->GetDoubleArrayRegion(lonArray, 0, size, lons.data());
+     if (env->ExceptionCheck()) return;
+   }
+-  // Reject malformed snapshots before touching the last valid renderer state.
+-  for (jsize i = 0; i < n; ++i)
+-    if (!std::isfinite(lats[i]) || !std::isfinite(lons[i]) || lats[i] < -90.0 || lats[i] > 90.0
+-        || lons[i] < -180.0 || lons[i] > 180.0) return;
+-
+-  // Reject malformed topology before entering the expensive MWM scan or clearing marks.
+-  for (jsize t = 0; t < topologyN; ++t)
++  Cb6SignalSnapshot snapshot;
++  for (jsize i = 0; i < size; ++i)
+   {
+-    if (!std::isfinite(memberLats[t]) || !std::isfinite(memberLons[t])
+-        || !std::isfinite(centerLats[t]) || !std::isfinite(centerLons[t])
+-        || memberLats[t] < -90.0 || memberLats[t] > 90.0
+-        || centerLats[t] < -90.0 || centerLats[t] > 90.0
+-        || memberLons[t] < -180.0 || memberLons[t] > 180.0
+-        || centerLons[t] < -180.0 || centerLons[t] > 180.0)
+-    {
+-      LOG(LWARNING, ("CB6-SIGNAL-DIAG", "invalid-topology-coordinate", t));
+-      return;
+-    }
++    if (!std::isfinite(lats[i]) || !std::isfinite(lons[i]) || std::abs(lats[i]) > 90 || std::abs(lons[i]) > 180) return;
++    snapshot.Insert(mercator::FromLatLon(lats[i], lons[i]));
+   }
+-
+-  if (!std::isfinite(originLat) || !std::isfinite(originLon) || originLat < -90.0 || originLat > 90.0
+-      || originLon < -180.0 || originLon > 180.0) return;
+-  // E768: publish a validated immutable snapshot; viewport rendering owns MWM lookup.
+-  // This avoids the second, origin-centred 3km scan and mark replacement on JNI entry.
+-  Cb6SignalSnapshot snapshot;
+-  snapshot.ids.assign(ids.begin(), ids.end());
+-  snapshot.lats.assign(lats.begin(), lats.end());
+-  snapshot.lons.assign(lons.begin(), lons.end());
+-  snapshot.forward.assign(forward.begin(), forward.end());
+-  snapshot.memberLats.assign(memberLats.begin(), memberLats.end());
+-  snapshot.memberLons.assign(memberLons.begin(), memberLons.end());
+-  snapshot.centerLats.assign(centerLats.begin(), centerLats.end());
+-  snapshot.centerLons.assign(centerLons.begin(), centerLons.end());
+-  snapshot.memberIds.assign(memberIds.begin(), memberIds.end());
+-  snapshot.centerIds.assign(centerIds.begin(), centerIds.end());
+   frm()->SetCb6Signals(std::move(snapshot));
+ }
+-
+-
+-// Read-only diagnostic: enumerate stock MWM traffic-signal features near the supplied location.
+-// Does not create, remove, or alter any map mark.
+-JNIEXPORT void JNICALL Java_app_organicmaps_sdk_Framework_nativeLogCb6MwmSignals(
+-    JNIEnv *, jclass, jdouble lat, jdouble lon)
+-{
+-  if (!std::isfinite(lat) || !std::isfinite(lon) || lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0)
+-    return;
+-  auto const center = mercator::FromLatLon(lat, lon);
+-  auto const rect = mercator::RectByCenterXYAndSizeInMeters(center, 1000.0);
+-  static uint32_t const signalType = classif().GetTypeByPath({"highway", "traffic_signals"});
+-  size_t count = 0;
+-  frm()->GetDataSource().ForEachInRect([&](FeatureType & ft)
+-  {
+-    if (ft.GetGeomType() != feature::GeomType::Point)
+-      return;
+-    feature::TypesHolder types(ft);
+-    if (!types.Has(signalType))
+-      return;
+-    auto const pt = ft.GetCenter();
+-    auto const ll = mercator::ToLatLon(pt);
+-    ++count;
+-    LOG(LINFO, ("CB6-SIGNAL-MWM-DIAG", "point", count, "latE7", std::llround(ll.m_lat * 10000000.0),
+-        "lonE7", std::llround(ll.m_lon * 10000000.0)));
+-  }, rect, scales::GetUpperScale());
+-  LOG(LINFO, ("CB6-SIGNAL-MWM-DIAG", "complete", count, lat, lon));
+-}
+-
+-
+-// Read-only diagnostic: compare raw Overpass signal-node coordinates with stock MWM
+-// traffic-signal features in the existing 1000 m diagnostic search area.
+-// Does not create, remove, filter, or alter any map mark.
+-// RESET: retired expensive legacy diagnostic. Keep the JNI entry point for ABI compatibility.
+-JNIEXPORT void JNICALL Java_app_organicmaps_sdk_Framework_nativeLogCb6MwmDirectDuplicateCandidates(
+-    JNIEnv *, jclass, jdouble, jdouble, jlongArray, jdoubleArray, jdoubleArray)
+-{
+-  LOG(LINFO, ("CB6-SIGNAL-MWM-DUP-DIAG", "retired-by-clean-reset"));
+-}
+--- a/android/app/src/main/java/app/organicmaps/MwmActivity.java
++++ b/android/app/src/main/java/app/organicmaps/MwmActivity.java
+@@ -2035,7 +2035,6 @@
+   @UiThread
+   public void onLocationUpdated(@NonNull Location location)
+   {
+-    if (mCb6Signals != null) mCb6Signals.onLocation(location);
+     dismissLocationErrorDialog();
+ 
+     final RoutingController routing = RoutingController.get();
+--- a/android/app/src/main/java/app/organicmaps/cb6/signals/SignalController.java
++++ b/android/app/src/main/java/app/organicmaps/cb6/signals/SignalController.java
+@@ -1,12 +1,10 @@
+ package app.organicmaps.cb6.signals;
+ 
+ import android.content.Context;
+-import android.location.Location;
+ import android.os.Handler;
+ import android.os.Looper;
+ import android.os.SystemClock;
+ import android.util.Log;
+-import java.util.Arrays;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+ import app.organicmaps.sdk.Framework;
+@@ -16,22 +14,14 @@
+ {
+   private final Context context;
+   private final Handler main = new Handler(Looper.getMainLooper());
+-  private final SignalProvider provider;
++  private final SQLiteSignalProvider provider;
+   private ExecutorService worker;
+   private SignalSnapshot snapshot = SignalSnapshot.EMPTY;
+   private SignalSnapshot published;
+-  private boolean[] publishedForward;
+-  private Location location;
+   private boolean active, renderingReady, inFlight, attempted, failed;
+   private String invalidatedDatabase;
+   private int generation;
+   private long lastAttempt;
+-  // Rate-limit heading-only native mark rebuilds; never defer a new snapshot.
+-  private static final long HEADING_REFRESH_MIN_MS = 2000L;
+-  private static final float HEADING_REFRESH_MOVE_M = 150.0f;
+-  private long lastNativePublishAt;
+-  private double lastNativeLat, lastNativeLon;
+-  private double lastLat, lastLon;
+   // Diagnostics only: never used for acquisition, deduplication, or rendering decisions.
+   private long nextTraceId;
+   private long snapshotTraceId = -1L; // -1 denotes cache or pre-acquisition data.
+@@ -74,23 +64,10 @@
+     active = true;
+     renderingReady = ready;
+     published = null;
+-    publishedForward = null;
+     attempted = false;
+-    int token = ++generation;
++    ++generation;
++    snapshot = SignalSnapshot.EMPTY;
+     worker = Executors.newSingleThreadExecutor();
+-    worker.execute(() -> {
+-      try
+-      {
+-        SignalSnapshot cached = new SignalCache(context).read();
+-        main.post(() -> {
+-          if (!active || token != generation || !snapshot.points.isEmpty()) return;
+-          snapshot = cached;
+-          snapshotTraceId = -1L; // Cached data is not a new SQLite acquisition.
+-          publish();
+-        });
+-      }
+-      catch (Exception ignored) { /* Optional cache never blocks CoMaps startup. */ }
+-    });
+     main.post(tick);
+     publish();
+   }
+@@ -104,22 +81,12 @@
+     if (worker != null) worker.shutdownNow();
+     worker = null;
+     inFlight = false;
+-    location = null;
+   }
+ 
+   public void renderingReady()
+   {
+     renderingReady = true;
+     published = null;
+-    publishedForward = null;
+-    publish();
+-    requestIfNeeded();
+-  }
+-
+-  public void onLocation(Location update)
+-  {
+-    if (!active || !SignalPolicy.validCoordinate(update.getLatitude(), update.getLongitude())) return;
+-    location = new Location(update); // hasBearing belongs to THIS fix, never a stale retained heading.
+     publish();
+     requestIfNeeded();
+   }
+@@ -143,8 +110,9 @@
+     inFlight = false;
+     attempted = false;
+     failed = false;
++    snapshot = SignalSnapshot.EMPTY;
+     published = null;
+-    publishedForward = null;
++    publish();
+     requestIfNeeded();
+     invalidatedDatabase = database;
+   }
+@@ -162,23 +130,18 @@
+ 
+   private void requestIfNeeded()
+   {
+-    if (!active || inFlight || location == null) return;
++    if (!active || inFlight || (attempted && !failed)) return;
+     long now = SystemClock.elapsedRealtime();
+-    float[] distance = new float[1];
+-    if (attempted) Location.distanceBetween(lastLat, lastLon, location.getLatitude(), location.getLongitude(), distance);
+-    if (!SignalPolicy.shouldRequest(now, lastAttempt, attempted, failed, distance[0])) return;
+-    lastLat = location.getLatitude();
+-    lastLon = location.getLongitude();
++    if (attempted && now - lastAttempt < SignalPolicy.RETRY_MS) return;
+     lastAttempt = now;
+     attempted = true;
+     inFlight = true;
+-    final double lat = lastLat, lon = lastLon;
+     final int token = generation;
+     final long requestId = ++nextTraceId;
+     worker.execute(() -> {
+       SignalSnapshot result = null;
+       TRACE.set(new Trace(requestId, token));
+-      try { result = provider.load(lat, lon); }
++      try { result = provider.load(); }
+       catch (Exception ignored) { /* Last valid snapshot remains visible. */ }
+       finally { TRACE.remove(); }
+       final SignalSnapshot loaded = result;
+@@ -202,80 +165,22 @@
+         if (app.organicmaps.BuildConfig.DEBUG)
+           Log.i("CB6-V2-Signal", failed ? "refresh failed; retained snapshot" : "loaded=" + loaded.points.size());
+       });
+-      if (result != null && token == generation && active && !Thread.currentThread().isInterrupted())
+-        try { new SignalCache(context).write(result); } catch (Exception ignored) { }
++
+     });
+   }
+ 
+   private void publish()
+   {
+ 
+-    if (!active || !renderingReady || location == null) return;
+-    java.util.List<SignalSnapshot.Point> display = snapshot.displayPoints();
+-    if (app.organicmaps.BuildConfig.DEBUG)
+-      Log.i("CB6-V2-Signal", "publish acquired=" + snapshot.points.size()
+-          + " display=" + display.size() + " clustered=" + snapshot.clusteredPointCount());
+-    int n = display.size();
+-    long[] ids = new long[n];
+-    double[] lats = new double[n], lons = new double[n];
+-    boolean[] forward = new boolean[n];
+-    float[] result = new float[3];
+-    for (int i = 0; i < n; ++i)
+-    {
+-      SignalSnapshot.Point p = display.get(i);
+-      ids[i] = p.id;
+-      lats[i] = p.lat;
+-      lons[i] = p.lon;
+-      if (location != null && location.hasBearing())
+-      {
+-        Location.distanceBetween(location.getLatitude(), location.getLongitude(), p.lat, p.lon, result);
+-        forward[i] = SignalPolicy.forward(result[0], result[1], location.getBearing(), true);
+-      }
++    if (!active || !renderingReady || published == snapshot) return;
++    int size = snapshot.points.size();
++    double[] lats = new double[size], lons = new double[size];
++    for (int i = 0; i < size; ++i) {
++      SignalSnapshot.Point point = snapshot.points.get(i);
++      lats[i] = point.lat;
++      lons[i] = point.lon;
+     }
+-    if (published == snapshot && Arrays.equals(publishedForward, forward))
+-    {
+-
+-      traceLog("request_id=" + snapshotTraceId
+-          + " source=" + (snapshotTraceId < 0 ? "cache_or_initial" : "live")
+-          + " stage=jni result=skipped reason=unchanged count=" + n);
+-      return;
+-    }
+-
+-    // A fresh SQLite snapshot is always published immediately. Only throttle
+-    // bearing-only changes for the already published snapshot.
+-    if (published == snapshot)
+-    {
+-      long now = SystemClock.elapsedRealtime();
+-      float[] moved = new float[1];
+-      Location.distanceBetween(lastNativeLat, lastNativeLon,
+-          location.getLatitude(), location.getLongitude(), moved);
+-      if (now - lastNativePublishAt < HEADING_REFRESH_MIN_MS
+-          && moved[0] < HEADING_REFRESH_MOVE_M)
+-      {
+-        traceLog("request_id=" + snapshotTraceId
+-            + " stage=jni result=skipped reason=heading_throttle count=" + n);
+-        return;
+-      }
+-    }
+-    int t = snapshot.topologyMembers.size();
+-    double[] memberLats = new double[t], memberLons = new double[t], centerLats = new double[t], centerLons = new double[t];
+-    long[] memberIds = new long[t], centerIds = new long[t];
+-    for (int i = 0; i < t; ++i)
+-    {
+-      SignalSnapshot.Point member = snapshot.topologyMembers.get(i), center = snapshot.topologyCenters.get(i);
+-      memberLats[i] = member.lat; memberLons[i] = member.lon;
+-      centerLats[i] = center.lat; centerLons[i] = center.lon;
+-      memberIds[i] = member.id; centerIds[i] = center.id;
+-    }
+-    traceLog("request_id=" + snapshotTraceId
+-        + " source=" + (snapshotTraceId < 0 ? "cache_or_initial" : "live")
+-        + " stage=jni result=attempt count=" + ids.length);
+-    Framework.nativeSetCb6Signals(location.getLatitude(), location.getLongitude(), ids, lats, lons, forward,
+-        memberLats, memberLons, centerLats, centerLons, memberIds, centerIds);
++    Framework.nativeSetCb6Signals(lats, lons);
+     published = snapshot;
+-    publishedForward = forward;
+-    lastNativePublishAt = SystemClock.elapsedRealtime();
+-    lastNativeLat = location.getLatitude();
+-    lastNativeLon = location.getLongitude();
+   }
+ }
+--- a/android/app/src/main/java/app/organicmaps/cb6/signals/SQLiteSignalProvider.java
++++ b/android/app/src/main/java/app/organicmaps/cb6/signals/SQLiteSignalProvider.java
+@@ -112,13 +112,14 @@
+       }
+   }
+ 
+-  @Override public SignalSnapshot load(double lat,double lon) throws Exception {
+-    if (!SignalPolicy.validCoordinate(lat,lon)) throw new IllegalArgumentException("Invalid origin");
++  @Override public SignalSnapshot load(double unusedLat, double unusedLon) throws Exception {
++    return load();
++  }
++
++  public SignalSnapshot load() throws Exception {
+     File file=activeFile(context);
+     ArrayList<SignalSnapshot.Point> points=new ArrayList<>();
+-    ArrayList<SignalSnapshot.Point> members=new ArrayList<>(),centers=new ArrayList<>();
+     HashMap<Long,SignalSnapshot.Point> selected=new HashMap<>();
+-    float[] distance=new float[1];
+     // Read a private, non-published snapshot: hashing and SQLite never use the mutable active path.
+     File snapshot=File.createTempFile("read-snapshot-",".sqlite",context.getCacheDir());
+     try {
+@@ -137,17 +138,9 @@
+         try (Cursor c=db.rawQuery("SELECT id,latitude,longitude FROM signals",null)) {
+           while(c.moveToNext()) {
+             long id=c.getLong(0); double y=c.getDouble(1),x=c.getDouble(2);
+-            Location.distanceBetween(lat,lon,y,x,distance);
+-            if (distance[0]<=SignalPolicy.RADIUS_M) {
+-              SignalSnapshot.Point p=new SignalSnapshot.Point(id,y,x,distance[0]);
+-              points.add(p); selected.put(id,p);
+-            }
+-          }
+-        }
+-        try (Cursor c=db.rawQuery("SELECT member_id,center_id FROM topology",null)) {
+-          while(c.moveToNext()) {
+-            SignalSnapshot.Point m=selected.get(c.getLong(0)),k=selected.get(c.getLong(1));
+-            if (m!=null && k!=null) {members.add(m);centers.add(k);}
++
++            SignalSnapshot.Point point = new SignalSnapshot.Point(id,y,x,0f);
++            selected.put(id,point);
+           }
+         }
+       }
+@@ -155,9 +148,8 @@
+       if (!snapshot.delete() && snapshot.exists())
+         throw new java.io.IOException("Private read snapshot cleanup failed");
+     }
+-    SignalController.traceSqliteCount(points.size());
+-    GraphSignalTopology.apply(context,lat,lon,points,members,centers);
+-    return new SignalSnapshot(points,members,centers);
++    GraphSignalTopology.selectRepresentatives(context, selected, points);
++    return new SignalSnapshot(points);
+   }
+ 
+   private static String sha256(File file) throws Exception {
+--- a/android/app/src/main/java/app/organicmaps/cb6/signals/GraphSignalTopology.java
++++ b/android/app/src/main/java/app/organicmaps/cb6/signals/GraphSignalTopology.java
+@@ -1,83 +1,38 @@
+ package app.organicmaps.cb6.signals;
+ 
+ import android.content.Context;
+-import android.location.Location;
+-import java.io.BufferedReader;
+-import java.io.InputStreamReader;
+-import java.nio.charset.StandardCharsets;
+-import java.util.*;
++import java.io.BufferedInputStream;
++import java.io.DataInputStream;
++import java.util.List;
++import java.util.Map;
++import java.util.HashMap;
++import java.util.HashSet;
+ 
+-/** Immutable offline membership index; no road traversal at runtime. */
++/** Offline road memberships contain IDs only. All mark positions come from the active SQLite. */
+ final class GraphSignalTopology {
+-  private static final double CELL=0.01;
+-  private static volatile Index cached;
+-  private static final class Entry {
+-    final long member,center;
+-    final double lat,lon,centerLat,centerLon;
+-    Entry(String[] r) {
+-      member=Long.parseLong(r[0]); center=Long.parseLong(r[1]);
+-      lat=Double.parseDouble(r[2]); lon=Double.parseDouble(r[3]);
+-      centerLat=Double.parseDouble(r[4]); centerLon=Double.parseDouble(r[5]);
+-      if(member<=0||center<=0||!SignalPolicy.validCoordinate(lat,lon)||!SignalPolicy.validCoordinate(centerLat,centerLon))
+-        throw new IllegalArgumentException("Invalid graph topology row");
++  private static Map<Long,Long> cached;
++  private static synchronized Map<Long,Long> memberships(Context context) throws Exception {
++    if (cached != null) return cached;
++    Map<Long,Long> rows = new HashMap<>();
++    try (DataInputStream in = new DataInputStream(new BufferedInputStream(
++        context.getAssets().open("cb6_signal_members.bin")))) {
++      int size = in.readInt();
++      for (int i = 0; i < size; ++i) rows.put(in.readLong(), in.readLong());
++      if (in.read() != -1) throw new java.io.IOException("Trailing membership data");
+     }
++    cached = rows;
++    return rows;
+   }
+-  private static int bin(double v){return (int)Math.floor(v/CELL);}
+-  private static long key(int y,int x){return ((long)y<<32)|(x&0xffffffffL);}
+-  private static final class Index {
+-    final Map<Long,Entry> rows=new HashMap<>();
+-    final Map<Long,List<Entry>> grid=new HashMap<>();
+-  }
+-  private static synchronized Index entries(Context context) throws Exception {
+-    if(cached!=null)return cached;
+-    Index idx=new Index();
+-    try(BufferedReader reader=new BufferedReader(new InputStreamReader(context.getAssets().open("cb6_graph_topology.csv"),StandardCharsets.UTF_8))) {
+-      if(!"member_id,center_id,member_lat,member_lon,center_lat,center_lon".equals(reader.readLine()))throw new IllegalStateException("Invalid graph topology header");
+-      String line;
+-      while((line=reader.readLine())!=null){
+-        String[] fields=line.split(",",-1);
+-        if(fields.length!=6)throw new IllegalStateException("Invalid graph topology columns");
+-        Entry e=new Entry(fields);
+-        if(idx.rows.put(e.member,e)!=null)throw new IllegalStateException("Duplicate graph member");
+-      }
+-    }
+-    for(Entry e:idx.rows.values()){
+-      Entry root=idx.rows.get(e.center);
+-      if(root==null||root.center!=e.center||root.centerLat!=e.centerLat||root.centerLon!=e.centerLon)throw new IllegalStateException("Invalid graph topology root");
+-      idx.grid.computeIfAbsent(key(bin(e.lat),bin(e.lon)),k->new ArrayList<>()).add(e);
+-    }
+-    cached=idx;return idx;
+-  }
+-  static void apply(Context context,double lat,double lon,List<SignalSnapshot.Point> points,
+-      ArrayList<SignalSnapshot.Point> members,ArrayList<SignalSnapshot.Point> centers) throws Exception {
+-    Index idx=entries(context);
+-    members.clear();centers.clear();
+-    Set<Long> seen=new HashSet<>();
+-    float[] d=new float[1];
+-    for(SignalSnapshot.Point p:points){
+-      seen.add(p.id);
+-      Entry e=idx.rows.get(p.id);if(e==null)continue;
+-      // Exact OSM member ID is authoritative; coordinate drift does not erase membership.
+-      members.add(p);centers.add(new SignalSnapshot.Point(e.center,e.centerLat,e.centerLon,p.distance));
+-    }
+-    // Conservative bounding rectangle for the existing radius, then exact distance.
+-    double radius=SignalPolicy.RADIUS_M;
+-    double dy=(radius+1)/110000.0;
+-    double maxLat=Math.min(90,Math.abs(lat)+dy);
+-    double dx=maxLat>=89.99?180:Math.min(180,(radius+1)/(110000.0*Math.cos(Math.toRadians(maxLat))));
+-    int y0=bin(Math.max(-90,lat-dy)),y1=bin(Math.min(90,lat+dy));
+-    int x0=bin(lon-dx),x1=bin(lon+dx);
+-    for(int y=y0;y<=y1;y++)for(int x=x0;x<=x1;x++){
+-      int wrapped=x;while(wrapped< -18000)wrapped+=36000;while(wrapped>18000)wrapped-=36000;
+-      List<Entry> bucket=idx.grid.get(key(y,wrapped));if(bucket==null)continue;
+-      for(Entry e:bucket){
+-        if(seen.contains(e.member))continue;
+-        Location.distanceBetween(lat,lon,e.lat,e.lon,d);
+-        if(d[0]>radius)continue;
+-        seen.add(e.member);
+-        members.add(new SignalSnapshot.Point(e.member,e.lat,e.lon,d[0]));
+-        centers.add(new SignalSnapshot.Point(e.center,e.centerLat,e.centerLon,d[0]));
+-      }
++
++  static void selectRepresentatives(Context context, Map<Long,SignalSnapshot.Point> points,
++                                    List<SignalSnapshot.Point> result) throws Exception {
++    Map<Long,Long> rows = memberships(context);
++    HashSet<Long> emitted = new HashSet<>();
++    for (SignalSnapshot.Point point : points.values()) {
++      Long id = rows.get(point.id);
++      SignalSnapshot.Point center = id == null ? null : points.get(id);
++      SignalSnapshot.Point mark = center == null ? point : center;
++      if (emitted.add(mark.id)) result.add(mark);
+     }
+   }
+ }
