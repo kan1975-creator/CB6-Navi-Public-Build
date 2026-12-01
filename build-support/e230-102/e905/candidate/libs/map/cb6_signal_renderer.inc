@@ -69,7 +69,7 @@ inline Result select(std::vector<Point> const & input,std::vector<Member> const 
   };
   for(int pass=0;pass<2;++pass)for(auto const & p:input){
     if(p.mwm!=(pass==1))continue;
-    if(!p.vehicle||!std::isfinite(p.lat)||!std::isfinite(p.lon)){++out.rejected;continue;}
+    if(!std::isfinite(p.lat)||!std::isfinite(p.lon)){++out.rejected;continue;}
     auto group=matchedGroup(p);
     // B13: index every valid SQLite candidate before grouping; unresolved points stay independent.
     if(!p.mwm)selectedSqlite[cell(p.lat,p.lon)].push_back(p);
