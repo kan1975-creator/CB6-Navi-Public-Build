@@ -763,24 +763,25 @@
 -    SignalController.traceSqliteCount(points.size());
 -    GraphSignalTopology.apply(context,lat,lon,points,members,centers);
 -    return new SignalSnapshot(points,members,centers);
-+    GraphSignalTopology.selectRepresentatives(context, selected, points);
++    GraphSignalTopology.selectRepresentatives(context, selected, points, file.getName());
 +    return new SignalSnapshot(points);
    }
  
    private static String sha256(File file) throws Exception {
 --- a/android/app/src/main/java/app/organicmaps/cb6/signals/GraphSignalTopology.java
 +++ b/android/app/src/main/java/app/organicmaps/cb6/signals/GraphSignalTopology.java
-@@ -1,83 +1,38 @@
+@@ -1,82 +1,88 @@
  package app.organicmaps.cb6.signals;
  
  import android.content.Context;
 -import android.location.Location;
--import java.io.BufferedReader;
--import java.io.InputStreamReader;
--import java.nio.charset.StandardCharsets;
--import java.util.*;
 +import java.io.BufferedInputStream;
 +import java.io.DataInputStream;
+ import java.io.BufferedReader;
+ import java.io.InputStreamReader;
+ import java.nio.charset.StandardCharsets;
+-import java.util.*;
++import java.util.Collections;
 +import java.util.List;
 +import java.util.Map;
 +import java.util.HashMap;
@@ -824,21 +825,54 @@
 -    Index idx=new Index();
 -    try(BufferedReader reader=new BufferedReader(new InputStreamReader(context.getAssets().open("cb6_graph_topology.csv"),StandardCharsets.UTF_8))) {
 -      if(!"member_id,center_id,member_lat,member_lon,center_lat,center_lon".equals(reader.readLine()))throw new IllegalStateException("Invalid graph topology header");
--      String line;
++
++  // Terminal draw points have a namespace distinct from both SQLite nodes and ways.
++  private static final long JUNCTION_NS = 1L << 61;
++  private static final String REVIEWED_DB = "signals-3b09f351e10af21e0ea43f3aff84465f5dd0977865f1f5bf5ca881f4291e7455.sqlite";
++  private static Map<Long,SignalSnapshot.Point[]> sharedCache;
++
++  private static synchronized Map<Long,SignalSnapshot.Point[]> projections(Context context)
++      throws Exception {
++    if (sharedCache != null) return sharedCache;
++    Map<Long,SignalSnapshot.Point> anchors = new HashMap<>();
++    Map<Long,SignalSnapshot.Point[]> routes = new HashMap<>();
++    try (BufferedReader reader = new BufferedReader(new InputStreamReader(
++        context.getAssets().open("cb6_shared_junctions.txt"), StandardCharsets.US_ASCII))) {
+       String line;
 -      while((line=reader.readLine())!=null){
 -        String[] fields=line.split(",",-1);
 -        if(fields.length!=6)throw new IllegalStateException("Invalid graph topology columns");
 -        Entry e=new Entry(fields);
 -        if(idx.rows.put(e.member,e)!=null)throw new IllegalStateException("Duplicate graph member");
--      }
--    }
++      while ((line = reader.readLine()) != null) {
++        String[] fields = line.split(" ");
++        long id = Long.parseLong(fields[1]);
++        if ("P".equals(fields[0]) && fields.length == 4) {
++          if (id <= 0 || id >= JUNCTION_NS) throw new java.io.IOException("Bad junction ID");
++          double lat = Double.parseDouble(fields[2]);
++          double lon = Double.parseDouble(fields[3]);
++          if (!SignalPolicy.validCoordinate(lat, lon) || anchors.put(id,
++              new SignalSnapshot.Point(id | JUNCTION_NS, lat, lon, 0f)) != null)
++            throw new java.io.IOException("Invalid junction point");
++        } else if ("R".equals(fields[0]) && fields.length >= 3) {
++          SignalSnapshot.Point[] destinations = new SignalSnapshot.Point[fields.length - 2];
++          for (int i = 0; i < destinations.length; i++) {
++            destinations[i] = anchors.get(Long.parseLong(fields[i + 2]));
++            if (destinations[i] == null) throw new java.io.IOException("Unknown junction");
++          }
++          if (routes.put(id, destinations) != null) throw new java.io.IOException("Duplicate route");
++        } else throw new java.io.IOException("Bad projection record");
+       }
+     }
 -    for(Entry e:idx.rows.values()){
 -      Entry root=idx.rows.get(e.center);
 -      if(root==null||root.center!=e.center||root.centerLat!=e.centerLat||root.centerLon!=e.centerLon)throw new IllegalStateException("Invalid graph topology root");
 -      idx.grid.computeIfAbsent(key(bin(e.lat),bin(e.lon)),k->new ArrayList<>()).add(e);
 -    }
 -    cached=idx;return idx;
--  }
++    sharedCache = routes;
++    return routes;
+   }
 -  static void apply(Context context,double lat,double lon,List<SignalSnapshot.Point> points,
 -      ArrayList<SignalSnapshot.Point> members,ArrayList<SignalSnapshot.Point> centers) throws Exception {
 -    Index idx=entries(context);
@@ -868,17 +902,43 @@
 -        seen.add(e.member);
 -        members.add(new SignalSnapshot.Point(e.member,e.lat,e.lon,d[0]));
 -        centers.add(new SignalSnapshot.Point(e.center,e.centerLat,e.centerLon,d[0]));
--      }
 +
 +  static void selectRepresentatives(Context context, Map<Long,SignalSnapshot.Point> points,
-+                                    List<SignalSnapshot.Point> result) throws Exception {
++                                    List<SignalSnapshot.Point> result, String activeFileName) throws Exception {
 +    Map<Long,Long> rows = memberships(context);
++    Map<Long,SignalSnapshot.Point[]> routes = REVIEWED_DB.equals(activeFileName)
++        ? projections(context) : Collections.emptyMap();
++    HashSet<Long> visitedRoots = new HashSet<>();
 +    HashSet<Long> emitted = new HashSet<>();
 +    for (SignalSnapshot.Point point : points.values()) {
 +      Long id = rows.get(point.id);
 +      SignalSnapshot.Point center = id == null ? null : points.get(id);
 +      SignalSnapshot.Point mark = center == null ? point : center;
-+      if (emitted.add(mark.id)) result.add(mark);
++      if (!visitedRoots.add(mark.id)) continue;
++      SignalSnapshot.Point[] destinations = routes.get(mark.id);
++      if (destinations == null) {
++        result.add(mark);
++      } else {
++        for (SignalSnapshot.Point destination : destinations)
++          if (emitted.add(destination.id)) result.add(destination);
+       }
      }
    }
- }
+--- /dev/null
++++ b/android/app/src/main/assets/cb6_shared_junctions.txt
+@@ -0,0 +1,15 @@
++P 360152504 43.0674476 141.3557024
++P 360152522 43.0673915 141.3552867
++R 3349959769 360152522
++R 3349959772 360152504
++R 3349959775 360152522
++R 3349959778 360152504
++R 3349959781 360152522
++R 3349959788 360152504
++R 4611686018755566997 360152504 360152522
++R 4611686018755566998 360152504 360152522
++R 4611686018755567000 360152522
++R 4611686018973392456 360152504
++R 4611686019272888042 360152522
++R 4611686019272888061 360152504 360152522
++R 4611686019272888062 360152504
