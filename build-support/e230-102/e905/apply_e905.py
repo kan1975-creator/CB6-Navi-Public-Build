@@ -29,15 +29,18 @@ provider.write_text(text.replace(anchor,'    GraphSignalTopology.apply(context,l
 (java_dir/'GraphSignalTopology.java').write_bytes((graph/'GraphSignalTopology.java').read_bytes())
 assets=root/'android/app/src/main/assets'
 assets.mkdir(parents=True,exist_ok=True)
-# Compile direct memberships offline. Coordinates are read exclusively from the signed SQLite.
-with (graph / 'cb6_graph_topology.csv').open(newline='') as base:
-    membership = {int(r['member_id']): int(r['center_id']) for r in csv.DictReader(base)}
-with gzip.open(here / 'b53/crossing_members.csv.gz', 'rt', newline='') as additions:
-    for row in csv.DictReader(additions):
+# B55 final direct memberships replace B41+B53 (not additive).
+final_file = here / 'b55/final_members.csv.gz'
+if hashlib.sha256(final_file.read_bytes()).hexdigest() != '45f47912a7211b16315a2ac7fb1d729742aa45cb87a4aafa1a381fc8b2d54f1b':
+    raise ValueError('B55 membership 45f47912a7211b16315a2ac7fb1d729742aa45cb87a4aafa1a381fc8b2d54f1b mismatch')
+with gzip.open(final_file, 'rt', newline='') as f:
+    membership = {}
+    for row in csv.DictReader(f):
         member, center = int(row['member_id']), int(row['center_id'])
-        if member in membership:
-            raise ValueError(f'Duplicate road membership {member}')
+        if member in membership: raise ValueError('Duplicate B55 member')
         membership[member] = center
+if len(membership) != 30219 or any(membership.get(j) != j for j in membership.values()):
+    raise ValueError('Invalid B55 membership')
 with (assets / 'cb6_signal_members.bin').open('wb') as output:
     output.write(struct.pack('>i', len(membership)))
     for member, center in sorted(membership.items()):
