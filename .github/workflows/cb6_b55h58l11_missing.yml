@@ -26,8 +26,8 @@ jobs:
           git -C upstream submodule update --init --recursive
           cd upstream
           mkdir -p "$RUNNER_TEMP/generated/valhalla/proto"
-          find proto -name '*.proto' -print
-          for p in proto/*.proto; do protoc -I proto --cpp_out="$RUNNER_TEMP/generated/valhalla/proto" "$p"; done
+          find proto/descriptors -name '*.proto' -print
+          for p in proto/descriptors/*.proto; do protoc -I proto/descriptors --cpp_out="$RUNNER_TEMP/generated/valhalla/proto" "$p"; done
           for p in src/skadi/sample.cc src/skadi/util.cc src/exceptions.cc; do
             g++ -std=c++20 -O3 -DNDEBUG -fPIC -I. -Ivalhalla -I"$RUNNER_TEMP/generated" -Ithird_party/rapidjson/include -c "$p" -o "$RUNNER_TEMP/evidence/$(basename "$p" .cc).o"
           done
