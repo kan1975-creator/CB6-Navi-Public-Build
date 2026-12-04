@@ -1,0 +1,41 @@
+name: CB6 B55H58L3 dependency recovery only
+on:
+  push:
+    branches: [cb6-b55h58k-host-only]
+    paths: [.github/workflows/cb6_b55h58l3_deps.yml]
+permissions:
+  contents: read
+jobs:
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Collect binary dependency packages without compiling
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/deps/packages"
+          cd "$RUNNER_TEMP/deps"
+          sudo apt-get update
+          packages=(libtbb-dev libtbb12 libtbbmalloc2 libtbbbind-2-5 libprotobuf-dev libprotobuf32t64 libprotoc-dev protobuf-compiler libboost-all-dev liblua5.4-dev libluajit-5.1-dev libgeos-dev libgeos++-dev libsqlite3-dev libspatialite-dev libssl-dev libexpat1-dev zlib1g-dev libbz2-dev liblz4-dev libxml2-dev libzip-dev libcurl4-openssl-dev libczmq-dev libgdal-dev libzmq3-dev)
+          sudo apt-get install -y "${packages[@]}"
+          dpkg-query -W > installed-packages.txt
+          uname -a > abi.txt
+          ldd --version >> abi.txt
+          g++ --version >> abi.txt
+          cd packages
+          for p in "${packages[@]}"; do
+            apt-get download "$p=$(dpkg-query -W -f='${Version}' "$p")"
+          done
+          for p in $(dpkg-query -W -f='${binary:Package}\n' 'libboost*-dev' 'libboost*1.83*' 'liblua5.4-0' 'libluajit-5.1-2' 'libhwloc*' 'libprotobuf*' 'libprotoc*' 2>/dev/null | sort -u); do
+            v=$(dpkg-query -W -f='${Version}' "$p")
+            if [ -n "$v" ]; then apt-get download "$p=$v"; fi
+          done
+          cd ..
+          sha256sum packages/*.deb > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: B55H58L3-dependencies-${{ github.run_id }}
+          path: ${{ runner.temp }}/deps/
+          if-no-files-found: error
+          retention-days: 30
