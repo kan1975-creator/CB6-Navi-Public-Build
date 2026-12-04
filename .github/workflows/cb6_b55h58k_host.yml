@@ -47,7 +47,7 @@ jobs:
             cmake --build build --target valhalla-mjolnir --parallel 2
             cp upstream/COPYING evidence/
           else
-            cmake -S upstream -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_ROUTED=OFF -DBUILD_TOOLS=OFF -DENABLE_NODE_BINDINGS=OFF -DENABLE_LTO=OFF '-DCMAKE_CXX_FLAGS=-include cstdint'
+            cmake -S upstream -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_ROUTED=OFF -DBUILD_TOOLS=OFF -DENABLE_NODE_BINDINGS=OFF -DENABLE_LTO=OFF '-DCMAKE_CXX_FLAGS=-include cstdint -include vector -Wno-error=array-bounds'
             cmake --build build --target osrm_extract osrm_guidance --parallel 2
             cp upstream/LICENSE.TXT evidence/
           fi
