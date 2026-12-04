@@ -1,0 +1,66 @@
+name: CB6 B55H58K host only
+on:
+  push:
+    branches: [cb6-b55h58k-host-only]
+    paths: [.github/workflows/cb6_b55h58k_host.yml]
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [valhalla, osrm]
+    steps:
+      - name: Install dependencies and compile fixed upstream
+        shell: bash
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/evidence"
+          exec > >(tee "$RUNNER_TEMP/evidence/build.log") 2>&1
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build git pkgconf libboost-all-dev libtbb-dev libprotobuf-dev protobuf-compiler liblua5.4-dev libluajit-5.1-dev libgeos-dev libgeos++-dev libsqlite3-dev libspatialite-dev libssl-dev libexpat1-dev zlib1g-dev libbz2-dev liblz4-dev libxml2-dev libzip-dev libcurl4-openssl-dev libczmq-dev libgdal-dev libzmq3-dev
+          cd "$RUNNER_TEMP"
+          if [ "$ENGINE" = valhalla ]; then
+            url=https://github.com/valhalla/valhalla.git
+            sha=72f459fc5661fb906ad424be5378c4e32d9a5b3b
+          else
+            url=https://github.com/Project-OSRM/osrm-backend.git
+            sha=4f3ee609ec1af40eb1f445c6706cfa5beb04c990
+          fi
+          git init upstream
+          git -C upstream remote add origin "$url"
+          git -C upstream fetch --depth=1 origin "$sha"
+          git -C upstream checkout --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = "$sha"
+          git -C upstream submodule update --init --recursive --jobs 4
+          git -C upstream submodule status --recursive | tee evidence/submodules.txt
+          if grep -E '^[-+U]' evidence/submodules.txt; then exit 1; fi
+          dpkg-query -W > evidence/packages.txt
+          printf '%s\n' "$sha" > evidence/commit.txt
+          if [ "$ENGINE" = valhalla ]; then
+            cmake -S upstream -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_DATA_TOOLS=ON -DENABLE_STATIC_LIBRARY_MODULES=ON -DENABLE_TOOLS=OFF -DENABLE_SERVICES=OFF -DENABLE_HTTP=OFF -DENABLE_PYTHON_BINDINGS=OFF -DENABLE_NODE_BINDINGS=OFF -DENABLE_TESTS=OFF -DENABLE_GEOTIFF=OFF
+            cmake --build build --target valhalla-mjolnir --parallel 2
+            cp upstream/COPYING evidence/
+          else
+            cmake -S upstream -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_ROUTED=OFF -DBUILD_TOOLS=OFF -DENABLE_NODE_BINDINGS=OFF -DENABLE_LTO=OFF
+            cmake --build build --target osrm_extract osrm_guidance --parallel 2
+            cp upstream/LICENSE.TXT evidence/
+          fi
+          git -C upstream diff --exit-code
+          find build -type f \( -name '*.a' -o -name '*.so*' -o -name '*.pb.h' -o -name '*lua_proc.h' \) -print > evidence/build-files.txt
+          test -s evidence/build-files.txt
+          tar -czf evidence/host-build.tar.gz -T evidence/build-files.txt
+          (cd evidence && sha256sum host-build.tar.gz > SHA256SUMS)
+      - name: Save host evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: B55H58K-${{ matrix.engine }}-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: error
+          retention-days: 30
