@@ -1,0 +1,41 @@
+name: CB6 B55H58L11 missing Valhalla objects only
+on:
+  push:
+    branches: [cb6-b55h58k-host-only]
+    paths: [.github/workflows/cb6_b55h58l11_missing.yml]
+permissions:
+  contents: read
+jobs:
+  missing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Compile only missing translation units
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir evidence
+          sudo apt-get update
+          sudo apt-get install -y g++ libboost-all-dev libprotobuf-dev protobuf-compiler zlib1g-dev liblz4-dev
+          git init upstream
+          git -C upstream remote add origin https://github.com/valhalla/valhalla.git
+          git -C upstream fetch --depth=1 origin 72f459fc5661fb906ad424be5378c4e32d9a5b3b
+          git -C upstream checkout --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 72f459fc5661fb906ad424be5378c4e32d9a5b3b
+          git -C upstream submodule update --init --recursive
+          cd upstream
+          mkdir -p "$RUNNER_TEMP/generated/valhalla/proto"
+          find proto -name '*.proto' -print
+          for p in proto/*.proto; do protoc -I proto --cpp_out="$RUNNER_TEMP/generated/valhalla/proto" "$p"; done
+          for p in src/skadi/sample.cc src/skadi/util.cc src/exceptions.cc; do
+            g++ -std=c++20 -O3 -DNDEBUG -fPIC -I. -Ivalhalla -I"$RUNNER_TEMP/generated" -Ithird_party/rapidjson/include -c "$p" -o "$RUNNER_TEMP/evidence/$(basename "$p" .cc).o"
+          done
+          cd "$RUNNER_TEMP/evidence"
+          ar rcs libvalhalla-skadi.a sample.o util.o
+          sha256sum libvalhalla-skadi.a exceptions.o > SHA256SUMS
+          dpkg-query -W > packages.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: B55H58L11-missing-${{ github.run_id }}
+          path: ${{ runner.temp }}/evidence/
