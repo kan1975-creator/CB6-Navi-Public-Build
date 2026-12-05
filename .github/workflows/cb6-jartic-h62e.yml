@@ -62,7 +62,7 @@ jobs:
           await page.goto('http://127.0.0.1:5173/audit.html')
           await page.waitForFunction(()=>window.auditMap,{},{timeout:90000})
           const results=[]
-          for(const [name,center] of [['south4',[141.358073,43.056285]],['airport',[141.380295,43.110120]]]){
+          for(const [name,center] of [['north37',[141.34852,43.10584]],['sosei-north37',[141.346471,43.104851]]]){
             for(const zoom of [16,17,18,19]){
               const result=await page.evaluate(async ({center,zoom})=>{
                 const m=window.auditMap
@@ -70,7 +70,7 @@ jobs:
                 const key=f=>JSON.stringify(f.geometry.coordinates)
                 const visible=f=>{const p=m.project(f.geometry.coordinates);return p.x>=0&&p.x<=900&&p.y>=0&&p.y<=700}
                 const source=[...new Set(m.querySourceFeatures('reg',{sourceLayer:'signal'}).filter(f=>f.geometry.type==='Point'&&visible(f)).map(key))]
-                const rendered=[...new Set(m.queryRenderedFeatures({layers:['signal-icon']}).map(key))]
+                const rendered=[...new Set(m.queryRenderedFeatures({layers:['signal-icon']}).filter(visible).map(key))]
                 return {source,rendered}
               },{center,zoom})
               results.push({name,center,zoom,...result})
