@@ -15,6 +15,21 @@ NON_MOTOR = {'footway', 'pedestrian', 'path', 'cycleway', 'steps', 'bridleway',
              'corridor', 'platform', 'construction', 'proposed'}
 
 
+def values(value):
+    return {part.strip() for part in (value or '').split(';') if part.strip()}
+
+
+def explicitly_closed(tags):
+    # Do not infer closure when a conditional or directional override exists.
+    keys = ('motorcar', 'motor_vehicle', 'vehicle', 'access')
+    if any(k.startswith(tuple(x + ':' for x in keys)) for k in tags):
+        return False
+    for key in keys:
+        if key in tags:
+            return values(tags[key]) == {'no'}
+    return False
+
+
 def records(path):
     with path.open(newline='', encoding='utf-8') as stream:
         return list(csv.DictReader(stream))
@@ -45,21 +60,26 @@ def resolve(db, base, output):
             for w in area.findall('way')}
     observed = engine_segments(base)
     signals = {int(r['osm_id']): r['member_id'] for r in rows if r['osm_type'] == 'node'
-               and json.loads(r['source_tags']).get('highway') == 'traffic_signals'}
+               and 'traffic_signals' in values(json.loads(r['source_tags']).get('highway'))}
     points = {n for r in rows for n in ([int(r['osm_id'])] if r['osm_type'] == 'node'
                                         else refs[int(r['osm_id'])])}
     roads = defaultdict(set)
     unknown = defaultdict(set)
+    closed = defaultdict(set)
     # Audit every source way touching a candidate node, including slice boundaries.
     for wid, raw_refs, raw_tags in db.execute('select id,refs,tags from ways where src=?', (SOURCE,)):
         hits = points.intersection(json.loads(raw_refs))
         if not hits:
             continue
-        kind = json.loads(raw_tags).get('highway')
-        if kind is None or kind in NON_MOTOR:
+        tags = json.loads(raw_tags)
+        kinds = values(tags.get('highway'))
+        if not kinds or kinds <= NON_MOTOR:
             continue
         for node in hits:
-            (roads if kind in MOTOR else unknown)[node].add(wid)
+            if kinds <= MOTOR and explicitly_closed(tags) and wid not in observed[node]:
+                closed[node].add(wid)
+            else:
+                (roads if kinds <= MOTOR else unknown)[node].add(wid)
 
     result = []
     for row in rows:
@@ -69,11 +89,14 @@ def resolve(db, base, output):
         nodes = set(refs[oid] if way else [oid])
         road_nodes = {n for n in nodes if roads[n]}
         uncovered = set().union(*(unknown[n] | (roads[n] - (observed[n] & included)) for n in nodes))
+        closed_ways = set().union(*(closed[n] for n in nodes))
         target = ''
         reason = 'NO_EXACT_CONTROL_IDENTITY'
         if uncovered:
             reason = 'INCOMPLETE_ENGINE_COVERAGE'
-        elif way and tags.get('highway') == 'footway' and tags.get('crossing') == 'traffic_signals':
+        elif closed_ways:
+            reason = 'CLOSED_ROAD_CONTROL_IDENTITY_UNPROVEN'
+        elif way and values(tags.get('highway')) == {'footway'} and tags.get('crossing') == 'traffic_signals':
             if len(road_nodes) == 1 and len(nodes.intersection(signals)) == 1:
                 node = next(iter(road_nodes))
                 if node in signals:
@@ -85,7 +108,8 @@ def resolve(db, base, output):
             target, reason = '', 'EXISTING_CENTER_CONFLICT'
         result.append(dict(member_id=member, osm_type=row['osm_type'], osm_id=oid,
                            existing_center=centers[member], confirmed_site=target, reason=reason,
-                           uncovered_ways=json.dumps(sorted(uncovered))))
+                           uncovered_ways=json.dumps(sorted(uncovered)),
+                           closed_ways=json.dumps(sorted(closed_ways))))
     # Store only exact shared-site assignments and their required root rows.
     mapping = {r['member_id']: r['confirmed_site'] for r in result if r['confirmed_site']}
     for anchor in tuple(mapping.values()):
