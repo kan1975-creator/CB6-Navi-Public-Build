@@ -11,18 +11,31 @@ permissions:
 jobs:
   membership:
     if: github.event.repository.private == false
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Obtain a read-only Google Drive access token
+        id: drive_auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        with:
+          workload_identity_provider: ${{ vars.CB6_DRIVE_WIF_PROVIDER }}
+          service_account: ${{ vars.CB6_DRIVE_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/drive.readonly
+          create_credentials_file: false
+          export_environment_variables: false
       - name: Retrieve the original DB from Google Drive
         env:
-          DRIVE_TOKEN: ${{ secrets.CB6_DRIVE_READ_TOKEN }}
+          DRIVE_TOKEN: ${{ steps.drive_auth.outputs.access_token }}
           DRIVE_IDS: ${{ vars.CB6_DRIVE_PART_IDS }}
         run: |
-          test -n "$DRIVE_TOKEN" || { echo "::error::Missing CB6_DRIVE_READ_TOKEN"; exit 1; }
+          test -n "$DRIVE_TOKEN" || { echo "::error::No Drive access token issued"; exit 1; }
           python3 build-support/e230-102/valhalla-osrm/download.py "$RUNNER_TEMP/roads"
       - name: Restore and resolve exact membership
         run: |
