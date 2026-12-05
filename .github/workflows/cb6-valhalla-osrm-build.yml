@@ -59,7 +59,7 @@ jobs:
       - name: Verify and install engine runtime libraries
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP/l27-deps"
+          cd "$RUNNER_TEMP/l27-deps/B55H58L3-dependencies-47258651175"
           sha256sum -c SHA256SUMS
           mkdir -p "$RUNNER_TEMP/l27-abi"
           for p in packages/libprotobuf32t64_*.deb packages/libboost-filesystem1.83.0_*.deb packages/libboost-iostreams1.83.0_*.deb packages/liblua5.4-0_*.deb; do
