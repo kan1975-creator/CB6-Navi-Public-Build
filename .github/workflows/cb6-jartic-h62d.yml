@@ -1,0 +1,65 @@
+name: CB6 H62D JARTIC validation
+on:
+  push:
+    branches: [cb6-jartic-h62d-validation]
+    paths: [.github/workflows/cb6-jartic-h62d.yml]
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Fetch upstream and Hokkaido
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/shiwaku/jartic-traffic-regulation-converter.git upstream
+          cd upstream
+          git rev-parse HEAD
+          test "$(git hash-object src/parse_regulation.py)" = e01ae04bc2eea0938e1ce0c862f9058a8aceccf1
+          test "$(git hash-object src/build_tiles.py)" = 7181ff48c445b73e450907590cb4dbb0a9711e3f
+          python3 src/jartic_opendata_kisei_dl.py --out work/zip --only R01
+          sha256sum work/zip/*.zip
+          python3 src/parse_regulation.py --zip-dir work/zip --out work
+      - name: Audit signal attributes and coordinates
+        working-directory: upstream
+        run: |
+          python3 - <<'PY'
+          import json, collections
+          from pathlib import Path
+          f=[json.loads(x) for x in Path('work/regulation_signal.geojsonl').open()]
+          c=collections.Counter(json.dumps(x['geometry'],sort_keys=True) for x in f)
+          keys=collections.Counter(k for x in f for k in x['properties'])
+          kinds=collections.Counter(x['properties'].get('kind','') for x in f)
+          report=dict(count=len(f),geometry_types=dict(collections.Counter(x['geometry']['type'] for x in f)),duplicate_geometry_excess=sum(v-1 for v in c.values()),attribute_keys=dict(keys),kinds=dict(kinds))
+          Path('work/signal_audit.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
+          print(json.dumps(report,ensure_ascii=False))
+          PY
+      - name: Preserve parsed signal evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: H62D-signal-evidence
+          path: |
+            upstream/work/regulation_signal.geojsonl
+            upstream/work/parse_report.json
+            upstream/work/signal_audit.json
+          retention-days: 7
+      - name: Build upstream PMTiles
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          ref=$(python3 -c "import json;print(json.load(open('data/pipeline.json'))['tippecanoe_ref'])")
+          git init /tmp/tippecanoe
+          git -C /tmp/tippecanoe fetch --depth 1 https://github.com/felt/tippecanoe "$ref"
+          git -C /tmp/tippecanoe checkout FETCH_HEAD
+          make -C /tmp/tippecanoe -j2
+          sudo make -C /tmp/tippecanoe install
+          python3 src/build_tiles.py --work work
+      - uses: actions/upload-artifact@v4
+        with:
+          name: H62D-PMTiles
+          path: |
+            upstream/work/regulation.pmtiles
+            upstream/work/tiles_report.json
+          retention-days: 7
