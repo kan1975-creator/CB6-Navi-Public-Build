@@ -1,0 +1,92 @@
+name: CB6 H62E MapLibre render
+on:
+  push:
+    branches: [cb6-jartic-h62d-validation]
+    paths: [.github/workflows/cb6-jartic-h62e.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  render:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47525606988
+          name: H62D-PMTiles
+          path: tiles
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47525606988
+          name: H62D-signal-evidence
+          path: evidence
+      - name: Prepare upstream renderer
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/shiwaku/jartic-traffic-regulation-converter.git upstream
+          cd upstream
+          test "$(git hash-object viewer/src/regulation.ts)" = 7a6097407236d6c17ee747b019b3ecb665d993d3
+          cp ../tiles/regulation.pmtiles viewer/public/local.pmtiles
+          cd viewer
+          npm ci
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+          cat > audit.html <<'EOF'
+          <html><head><style>body{margin:0}#map{width:900px;height:700px}</style></head><body><div id="map"></div><script type="module" src="/audit.ts"></script></body></html>
+          EOF
+          cat > audit.ts <<'EOF'
+          import maplibregl from 'maplibre-gl'
+          import 'maplibre-gl/dist/maplibre-gl.css'
+          import {Protocol} from 'pmtiles'
+          import {buildLayers,regulationSource} from './src/regulation'
+          import {getBasemapStyle} from './src/basemap'
+          const protocol=new Protocol()
+          maplibregl.addProtocol('pmtiles',protocol.tile)
+          const style=await getBasemapStyle('pale','light')
+          const map=new maplibregl.Map({container:'map',style,center:[141.358073,43.056285],zoom:17,fadeDuration:0})
+          await new Promise<void>(r=>map.once('load',()=>r()))
+          map.addSource('reg',regulationSource({pmtiles_url:location.origin+'/local.pmtiles'} as any))
+          for(const l of buildLayers().filter(l=>l.id.startsWith('signal-'))) map.addLayer({id:l.id,source:'reg',...l.spec} as any)
+          ;(window as any).auditMap=map
+          EOF
+          cat > audit.mjs <<'EOF'
+          import {chromium} from 'playwright'
+          import fs from 'node:fs'
+          const browser=await chromium.launch({args:['--no-sandbox','--enable-unsafe-swiftshader']})
+          const page=await browser.newPage({viewport:{width:900,height:700}})
+          page.on('pageerror',e=>console.log('PAGEERROR',e.message))
+          await page.goto('http://localhost:5173/audit.html')
+          await page.waitForFunction(()=>window.auditMap,{},{timeout:90000})
+          const results=[]
+          for(const [name,center] of [['south4',[141.358073,43.056285]],['airport',[141.380295,43.110120]]]){
+            for(const zoom of [16,17,18,19]){
+              const result=await page.evaluate(async ({center,zoom})=>{
+                const m=window.auditMap
+                await new Promise((resolve,reject)=>{const t=setTimeout(()=>reject(Error('idle timeout')),60000);m.once('idle',()=>{clearTimeout(t);resolve()});m.jumpTo({center,zoom})})
+                const key=f=>JSON.stringify(f.geometry.coordinates)
+                const visible=f=>{const p=m.project(f.geometry.coordinates);return p.x>=0&&p.x<=900&&p.y>=0&&p.y<=700}
+                const source=[...new Set(m.querySourceFeatures('reg',{sourceLayer:'signal'}).filter(f=>f.geometry.type==='Point'&&visible(f)).map(key))]
+                const rendered=[...new Set(m.queryRenderedFeatures({layers:['signal-icon']}).map(key))]
+                return {source,rendered}
+              },{center,zoom})
+              results.push({name,center,zoom,...result})
+              await page.screenshot({path:'../../render-output/'+name+'-'+zoom+'.png'})
+            }
+          }
+          fs.writeFileSync('../../render-output/results.json',JSON.stringify(results,null,2))
+          await browser.close()
+          EOF
+          mkdir -p ../../render-output
+          npm run dev -- --host 127.0.0.1 > /tmp/h62e-vite.log 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://localhost:5173/audit.html && break; sleep 1; done
+          node audit.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: H62E-render-evidence
+          path: render-output
+          retention-days: 7
