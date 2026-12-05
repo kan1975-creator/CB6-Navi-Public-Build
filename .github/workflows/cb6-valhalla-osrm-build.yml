@@ -13,6 +13,7 @@ jobs:
     if: github.event.repository.private == false && github.ref == 'refs/heads/cb6-apk-228-r8-fragment-keep-20261104' && github.actor == 'kan1975-creator'
     permissions:
       contents: read
+      actions: read
       id-token: write
     runs-on: ubuntu-24.04
     timeout-minutes: 240
@@ -48,11 +49,29 @@ jobs:
           DRIVE_TOKEN: ${{ steps.drive_auth.outputs.access_token }}
           DRIVE_IDS: ${{ vars.CB6_DRIVE_PART_IDS }}
         run: python3 build-support/e230-102/valhalla-osrm/download.py "$RUNNER_TEMP/l27/roads"
+      - name: Restore pinned engine runtime dependencies
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: 15805252873
+          run-id: 47258651175
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/l27-deps
+      - name: Verify and install engine runtime libraries
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/l27-deps"
+          sha256sum -c SHA256SUMS
+          mkdir -p "$RUNNER_TEMP/l27-abi"
+          for p in packages/libprotobuf32t64_*.deb packages/libboost-filesystem1.83.0_*.deb packages/libboost-iostreams1.83.0_*.deb packages/liblua5.4-0_*.deb; do
+            test -f "$p"
+            dpkg-deb -x "$p" "$RUNNER_TEMP/l27-abi"
+          done
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/l27-abi/usr/lib/x86_64-linux-gnu" >> "$GITHUB_ENV"
       - name: Restore DB and process statewide graph
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y osmium-tool libluajit-5.1-2 libtbb12 libspatialite8
+          sudo apt-get install -y osmium-tool libluajit-5.1-2 libtbb12 libspatialite8 liblua5.4-0 libboost-filesystem1.83.0 libboost-iostreams1.83.0 libprotobuf32t64
           support="$GITHUB_WORKSPACE/build-support/e230-102/valhalla-osrm"
           work="$RUNNER_TEMP/l27"
           bash "$support/restore.sh" "$work/roads" "$support/parts.sha256"
