@@ -1,0 +1,36 @@
+name: CB6 Valhalla OSRM development
+on:
+  workflow_dispatch:
+  push:
+    branches: [cb6-apk-228-r8-fragment-keep-20261104]
+    paths:
+      - '.github/workflows/cb6-valhalla-osrm-build.yml'
+      - 'build-support/e230-102/valhalla-osrm/**'
+permissions:
+  contents: read
+jobs:
+  membership:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Retrieve the original DB from Google Drive
+        env:
+          DRIVE_TOKEN: ${{ secrets.CB6_DRIVE_READ_TOKEN }}
+          DRIVE_IDS: ${{ vars.CB6_DRIVE_PART_IDS }}
+        run: |
+          test -n "$DRIVE_TOKEN" || { echo "::error::Missing CB6_DRIVE_READ_TOKEN"; exit 1; }
+          python3 build-support/e230-102/valhalla-osrm/download.py "$RUNNER_TEMP/roads"
+      - name: Restore and resolve exact membership
+        run: |
+          support="$GITHUB_WORKSPACE/build-support/e230-102/valhalla-osrm"
+          bash "$support/restore.sh" "$RUNNER_TEMP/roads" "$support/parts.sha256"
+          python3 "$support/membership.py" "$RUNNER_TEMP/roads/b55h54b_geometry.sqlite" "$RUNNER_TEMP/result"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cb6-valhalla-osrm-membership-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/result/
+          if-no-files-found: error
