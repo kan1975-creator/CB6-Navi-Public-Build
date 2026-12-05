@@ -59,7 +59,7 @@ jobs:
           const browser=await chromium.launch({args:['--no-sandbox','--enable-unsafe-swiftshader']})
           const page=await browser.newPage({viewport:{width:900,height:700}})
           page.on('pageerror',e=>console.log('PAGEERROR',e.message))
-          await page.goto('http://localhost:5173/audit.html')
+          await page.goto('http://127.0.0.1:5173/audit.html')
           await page.waitForFunction(()=>window.auditMap,{},{timeout:90000})
           const results=[]
           for(const [name,center] of [['south4',[141.358073,43.056285]],['airport',[141.380295,43.110120]]]){
@@ -81,8 +81,10 @@ jobs:
           await browser.close()
           EOF
           mkdir -p ../../render-output
-          npm run dev -- --host 127.0.0.1 > /tmp/h62e-vite.log 2>&1 &
-          for i in $(seq 1 30); do curl -fsS http://localhost:5173/audit.html && break; sleep 1; done
+          printf 'export default {base:"/",server:{host:"127.0.0.1",port:5173,strictPort:true}}\n' > audit-vite.config.mjs
+          npx vite --config audit-vite.config.mjs > ../../render-output/vite.log 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5173/audit.html && break; sleep 1; done
+          curl -fsS http://127.0.0.1:5173/audit.html || { cat ../../render-output/vite.log; exit 1; }
           node audit.mjs
       - uses: actions/upload-artifact@v4
         if: always()
