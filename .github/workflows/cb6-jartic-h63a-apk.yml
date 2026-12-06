@@ -1,0 +1,271 @@
+name: CB6 H63A Android APK
+on:
+  push:
+    branches: [cb6-jartic-h62d-validation]
+    paths: [.github/workflows/cb6-jartic-h63a-apk.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      COMAPS_SHA: 7113ccb5f086183f8884b2aa4e58c987466b6704
+      SKIP_MAP_DOWNLOAD: '1'
+      SKIP_GENERATE_SYMBOLS: ''
+      SKIP_GENERATE_DRULES: '1'
+      SKIP_GENERATE_JSON_STRINGS: '1'
+      SKIP_GENERATE_STRINGS: '1'
+      SKIP_GENERATE_SERBIAN_LATIN_STRINGS: '1'
+      SKIP_PYTHON_VENV: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: handoff
+      - name: Create evidence directory
+        run: mkdir -p handoff/build-support/e230-102/out
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Gradle 8.14.4 without setup-gradle action
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/handoff/build-support/e230-102/out"
+          exec > >(tee "$OUT/gradle-install.log") 2>&1
+          # The GitHub REST release-asset endpoint returned HTTP 403 in Run 43882337920.
+          # Fetch the official distribution via the Gradle CDN; preserve exact SHA-256.
+          curl --fail --location --retry 2 --retry-delay 5 \
+            --connect-timeout 30 --max-time 300 \
+            --output "$RUNNER_TEMP/gradle-8.14.4-bin.zip" \
+            https://downloads.gradle.org/distributions/gradle-8.14.4-bin.zip
+          printf '%s  %s\n' \
+            'f1771298a70f6db5a29daf62378c4e18a17fc33c9ba6b14362e0cdf40610380d' \
+            "$RUNNER_TEMP/gradle-8.14.4-bin.zip" | sha256sum --check --strict
+          unzip -q "$RUNNER_TEMP/gradle-8.14.4-bin.zip" -d "$RUNNER_TEMP"
+          test -x "$RUNNER_TEMP/gradle-8.14.4/bin/gradle"
+          echo "$RUNNER_TEMP/gradle-8.14.4/bin" >> "$GITHUB_PATH"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install fixed Android tools and host dependencies
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1' 2>&1 | tee handoff/build-support/e230-102/out/sdk.log
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev optipng libfreetype-dev libharfbuzz-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          python3 -m venv "$RUNNER_TEMP/cb6-python"
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3 Pillow
+          echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
+      - name: Fetch immutable CoMaps source and pinned submodules
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps fetch --depth=1 origin "$COMAPS_SHA"
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = "$COMAPS_SHA"
+          git -C comaps submodule sync --recursive
+          git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C comaps submodule update --init --recursive --depth=1 --jobs=4 2>&1 | tee handoff/build-support/e230-102/out/submodules.log
+          git -C comaps submodule status --recursive > handoff/build-support/e230-102/out/submodules.txt
+          if grep -E '^[+U-]' handoff/build-support/e230-102/out/submodules.txt; then exit 1; fi
+      - name: Apply successful handoff, overlay136 and 211 candidate in disposable tree
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/apply_handoff.py comaps
+          cp -a handoff/build-support/e230-102/overlay136/. comaps/
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          p = Path('comaps/android/sdk/src/main/cpp/CMakeLists.txt')
+          source = p.read_text()
+          anchor = 'omim_add_library(${PROJECT_NAME} SHARED ${SRC})'
+          marker = '# CB6 Gold correction: organicmaps-only IPO disable'
+          if source.count(anchor) != 1 or marker in source:
+              raise SystemExit('STOP: Gold correction anchor changed')
+          patch = """\nif(ANDROID AND PROJECT_NAME STREQUAL "organicmaps")\n  set_target_properties(${PROJECT_NAME} PROPERTIES\n    INTERPROCEDURAL_OPTIMIZATION FALSE\n    INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO FALSE)\nendif()"""
+          p.write_text(source.replace(anchor, anchor + '\n\n' + marker + patch, 1))
+          PYCODE
+          if [ ! -d comaps/3party/boost/boost ]; then
+            (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          fi
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > comaps/android/local.properties
+          echo "722fa05ed4de73fcc1b7c47161b66933d88efdd1b99c606195d0746e5933073a" | awk '{print $1 "  handoff/build-support/e230-102/candidate211.zip"}' | sha256sum -c -
+          python3 handoff/build-support/e230-102/apply_211.py handoff/build-support/e230-102/candidate211.zip comaps
+          python3 handoff/build-support/e230-102/stage105/apply_105_after_211.py comaps handoff/build-support/e230-102/stage105/Cb6DataStatusFragment.java
+          python3 handoff/build-support/e230-102/g09-facility-status/apply_facility_status_after_105.py comaps handoff/build-support/e230-102/g09-facility-status/Cb6DataStatusRepository.java
+      - name: Apply isolated E185 E189 E194 candidate after stage105
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/stage207/apply_207.py comaps handoff/build-support/e230-102/stage207/assets
+      - name: Apply E297 JNI no-replace publication candidate after stage207
+        run: |
+          python3 handoff/build-support/e230-102/stage307/apply_307.py comaps handoff/build-support/e230-102/stage307/assets
+      - name: Apply isolated G1 signal representative candidate after stage307
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/stage681/apply_681.py comaps handoff/build-support/e230-102/stage681/assets/stage307_to_candidate.patch
+      - name: Apply offline-only signal provider after stage681
+        run: |
+          python3 handoff/handoff/build-support/e230-102/offline/apply_cb6_offline_after_stage681.py comaps
+      - name: Apply E710 heading-only refresh throttle after offline stage
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/e713/apply_e712_after_offline.py \
+            comaps handoff/build-support/e230-102/e713/CB6_E710_HEADING_REFRESH_MINIMAL.patch
+      - name: Apply E774 four-file signal candidate (fail closed)
+        run: |
+          python3 handoff/handoff/build-support/e230-102/e774/apply_e774.py comaps
+      - name: Apply E856 signal grouping integration (fail closed)
+        run: |
+          python3 handoff/build-support/e230-102/e856/apply_e856.py comaps
+
+      - name: Apply E905 Java and E900 C++ JNI signal candidate (fail closed)
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/e905/apply_e905.py comaps
+
+      - name: Apply offline MWM convenience icons after E905 (fail closed)
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/convenience/apply_convenience_brand_render.py comaps
+          test -s comaps/data/styles/default/light/mdpi/cb6-seven.png
+          test -s comaps/data/styles/default/dark/mdpi/cb6-seicomart.png
+          grep -q 'nativeCb6CollectConvenienceMarks' comaps/android/app/src/main/java/app/organicmaps/MwmActivity.java
+
+      - name: Apply G09 integrated SQLite facility source and convenience reset
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/g09/apply_g09_integrated.py comaps
+          python3 handoff/build-support/e230-102/g09-facility-stage/stage_facility_db_14934.py \
+            handoff/build-support/e230-102/g09-facility-stage/cb6_facilities.sqlite comaps
+
+      - name: Stage G09 facility symbols and user-initiated safe updates
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/g09-facility-stage/stage_after_g09_overlay.py comaps
+          python3 handoff/build-support/e230-102/g09-facility-stage/facility-update/apply_facility_update_isolated.py comaps
+          git -C comaps apply ../handoff/build-support/e230-102/position-control/position_control.patch
+          git -C comaps apply ../handoff/build-support/e230-102/position-control/startup_follow_200m.patch
+          git -C comaps apply ../handoff/build-support/e230-102/position-control/comaps_pip_follow_100m.patch
+          git -C comaps apply ../handoff/build-support/e230-102/search-stage7/search-db.patch
+          git -C comaps apply ../handoff/build-support/e230-102/ai-search-stage7/ai-search.patch
+          python3 handoff/build-support/e230-102/litert-offline/stage.py comaps
+
+      - name: Generate convenience brand symbols using proven V2 CoMaps configure flow
+        run: |
+          set -euo pipefail
+          cd comaps
+          # Use the same pinned CoMaps atlas generator directly: configure.sh
+          # also generates unrelated search categories and fails without their inputs.
+          bash ./tools/unix/generate_symbols.sh 2>&1 | tee ../handoff/build-support/e230-102/out/convenience-symbols.log
+          test -s data/symbols/mdpi/light/symbols.sdf
+          for theme in light dark; do
+            for density in mdpi hdpi xhdpi 6plus xxhdpi xxxhdpi; do
+              test -s "data/symbols/$density/$theme/symbols.png"
+              test -s "data/symbols/$density/$theme/symbols.sdf"
+              for name in cb6-seven cb6-familymart cb6-lawson cb6-seicomart cb6-ministop cb6-mybasket; do
+                grep -a -q "$name" "data/symbols/$density/$theme/symbols.sdf" || { echo "STOP_SYMBOL_MISSING $density/$theme/$name"; exit 1; }
+              done
+            done
+          done
+
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47595731055
+          name: H63A-Android-render-assets
+          path: comaps/android/app/src/main/assets/jartic
+      - name: Integrate JARTIC and disable legacy signal runtime
+        run: |
+          set -euo pipefail
+          p=handoff/build-support/jartic-h63a
+          python3 "$p/apply_camera.py" comaps
+          python3 "$p/apply_activity.py" comaps
+          python3 "$p/disable_legacy.py" comaps
+          python3 "$p/disable_java.py" comaps
+          test -s comaps/android/app/src/main/assets/jartic/regulation.pmtiles
+      - name: Capture final CB6 source files after all overlays (nonblocking)
+        if: always()
+        run: |
+          python3 - <<'PYCB6CAPTURE'
+          import hashlib, json, zipfile
+          from pathlib import Path
+          root = Path("comaps")
+          out = Path("handoff/build-support/e230-102/out")
+          out.mkdir(parents=True, exist_ok=True)
+          targets = [
+              "android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp",
+              "android/app/src/main/java/app/organicmaps/cb6/signals/SignalController.java",
+              "android/sdk/src/main/cpp/app/organicmaps/sdk/cb6_signal_jni.inc",
+              "libs/map/framework.cpp",
+              "libs/map/cb6_signal_mark.hpp",
+              "libs/map/cb6_signal_renderer.inc",
+              "libs/map/bookmark_manager.cpp",
+              "libs/map/bookmark_manager.hpp",
+              "indexer/data_source.hpp",
+              "map/features_fetcher.cpp",
+          ]
+          records = []
+          archive = out / "CB6_FINAL_SOURCES.zip"
+          with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
+              for relative in targets:
+                  p = root / relative
+                  if p.is_file():
+                      data = p.read_bytes()
+                      z.writestr(relative, data)
+                      records.append({"path": relative, "status": "FOUND", "bytes": len(data),
+                                      "sha256": hashlib.sha256(data).hexdigest()})
+                  else:
+                      records.append({"path": relative, "status": "MISSING"})
+              z.writestr("capture_manifest.json", json.dumps(records, ensure_ascii=False, indent=2))
+          print("CB6 source capture:", archive, "found", sum(r["status"] == "FOUND" for r in records))
+          PYCB6CAPTURE
+      - name: Resolve missing Gradle dependencies without feature tests
+        run: |
+          set -euo pipefail
+          SUPPORT="$GITHUB_WORKSPACE/handoff/build-support/e230-102"
+          cd comaps/android
+          for attempt in 1 2 3; do
+            echo "G09 Gradle dependency resolution attempt ${attempt}/3" | tee -a "$SUPPORT/out/dependencies.log"
+            if gradle --no-daemon --max-workers=2 -I "$SUPPORT/dependencies.init.gradle" -Parm64 -Pnjobs=2 cb6ResolveBuildDependencies 2>&1 | tee -a "$SUPPORT/out/dependencies.log"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo 'G09 dependency resolution failed after 3 attempts' | tee -a "$SUPPORT/out/dependencies.log"
+              exit 1
+            fi
+            sleep $((attempt * 30))
+          done
+      - name: Build arm64 APK exactly once with upstream debug signing
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/handoff/build-support/e230-102/out"
+          test ! -e "$OUT/build_attempted"
+          touch "$OUT/build_attempted"
+          cd comaps/android
+          set +e
+          gradle --no-daemon --max-workers=2 -Parm64 -Pnjobs=2 app:assembleWebRelease 2>&1 | tee "$OUT/build.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$result" > "$OUT/build.exit"
+          exit "$result"
+      - name: Verify generated APK signature and arm64 assets
+        run: python3 handoff/build-support/e230-102/verify_apk.py comaps handoff/build-support/e230-102/out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6-H63A-signed-APK-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            comaps/android/app/build/outputs/apk/web/release/*.apk
+            handoff/build-support/e230-102/out/APK_RESULT.json
+            handoff/build-support/e230-102/out/signature.txt
+          if-no-files-found: error
