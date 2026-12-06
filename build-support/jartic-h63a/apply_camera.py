@@ -20,6 +20,8 @@ def once(s,a,b):
     return s.replace(a,b,1)
 u=once(u,'  TViewportChangedFn m_viewportChangedFn;', '  TViewportChangedFn m_viewportChangedFn;\n  TViewportChangedFn m_cb6JarticListener;')
 u=once(u,'  void SetViewportListener(TViewportChangedFn const & fn);','  void SetViewportListener(TViewportChangedFn const & fn);\n  void SetCb6JarticListener(TViewportChangedFn const & fn) { m_cb6JarticListener = fn; }')
-v=once(v,'[this, screen]() { OnViewportChanged(screen); }','[this, screen]() { OnViewportChanged(screen); if (m_cb6JarticListener) m_cb6JarticListener(screen); }')
+v = '#include <atomic>\n#include <memory>\n' + v
+v=once(v,'SetModelViewListener([this](ScreenBase const & screen)','SetModelViewListener([this, generation = std::make_shared<std::atomic<unsigned long long>>(0)](ScreenBase const & screen)')
+v=once(v,'{ GetPlatform().RunTask(Platform::Thread::Gui, [this, screen]() { OnViewportChanged(screen); }); });','{ auto const ticket = generation->fetch_add(1, std::memory_order_relaxed) + 1; GetPlatform().RunTask(Platform::Thread::Gui, [this, screen, generation, ticket]() { OnViewportChanged(screen); if (m_cb6JarticListener && generation->load(std::memory_order_relaxed) == ticket) m_cb6JarticListener(screen); }); });')
 h.write_text(u); f.write_text(v)
 java.write_text(once(java.read_text(), '  public static native double[] nativeCb6JarticCamera(int width, int height);', '  public static native double[] nativeCb6JarticCamera(int width, int height);\n  public interface Cb6JarticCameraListener { @androidx.annotation.Keep void onCamera(double[] values); }\n  public static native void nativeCb6JarticListener(Cb6JarticCameraListener listener, int width, int height);'))
