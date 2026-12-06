@@ -28,7 +28,7 @@ public final class JarticOverlay implements AutoCloseable {
           boolean valid=true; for(double d:sample) valid &= Double.isFinite(d);
           String value=Arrays.toString(sample);
           if(valid && !value.equals(previous)) {
-            web.evaluateJavascript("typeof window.cb6Camera === 'function' ? (window.cb6Camera("+value+"), true) : false", result -> { if ("true".equals(result)) { previous=value; if(!cameraLogged){cameraLogged=true;android.util.Log.i("CB6-JARTIC","camera accepted");} } });
+            web.evaluateJavascript("typeof window.cb6Camera === 'function' ? window.cb6Camera("+value+") : false", result -> { if ("true".equals(result)) { previous=value; if(!cameraLogged){cameraLogged=true;android.util.Log.i("CB6-JARTIC","camera accepted");} } });
           }
         }
       }
