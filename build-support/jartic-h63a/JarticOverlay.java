@@ -30,11 +30,11 @@ public final class JarticOverlay implements AutoCloseable {
   private final View surface;
   private final MapView view;
   private MapLibreMap map;
+  private boolean ready, running, closed, reported, layersVisible;
   private double[] last, latest;
   private final View.OnLayoutChangeListener layoutListener = (v,l,t,r,b,ol,ot,or_,ob) -> {
     if (running && (r-l != or_-ol || b-t != ob-ot)) registerCamera();
   };
-  private boolean ready, running, closed, reported, layersVisible;
   private Style activeStyle;
 
   public JarticOverlay(RelativeLayout parent, View surface) {
