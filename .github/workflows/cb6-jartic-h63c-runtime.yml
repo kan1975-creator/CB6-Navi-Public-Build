@@ -15,8 +15,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 47619028395
-          name: CB6-H63C-signed-APK-47619028395-1
+          run-id: 47625033391
+          name: CB6-H63C-range-signed-APK-47625033391-1
           path: candidate
       - name: Prepare runtime script
         run: |
@@ -47,6 +47,8 @@ jobs:
           for marker in 'overlay attached' MAPLIBRE_READY 'camera accepted' 'PMTiles header response 206' SIGNAL_RENDERED; do
             grep -q "$marker" evidence/jartic.log || echo "MISSING: $marker" >> evidence/result.txt
           done
+          cat evidence/jartic.log
+          if [ -f evidence/result.txt ]; then cat evidence/result.txt; fi
           test ! -s evidence/result.txt
           CB6_SCRIPT
       - name: Enable KVM
