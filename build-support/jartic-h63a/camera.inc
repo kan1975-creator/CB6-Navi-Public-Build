@@ -20,3 +20,19 @@ JNIEXPORT jdoubleArray JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6Jarti
   if (result) env->SetDoubleArrayRegion(result, 0, 6, values);
   return result;
 }
+
+// GUI-thread callback, independent of the standard viewport listener.
+JNIEXPORT void JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6JarticListener(JNIEnv * env, jclass, jobject listener)
+{
+  static jobject callback = nullptr;
+  frm()->SetCb6JarticListener({});
+  if (callback) env->DeleteGlobalRef(callback);
+  callback = listener ? env->NewGlobalRef(listener) : nullptr;
+  if (!callback) return;
+  auto cls = env->GetObjectClass(callback);
+  auto method = env->GetMethodID(cls, "run", "()V");
+  env->DeleteLocalRef(cls);
+  frm()->SetCb6JarticListener([method](ScreenBase const &) {
+    if (callback) jni::GetEnv()->CallVoidMethod(callback, method);
+  });
+}
