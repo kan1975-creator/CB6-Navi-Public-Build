@@ -1,4 +1,4 @@
-name: CB6 H63B Android APK
+name: CB6 H63B Android APK packaging fix
 on:
   push:
     branches: [cb6-jartic-h62d-validation]
