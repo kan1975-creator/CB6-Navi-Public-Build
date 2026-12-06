@@ -1,4 +1,4 @@
-name: CB6 H63A Android APK
+name: CB6 H63B Android APK
 on:
   push:
     branches: [cb6-jartic-h62d-validation]
@@ -261,9 +261,21 @@ jobs:
           exit "$result"
       - name: Verify generated APK signature and arm64 assets
         run: python3 handoff/build-support/e230-102/verify_apk.py comaps handoff/build-support/e230-102/out
+      - name: Verify packaged JARTIC assets
+        run: |
+          python3 - <<'PY'
+          import glob,zipfile
+          files=glob.glob('comaps/android/app/build/outputs/apk/web/release/*.apk')
+          assert len(files)==1,files
+          with zipfile.ZipFile(files[0]) as z:
+              p='assets/jartic/regulation.pmtiles'
+              assert z.getinfo(p).compress_type==zipfile.ZIP_STORED
+              assert z.read(p)[:7]==b'PMTiles'
+              assert 'assets/jartic/index.html' in z.namelist()
+          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: CB6-H63A-signed-APK-${{ github.run_id }}-${{ github.run_attempt }}
+          name: CB6-H63B-signed-APK-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             comaps/android/app/build/outputs/apk/web/release/*.apk
             handoff/build-support/e230-102/out/APK_RESULT.json
