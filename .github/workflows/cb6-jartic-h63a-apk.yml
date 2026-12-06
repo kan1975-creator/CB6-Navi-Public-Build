@@ -1,4 +1,4 @@
-name: CB6 H63B Android APK packaging fix
+name: CB6 H63C Android APK
 on:
   push:
     branches: [cb6-jartic-h62d-validation]
@@ -275,7 +275,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: CB6-H63B-signed-APK-${{ github.run_id }}-${{ github.run_attempt }}
+          name: CB6-H63C-signed-APK-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             comaps/android/app/build/outputs/apk/web/release/*.apk
             handoff/build-support/e230-102/out/APK_RESULT.json
