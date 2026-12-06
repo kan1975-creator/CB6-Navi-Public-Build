@@ -1,0 +1,42 @@
+name: CB6 H63A integration assets
+on:
+  push:
+    branches: [cb6-jartic-h62d-validation]
+    paths: [.github/workflows/cb6-jartic-h63a.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  assets:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47525606988
+          name: H62D-PMTiles
+          path: tiles
+      - name: Bundle existing public renderer and sprite
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/shiwaku/jartic-traffic-regulation-converter.git upstream
+          for f in sprite.json sprite.png sprite@2x.json sprite@2x.png; do
+            curl -fL --retry 3 "https://shiwaku.github.io/jartic-regulation-sprite/$f" -o "upstream/viewer/public/$f"
+          done
+          mkdir -p candidate
+          bash build-support/jartic-h63a/build_viewer.sh upstream candidate
+          dest=candidate/android/app/src/main/assets/jartic
+          test -s "$dest/index.html"
+          test -s "$dest/sprite.json"
+          test -s "$dest/sprite.png"
+          test -s tiles/regulation.pmtiles
+          cp tiles/regulation.pmtiles "$dest/"
+          sha256sum "$dest/regulation.pmtiles"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: H63A-Android-render-assets
+          path: candidate/android/app/src/main/assets/jartic
+          if-no-files-found: error
