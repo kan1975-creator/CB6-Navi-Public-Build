@@ -185,6 +185,18 @@ jobs:
           run-id: 47595731055
           name: H63A-Android-render-assets
           path: comaps/android/app/src/main/assets/jartic
+      - name: Rebundle corrected viewer without regenerating PMTiles
+        run: |
+          set -euo pipefail
+          dest="$PWD/comaps/android/app/src/main/assets/jartic"
+          sha256sum "$dest/regulation.pmtiles" > "$RUNNER_TEMP/pmtiles.sha"
+          git clone --depth 1 https://github.com/shiwaku/jartic-traffic-regulation-converter.git upstream
+          for f in sprite.json sprite.png sprite@2x.json sprite@2x.png; do cp "$dest/$f" "upstream/viewer/public/$f"; done
+          rm -rf "$dest/assets"
+          bash handoff/build-support/jartic-h63a/build_viewer.sh upstream comaps
+          sha256sum -c "$RUNNER_TEMP/pmtiles.sha"
+          grep -R -q SIGNAL_RENDERED "$dest/assets"
+          grep -R -q MAPLIBRE_READY "$dest/assets"
       - name: Integrate JARTIC and disable legacy signal runtime
         run: |
           set -euo pipefail
@@ -272,6 +284,8 @@ jobs:
               assert z.getinfo(p).compress_type==zipfile.ZIP_STORED
               assert z.read(p)[:7]==b'PMTiles'
               assert 'assets/jartic/index.html' in z.namelist()
+              js=b''.join(z.read(n) for n in z.namelist() if n.startswith('assets/jartic/assets/') and n.endswith('.js'))
+              assert b'MAPLIBRE_READY' in js and b'SIGNAL_RENDERED' in js
           PY
       - uses: actions/upload-artifact@v4
         with:
