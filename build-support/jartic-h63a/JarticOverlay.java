@@ -18,6 +18,7 @@ public final class JarticOverlay implements AutoCloseable {
   private final View map;
   private boolean ready, running;
   private String previous = "";
+  private boolean cameraLogged;
   private final Runnable tick = new Runnable() {
     @Override public void run() {
       if (!running) return;
@@ -27,7 +28,7 @@ public final class JarticOverlay implements AutoCloseable {
           boolean valid=true; for(double d:sample) valid &= Double.isFinite(d);
           String value=Arrays.toString(sample);
           if(valid && !value.equals(previous)) {
-            web.evaluateJavascript("typeof window.cb6Camera === 'function' ? (window.cb6Camera("+value+"), true) : false", result -> { if ("true".equals(result)) previous=value; });
+            web.evaluateJavascript("typeof window.cb6Camera === 'function' ? (window.cb6Camera("+value+"), true) : false", result -> { if ("true".equals(result)) { previous=value; if(!cameraLogged){cameraLogged=true;android.util.Log.i("CB6-JARTIC","camera accepted");} } });
           }
         }
       }
@@ -53,6 +54,7 @@ public final class JarticOverlay implements AutoCloseable {
     web.getSettings().setAllowContentAccess(false);
     web.setWebViewClient(new WebViewClient(){
       @Override public void onPageFinished(WebView v,String url){ready=true; previous=""; android.util.Log.i("CB6-JARTIC","page loaded "+url);}
+      @Override public void onReceivedError(WebView v,WebResourceRequest r,android.webkit.WebResourceError e){android.util.Log.e("CB6-JARTIC","WebView error "+e.getDescription());}
       @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}
       @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
         android.net.Uri u=r.getUrl();
@@ -70,7 +72,7 @@ public final class JarticOverlay implements AutoCloseable {
             InputStream in=fd.createInputStream(); long skip=start;while(skip>0){long n=in.skip(skip);if(n<=0){in.close();throw new IOException("skip");}skip-=n;}
             final long count=end-start+1;
             InputStream bounded=new FilterInputStream(in){long left=count;public int read()throws IOException{if(left==0)return -1;int n=super.read();if(n>=0)left--;return n;}public int read(byte[] b,int o,int l)throws IOException{if(left==0)return -1;int n=super.read(b,o,(int)Math.min(l,left));if(n>0)left-=n;return n;}};
-            Map<String,String> headers=new HashMap<>();headers.put("Accept-Ranges","bytes");headers.put("Content-Length",Long.toString(count));if(partial)headers.put("Content-Range","bytes "+start+"-"+end+"/"+size);
+            Map<String,String> headers=new HashMap<>();headers.put("Accept-Ranges","bytes"); if(start==0) android.util.Log.i("CB6-JARTIC","PMTiles header response "+(partial?206:200)+" size="+size);headers.put("Content-Length",Long.toString(count));if(partial)headers.put("Content-Range","bytes "+start+"-"+end+"/"+size);
             return new WebResourceResponse("application/octet-stream",null,partial?206:200,partial?"Partial Content":"OK",headers,bounded);
           }
           String mime=path.endsWith(".js")?"application/javascript":path.endsWith(".css")?"text/css":path.endsWith(".json")?"application/json":path.endsWith(".png")?"image/png":"text/html";
