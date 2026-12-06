@@ -73,7 +73,7 @@ public final class JarticOverlay implements AutoCloseable {
               activeStyle = style;
               ready = true;
               Log.i(TAG, "MAPLIBRE_READY");
-              if (running) sample();
+              if (running) requestFrame();
             });
           });
         });
@@ -135,22 +135,26 @@ public final class JarticOverlay implements AutoCloseable {
     if (first || !reported) Log.d(TAG, "camera accepted " + Arrays.toString(s));
   }
 
-  private final Runnable tick = new Runnable() {
-    @Override public void run() {
-      if (!running) return;
-      sample();
-      view.postDelayed(this, 100);
-    }
+  private boolean framePending;
+  private final Runnable tick = () -> {
+    framePending = false;
+    if (running && !closed) sample();
   };
+  private void requestFrame() {
+    if (!running || closed || framePending) return;
+    framePending = true;
+    view.postOnAnimation(tick);
+  }
+  private final Runnable cameraListener = this::requestFrame;
   public void start() { view.onStart(); }
   public void resume() {
     if (running) return;
-    view.onResume(); running = true; last = null; view.post(tick);
+    view.onResume(); running = true; last = null; Framework.nativeCb6JarticListener(cameraListener); requestFrame();
   }
-  public void pause() { running = false; view.removeCallbacks(tick); view.onPause(); }
+  public void pause() { running = false; Framework.nativeCb6JarticListener(null); view.removeCallbacks(tick); framePending = false; view.onPause(); }
   public void stop() { view.onStop(); }
   public void close() {
-    closed = true; running = false; view.removeCallbacks(tick);
+    closed = true; if (running) Framework.nativeCb6JarticListener(null); running = false; view.removeCallbacks(tick); framePending = false;
     view.onDestroy(); ((ViewGroup)view.getParent()).removeView(view);
   }
 }
