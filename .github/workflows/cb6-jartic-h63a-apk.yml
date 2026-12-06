@@ -1,5 +1,5 @@
 name: CB6 JARTIC Native APK and rendering
-# Direct viewport camera delivery candidate: JNI callback keep fix
+# Direct viewport camera delivery candidate: latest generation gate
 on:
   push:
     branches: [cb6-jartic-h62d-validation, cb6-jartic-camera-sync-20261206]
