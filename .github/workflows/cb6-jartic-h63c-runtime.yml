@@ -1,0 +1,55 @@
+name: CB6 H63C Android runtime evidence
+on:
+  push:
+    branches: [cb6-jartic-h62d-validation]
+    paths: [.github/workflows/cb6-jartic-h63c-runtime.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  runtime:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47619028395
+          name: CB6-H63C-signed-APK-47619028395-1
+          path: candidate
+      - name: Enable KVM
+        run: sudo chmod a+rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            mkdir -p evidence
+            adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt
+            grep -q arm64-v8a evidence/abi.txt || { echo ARM64_RUNTIME_UNAVAILABLE | tee evidence/result.txt; exit 1; }
+            apk=$(find candidate -name '*.apk' -print -quit)
+            test -n "$apk"
+            adb install -g "$apk"
+            adb logcat -c
+            adb shell monkey -p jp.cb6.navi -c android.intent.category.LAUNCHER 1
+            adb emu geo fix 141.34852 43.10584
+            for i in $(seq 1 30); do
+              adb logcat -d -s CB6-JARTIC > evidence/jartic.log
+              grep -q SIGNAL_RENDERED evidence/jartic.log && break
+              sleep 4
+            done
+            adb exec-out screencap -p > evidence/screen.png
+            adb logcat -d > evidence/logcat.txt
+            for marker in 'overlay attached' MAPLIBRE_READY 'camera accepted' 'PMTiles header response 206' SIGNAL_RENDERED; do
+              grep -q "$marker" evidence/jartic.log || { echo "MISSING: $marker" | tee -a evidence/result.txt; }
+            done
+            test ! -s evidence/result.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: H63C-Android-runtime-evidence
+          path: evidence
