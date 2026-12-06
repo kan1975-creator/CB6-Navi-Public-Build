@@ -1,0 +1,129 @@
+{
+  "version": 8,
+  "sprite": "asset://jartic/sprite",
+  "sources": {
+    "reg": {
+      "type": "vector",
+      "url": "PMTILES_URI",
+      "attribution": "JARTIC \u4ea4\u901a\u898f\u5236\u60c5\u5831"
+    }
+  },
+  "layers": [
+    {
+      "id": "signal-glow",
+      "type": "circle",
+      "source": "reg",
+      "minzoom": 9,
+      "maxzoom": 13,
+      "source-layer": "signal",
+      "paint": {
+        "circle-radius": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          9,
+          4.5,
+          11,
+          7,
+          13,
+          11
+        ],
+        "circle-blur": 2.2,
+        "circle-opacity": 0.35,
+        "circle-color": "#3d8b40"
+      }
+    },
+    {
+      "id": "signal-mid",
+      "type": "circle",
+      "source": "reg",
+      "minzoom": 9,
+      "maxzoom": 13,
+      "source-layer": "signal",
+      "paint": {
+        "circle-radius": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          9,
+          2.4,
+          11,
+          3.8,
+          13,
+          5.6
+        ],
+        "circle-blur": 1.2,
+        "circle-opacity": 0.6,
+        "circle-color": "#3d8b40"
+      }
+    },
+    {
+      "id": "signal-point",
+      "type": "circle",
+      "source": "reg",
+      "minzoom": 9,
+      "maxzoom": 13,
+      "source-layer": "signal",
+      "paint": {
+        "circle-radius": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          9,
+          1.1,
+          11,
+          1.8,
+          13,
+          2.6
+        ],
+        "circle-blur": 0,
+        "circle-opacity": 1,
+        "circle-color": "#ffffff"
+      }
+    },
+    {
+      "id": "signal-icon",
+      "type": "symbol",
+      "source": "reg",
+      "minzoom": 13,
+      "source-layer": "signal",
+      "layout": {
+        "icon-image": [
+          "to-string",
+          [
+            "get",
+            "code"
+          ]
+        ],
+        "icon-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          13,
+          0.3,
+          16,
+          0.42
+        ]
+      },
+      "paint": {
+        "icon-opacity": 1
+      }
+    }
+  ]
+}

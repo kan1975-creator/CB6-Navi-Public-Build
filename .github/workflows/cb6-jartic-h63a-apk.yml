@@ -1,4 +1,4 @@
-name: CB6 H63C Range repair Android APK
+name: CB6 JARTIC Native APK and rendering
 on:
   push:
     branches: [cb6-jartic-h62d-validation]
@@ -8,6 +8,7 @@ permissions:
   actions: read
 jobs:
   build:
+    if: github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
@@ -185,18 +186,17 @@ jobs:
           run-id: 47595731055
           name: H63A-Android-render-assets
           path: comaps/android/app/src/main/assets/jartic
-      - name: Rebundle corrected viewer without regenerating PMTiles
+      - name: Stage original PMTiles and native style
         run: |
           set -euo pipefail
-          dest="$PWD/comaps/android/app/src/main/assets/jartic"
-          sha256sum "$dest/regulation.pmtiles" > "$RUNNER_TEMP/pmtiles.sha"
-          git clone --depth 1 https://github.com/shiwaku/jartic-traffic-regulation-converter.git upstream
-          for f in sprite.json sprite.png sprite@2x.json sprite@2x.png; do cp "$dest/$f" "upstream/viewer/public/$f"; done
-          rm -rf "$dest/assets"
-          bash handoff/build-support/jartic-h63a/build_viewer.sh upstream comaps
-          sha256sum -c "$RUNNER_TEMP/pmtiles.sha"
-          grep -R -q SIGNAL_RENDERED "$dest/assets"
-          grep -R -q MAPLIBRE_READY "$dest/assets"
+          dest=comaps/android/app/src/main/assets/jartic
+          keep="$RUNNER_TEMP/native-jartic"
+          mkdir "$keep"
+          mv "$dest"/{regulation.pmtiles,sprite.json,sprite.png,sprite@2x.json,sprite@2x.png} "$keep/"
+          rm -rf "$dest"
+          mv "$keep" "$dest"
+          cp handoff/build-support/jartic-h63a/native-style.json "$dest/"
+          echo 'dependencies { implementation "org.maplibre.gl:android-sdk:11.13.5" }' >> comaps/android/app/build.gradle
       - name: Integrate JARTIC and disable legacy signal runtime
         run: |
           set -euo pipefail
@@ -283,15 +283,76 @@ jobs:
               p='assets/jartic/regulation.pmtiles'
               assert z.getinfo(p).compress_type==zipfile.ZIP_STORED
               assert z.read(p)[:7]==b'PMTiles'
-              assert 'assets/jartic/index.html' in z.namelist()
-              js=b''.join(z.read(n) for n in z.namelist() if n.startswith('assets/jartic/assets/') and n.endswith('.js'))
-              assert b'MAPLIBRE_READY' in js and b'SIGNAL_RENDERED' in js
+              from pathlib import Path
+              assert z.read(p)==Path('comaps/android/app/src/main/'+p).read_bytes()
+              assert 'lib/arm64-v8a/libmaplibre.so' in z.namelist()
+              assert 'assets/jartic/native-style.json' in z.namelist()
+              assert 'assets/jartic/index.html' not in z.namelist()
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: CB6-H63C-range-signed-APK-${{ github.run_id }}-${{ github.run_attempt }}
+          name: CB6-JARTIC-native-signed-APK-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             comaps/android/app/build/outputs/apk/web/release/*.apk
             handoff/build-support/e230-102/out/APK_RESULT.json
             handoff/build-support/e230-102/out/signature.txt
           if-no-files-found: error
+  runtime:
+    needs: build
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          name: CB6-JARTIC-native-signed-APK-${{ github.run_id }}-${{ github.run_attempt }}
+          path: candidate
+      - name: Prepare runtime script
+        run: |
+          cat > /tmp/cb6-runtime.sh <<'CB6_SCRIPT'
+          set -eo pipefail
+          mkdir -p evidence
+          apk=$(find candidate -name '*.apk' -print -quit)
+          test -n "$apk"
+          adb install -g "$apk"
+          adb logcat -c
+          trap 'adb logcat -d > evidence/logcat.txt; adb exec-out screencap -p > evidence/screen.png' EXIT
+          adb shell monkey -p jp.cb6.navi -c android.intent.category.LAUNCHER 1
+          adb emu geo fix 141.34852 43.10584
+          for i in $(seq 1 60); do
+            adb shell uiautomator dump /sdcard/window.xml >/dev/null || true
+            adb pull /sdcard/window.xml evidence/window.xml >/dev/null || true
+            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; root=E.parse("evidence/window.xml"); nodes=list(root.iter("node")); matches=[n for n in nodes if n.get("clickable")=="true" and re.search(r"^(download|continue|next|allow|ok|ダウンロード|続行|次へ|許可)$",n.get("text","").strip(),re.I)]; n=next(iter(matches),None); b=list(map(int,re.findall(r"\d+",n.get("bounds","")))) if n is not None else []; subprocess.run(["adb","shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2)]) if len(b)==4 else None' || true
+            adb logcat -d -s CB6-JARTIC > evidence/jartic.log
+            grep -q 'overlay attached' evidence/jartic.log && break
+            sleep 5
+          done
+          adb shell am start -a android.intent.action.VIEW -d 'geo:43.10584,141.34852?z=17' -p jp.cb6.navi
+          for i in $(seq 1 30); do
+            adb logcat -d -s CB6-JARTIC > evidence/jartic.log
+            grep -q SIGNAL_RENDERED evidence/jartic.log && break
+            sleep 4
+          done
+          for marker in 'overlay attached' MAPLIBRE_READY 'camera accepted' SIGNAL_RENDERED; do
+            grep -q "$marker" evidence/jartic.log || echo "MISSING: $marker" >> evidence/result.txt
+          done
+          cat evidence/jartic.log
+          if [ -f evidence/result.txt ]; then cat evidence/result.txt; fi
+          test ! -s evidence/result.txt
+          CB6_SCRIPT
+      - name: Enable KVM
+        run: sudo chmod a+rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: bash --noprofile --norc /tmp/cb6-runtime.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6-JARTIC-native-runtime-evidence
+          path: evidence

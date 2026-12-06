@@ -14,8 +14,8 @@ replace('    getLifecycle().addObserver(mMapController);','''    getLifecycle().
     if (jarticMap.getParent() != jarticParent) throw new IllegalStateException("JARTIC map host mismatch");
     jarticOverlay = new app.organicmaps.cb6.jartic.JarticOverlay(jarticParent, jarticMap);
     getLifecycle().addObserver(new androidx.lifecycle.DefaultLifecycleObserver() {
+      @Override public void onStart(androidx.lifecycle.LifecycleOwner owner) { jarticOverlay.start(); jarticOverlay.resume(); }
+      @Override public void onStop(androidx.lifecycle.LifecycleOwner owner) { jarticOverlay.pause(); jarticOverlay.stop(); }
       @Override public void onDestroy(androidx.lifecycle.LifecycleOwner owner) { jarticOverlay.close(); }
     });''')
-replace('    super.onResume();','    super.onResume();\n    if (jarticOverlay != null) jarticOverlay.resume();')
-replace('    super.onPause();','    if (jarticOverlay != null) jarticOverlay.pause();\n    super.onPause();')
 dest=p.parent/'cb6/jartic/JarticOverlay.java';dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes((here/'JarticOverlay.java').read_bytes());p.write_text(s)

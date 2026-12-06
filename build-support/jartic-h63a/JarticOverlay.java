@@ -1,89 +1,146 @@
 package app.organicmaps.cb6.jartic;
 
+import android.content.Context;
 import android.graphics.Color;
+import android.graphics.RectF;
+import android.net.Uri;
+import android.util.AtomicFile;
+import android.util.Log;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.RelativeLayout;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
 import app.organicmaps.sdk.Framework;
 import java.io.*;
-import java.util.*;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.maplibre.android.MapLibre;
+import org.maplibre.android.maps.*;
+import org.maplibre.android.camera.CameraPosition;
+import org.maplibre.android.camera.CameraUpdateFactory;
+import org.maplibre.android.geometry.LatLng;
 
-/** Candidate host; attach only after old signal renderer is disabled. */
 public final class JarticOverlay implements AutoCloseable {
-  private final WebView web;
-  private final View map;
-  private boolean ready, running;
-  private String previous = "";
-  private boolean cameraLogged;
+  private static final String TAG = "CB6-JARTIC";
+  private static final ExecutorService FILE_IO = Executors.newSingleThreadExecutor();
+  private final View surface;
+  private final MapView view;
+  private MapLibreMap map;
+  private double[] last;
+  private boolean ready, running, closed, reported;
+
+  public JarticOverlay(RelativeLayout parent, View surface) {
+    this.surface = surface;
+    Context context = parent.getContext();
+    MapLibre.getInstance(context);
+    MapLibreMapOptions options = MapLibreMapOptions.createFromAttributes(context)
+        .textureMode(true).translucentTextureSurface(true).foregroundLoadColor(Color.TRANSPARENT)
+        .logoEnabled(false).attributionEnabled(false).compassEnabled(false);
+    view = new MapView(context, options) {
+      @Override public boolean dispatchTouchEvent(MotionEvent event) { return false; }
+    };
+    view.setFocusable(false);
+    view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+    view.onCreate(null);
+    parent.addView(view, parent.indexOfChild(surface) + 1, new RelativeLayout.LayoutParams(-1,-1));
+    view.setAlpha(0);
+    Log.i(TAG, "overlay attached");
+    view.addOnDidFinishRenderingFrameListener((fully, encoding, rendering) -> {
+      if (reported || !fully || !ready || !running || view.getAlpha() == 0) return;
+      RectF bounds = new RectF(0, 0, view.getWidth(), view.getHeight());
+      int count = map.queryRenderedFeatures(bounds, "signal-icon").size();
+      if (count > 0) {
+        reported = true;
+        Log.i(TAG, "SIGNAL_RENDERED count=" + count + " camera=" + map.getCameraPosition());
+      }
+    });
+    FILE_IO.execute(() -> {
+      try {
+        String json = loadStyle(context.getApplicationContext());
+        view.post(() -> {
+          if (closed) return;
+          view.getMapAsync(m -> {
+            if (closed) return;
+            map = m;
+            m.setStyle(new Style.Builder().fromJson(json), style -> {
+              if (closed) return;
+              ready = true;
+              Log.i(TAG, "MAPLIBRE_READY");
+              if (running) sample();
+            });
+          });
+        });
+      } catch (IOException e) { Log.e(TAG, "Local PMTiles setup failed", e); }
+    });
+  }
+
+  private static String loadStyle(Context context) throws IOException {
+    String asset = "jartic/regulation.pmtiles";
+    long length;
+    try (android.content.res.AssetFileDescriptor fd = context.getAssets().openFd(asset)) {
+      length = fd.getLength();
+    }
+    File destination = new File(context.getFilesDir(), "jartic-h62d-regulation.pmtiles");
+    AtomicFile local = new AtomicFile(destination);
+    if (destination.length() != length) {
+      try (InputStream in = context.getAssets().open(asset)) {
+        FileOutputStream out = local.startWrite();
+        try {
+          byte[] buffer = new byte[65536];
+          int n;
+          long written = 0;
+          while ((n = in.read(buffer)) != -1) { out.write(buffer, 0, n); written += n; }
+          if (written != length) throw new EOFException(asset);
+          local.finishWrite(out);
+        } catch (IOException e) { local.failWrite(out); throw e; }
+      }
+    }
+    try (InputStream in = context.getAssets().open("jartic/native-style.json");
+         BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+      StringBuilder json = new StringBuilder();
+      String line;
+      while ((line = reader.readLine()) != null) json.append(line);
+      return json.toString().replace("PMTILES_URI", "pmtiles://" + Uri.fromFile(destination));
+    }
+  }
+
+  private void sample() {
+    if (!ready || surface.getWidth() <= 0 || surface.getHeight() <= 0) return;
+    double[] s = Framework.nativeCb6JarticCamera(surface.getWidth(), surface.getHeight());
+    if (s == null || s.length != 5 || Arrays.equals(s, last)) return;
+    for (double v : s) if (!Double.isFinite(v)) return;
+    double step = Math.hypot(s[2], s[3]) * view.getResources().getDisplayMetrics().density;
+    if (step <= 0) return;
+    boolean first = last == null;
+    last = s;
+    // CoMaps selects the next larger ruler label. A 200 m sample yields 500 m.
+    boolean visible = s[4] >= 0 && s[4] < 200;
+    view.setAlpha(visible ? 1f : 0f);
+    if (!visible) return;
+    map.moveCamera(CameraUpdateFactory.newCameraPosition(new CameraPosition.Builder()
+        .target(new LatLng(s[0],s[1])).zoom(Math.log(360 / (512 * step)) / Math.log(2))
+        .bearing(Math.toDegrees(Math.atan2(s[3],s[2]))).build()));
+    if (first || !reported) Log.d(TAG, "camera accepted " + Arrays.toString(s));
+  }
+
   private final Runnable tick = new Runnable() {
     @Override public void run() {
       if (!running) return;
-      if (ready && map.getWidth()>0 && map.getHeight()>0) {
-        double[] sample=Framework.nativeCb6JarticCamera(map.getWidth(),map.getHeight());
-        if (sample!=null && sample.length==5) {
-          boolean valid=true; for(double d:sample) valid &= Double.isFinite(d);
-          String value=Arrays.toString(sample);
-          if(valid && !value.equals(previous)) {
-            web.evaluateJavascript("typeof window.cb6Camera === 'function' ? window.cb6Camera("+value+") : false", result -> { if ("true".equals(result)) { previous=value; if(!cameraLogged){cameraLogged=true;android.util.Log.i("CB6-JARTIC","camera accepted");} } });
-          }
-        }
-      }
-      web.postDelayed(this, 100);
+      sample();
+      view.postDelayed(this, 100);
     }
   };
-  public JarticOverlay(RelativeLayout parent, View map) {
-    this.map=map;
-    web=new WebView(parent.getContext()) {
-      @Override public boolean dispatchTouchEvent(android.view.MotionEvent e){return false;}
-    };
-    web.setBackgroundColor(Color.TRANSPARENT);
-    web.setLayerType(View.LAYER_TYPE_HARDWARE,null);
-    web.setWebChromeClient(new android.webkit.WebChromeClient(){
-      @Override public boolean onConsoleMessage(android.webkit.ConsoleMessage m){
-        android.util.Log.i("CB6-JARTIC",m.message()+" line "+m.lineNumber()); return true;
-      }
-    });
-    web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-    web.setFocusable(false);
-    web.getSettings().setJavaScriptEnabled(true);
-    web.getSettings().setAllowFileAccess(false);
-    web.getSettings().setAllowContentAccess(false);
-    web.setWebViewClient(new WebViewClient(){
-      @Override public void onPageFinished(WebView v,String url){ready=true; previous=""; android.util.Log.i("CB6-JARTIC","page loaded "+url);}
-      @Override public void onReceivedError(WebView v,WebResourceRequest r,android.webkit.WebResourceError e){android.util.Log.e("CB6-JARTIC","WebView error "+e.getDescription());}
-      @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}
-      @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
-        android.net.Uri u=r.getUrl();
-        android.util.Log.d("CB6-JARTIC","request "+r.getMethod()+" "+u); if(!"https".equals(u.getScheme()) || !"cb6-jartic.local".equals(u.getHost())) return new WebResourceResponse("text/plain","UTF-8",403,"Forbidden",Collections.emptyMap(),null);
-        String path=u.getPath();
-        if(path==null || path.contains("..")) return new WebResourceResponse("text/plain","UTF-8",404,"Not Found",Collections.emptyMap(),null);
-        try {
-          if(path.equals("/regulation.pmtiles")) {
-            android.content.res.AssetFileDescriptor fd=v.getContext().getAssets().openFd("jartic/regulation.pmtiles");
-            long size=fd.getLength(); String range=null; for(Map.Entry<String,String> h:r.getRequestHeaders().entrySet()) if("Range".equalsIgnoreCase(h.getKey())) range=h.getValue();
-            long start=0,end=size-1; boolean partial=range!=null;
-            if(partial){if(!range.matches("bytes=[0-9]+-[0-9]*")){fd.close();throw new IOException("range");}String[] parts=range.substring(6).split("-",-1);start=Long.parseLong(parts[0]);if(!parts[1].isEmpty())end=Math.min(end,Long.parseLong(parts[1]));}
-            if(start>end){fd.close();throw new IOException("range");}
-            FileInputStream in=fd.createInputStream(); in.getChannel().position(fd.getStartOffset()+start);
-            final long count=end-start+1;
-            InputStream bounded=new FilterInputStream(in){long left=count;public int read()throws IOException{if(left==0)return -1;int n=super.read();if(n>=0)left--;return n;}public int read(byte[] b,int o,int l)throws IOException{if(left==0)return -1;int n=super.read(b,o,(int)Math.min(l,left));if(n>0)left-=n;return n;}};
-            Map<String,String> headers=new HashMap<>();headers.put("Accept-Ranges","bytes"); headers.put("Cache-Control","no-store"); headers.put("Access-Control-Allow-Origin","https://cb6-jartic.local"); headers.put("Access-Control-Expose-Headers","Content-Range, Content-Length, Accept-Ranges"); android.util.Log.i("CB6-JARTIC","range "+start+"-"+end); if(start==0) android.util.Log.i("CB6-JARTIC","PMTiles header response "+(partial?206:200)+" size="+size);headers.put("Content-Length",Long.toString(count));if(partial)headers.put("Content-Range","bytes "+start+"-"+end+"/"+size);
-            return new WebResourceResponse("application/octet-stream",null,partial?206:200,partial?"Partial Content":"OK",headers,bounded);
-          }
-          String mime=path.endsWith(".js")?"application/javascript":path.endsWith(".css")?"text/css":path.endsWith(".json")?"application/json":path.endsWith(".png")?"image/png":"text/html";
-          return new WebResourceResponse(mime,null,v.getContext().getAssets().open("jartic"+path));
-        } catch(Exception e){android.util.Log.e("CB6-JARTIC","asset "+path,e);return new WebResourceResponse("text/plain","UTF-8",404,"Not Found",Collections.emptyMap(),null);}
-      }
-    });
-    parent.addView(web,parent.indexOfChild(map)+1,new RelativeLayout.LayoutParams(-1,-1));
-    android.util.Log.i("CB6-JARTIC","overlay attached");
-    web.loadUrl("https://cb6-jartic.local/index.html");
+  public void start() { view.onStart(); }
+  public void resume() {
+    if (running) return;
+    view.onResume(); running = true; last = null; view.post(tick);
   }
-  public void resume(){if(!running){running=true;web.post(tick);}}
-  public void pause(){running=false;web.removeCallbacks(tick);}
-  public void close(){pause();((ViewGroup)web.getParent()).removeView(web);web.destroy();}
+  public void pause() { running = false; view.removeCallbacks(tick); view.onPause(); }
+  public void stop() { view.onStop(); }
+  public void close() {
+    closed = true; running = false; view.removeCallbacks(tick);
+    view.onDestroy(); ((ViewGroup)view.getParent()).removeView(view);
+  }
 }
