@@ -27,8 +27,7 @@ public final class JarticOverlay implements AutoCloseable {
           boolean valid=true; for(double d:sample) valid &= Double.isFinite(d);
           String value=Arrays.toString(sample);
           if(valid && !value.equals(previous)) {
-            web.evaluateJavascript("window.cb6Camera && window.cb6Camera("+value+")",null);
-            previous=value;
+            web.evaluateJavascript("typeof window.cb6Camera === 'function' ? (window.cb6Camera("+value+"), true) : false", result -> { if ("true".equals(result)) previous=value; });
           }
         }
       }
@@ -47,7 +46,7 @@ public final class JarticOverlay implements AutoCloseable {
     web.getSettings().setAllowFileAccess(false);
     web.getSettings().setAllowContentAccess(false);
     web.setWebViewClient(new WebViewClient(){
-      @Override public void onPageFinished(WebView v,String url){ready=true; previous="";}
+      @Override public void onPageFinished(WebView v,String url){ready=true; previous=""; android.util.Log.i("CB6-JARTIC","page loaded "+url);}
       @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}
       @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
         android.net.Uri u=r.getUrl();
@@ -70,10 +69,11 @@ public final class JarticOverlay implements AutoCloseable {
           }
           String mime=path.endsWith(".js")?"application/javascript":path.endsWith(".css")?"text/css":path.endsWith(".json")?"application/json":path.endsWith(".png")?"image/png":"text/html";
           return new WebResourceResponse(mime,null,v.getContext().getAssets().open("jartic"+path));
-        } catch(Exception e){return new WebResourceResponse("text/plain","UTF-8",404,"Not Found",Collections.emptyMap(),null);}
+        } catch(Exception e){android.util.Log.e("CB6-JARTIC","asset "+path,e);return new WebResourceResponse("text/plain","UTF-8",404,"Not Found",Collections.emptyMap(),null);}
       }
     });
     parent.addView(web,new FrameLayout.LayoutParams(-1,-1));
+    android.util.Log.i("CB6-JARTIC","overlay attached");
     web.loadUrl("https://cb6-jartic.local/index.html");
   }
   public void resume(){if(!running){running=true;web.post(tick);}}
