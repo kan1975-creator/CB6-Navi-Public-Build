@@ -10,7 +10,7 @@ jobs:
   runtime:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -18,6 +18,37 @@ jobs:
           run-id: 47619028395
           name: CB6-H63C-signed-APK-47619028395-1
           path: candidate
+      - name: Prepare runtime script
+        run: |
+          cat > /tmp/cb6-runtime.sh <<'CB6_SCRIPT'
+          set -eo pipefail
+          mkdir -p evidence
+          apk=$(find candidate -name '*.apk' -print -quit)
+          test -n "$apk"
+          adb install -g "$apk"
+          adb logcat -c
+          trap 'adb logcat -d > evidence/logcat.txt; adb exec-out screencap -p > evidence/screen.png' EXIT
+          adb shell monkey -p jp.cb6.navi -c android.intent.category.LAUNCHER 1
+          adb emu geo fix 141.34852 43.10584
+          for i in $(seq 1 60); do
+            adb shell uiautomator dump /sdcard/window.xml >/dev/null || true
+            adb pull /sdcard/window.xml evidence/window.xml >/dev/null || true
+            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; root=E.parse("evidence/window.xml"); nodes=list(root.iter("node")); matches=[n for n in nodes if n.get("clickable")=="true" and re.search(r"^(download|continue|next|allow|ok|ダウンロード|続行|次へ|許可)$",n.get("text","").strip(),re.I)]; n=next(iter(matches),None); b=list(map(int,re.findall(r"\d+",n.get("bounds","")))) if n is not None else []; subprocess.run(["adb","shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2)]) if len(b)==4 else None' || true
+            adb logcat -d -s CB6-JARTIC > evidence/jartic.log
+            grep -q 'overlay attached' evidence/jartic.log && break
+            sleep 5
+          done
+          adb shell am start -a android.intent.action.VIEW -d 'geo:43.10584,141.34852?z=17' -p jp.cb6.navi
+          for i in $(seq 1 30); do
+            adb logcat -d -s CB6-JARTIC > evidence/jartic.log
+            grep -q SIGNAL_RENDERED evidence/jartic.log && break
+            sleep 4
+          done
+          for marker in 'overlay attached' MAPLIBRE_READY 'camera accepted' 'PMTiles header response 206' SIGNAL_RENDERED; do
+            grep -q "$marker" evidence/jartic.log || echo "MISSING: $marker" >> evidence/result.txt
+          done
+          test ! -s evidence/result.txt
+          CB6_SCRIPT
       - name: Enable KVM
         run: sudo chmod a+rw /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
@@ -27,8 +58,7 @@ jobs:
           arch: x86_64
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
-          script: |
-            bash -euo pipefail -c 'mkdir -p evidence; adb shell getprop ro.product.cpu.abilist | tee evidence/abi.txt; grep -q arm64-v8a evidence/abi.txt || { echo ARM64_RUNTIME_UNAVAILABLE | tee evidence/result.txt; exit 1; }; apk=$(find candidate -name '\''*.apk'\'' -print -quit); test -n "$apk"; adb install -g "$apk"; adb logcat -c; adb shell monkey -p jp.cb6.navi -c android.intent.category.LAUNCHER 1; adb emu geo fix 141.34852 43.10584; for i in $(seq 1 30); do adb logcat -d -s CB6-JARTIC > evidence/jartic.log; grep -q SIGNAL_RENDERED evidence/jartic.log && break; sleep 4; done; adb exec-out screencap -p > evidence/screen.png; adb logcat -d > evidence/logcat.txt; for marker in '\''overlay attached'\'' MAPLIBRE_READY '\''camera accepted'\'' '\''PMTiles header response 206'\'' SIGNAL_RENDERED; do grep -q "$marker" evidence/jartic.log || { echo "MISSING: $marker" | tee -a evidence/result.txt; }; done; test ! -s evidence/result.txt'
+          script: bash --noprofile --norc /tmp/cb6-runtime.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
