@@ -21,6 +21,8 @@ import org.maplibre.android.maps.*;
 import org.maplibre.android.camera.CameraPosition;
 import org.maplibre.android.camera.CameraUpdateFactory;
 import org.maplibre.android.geometry.LatLng;
+import org.maplibre.android.style.layers.Layer;
+import org.maplibre.android.style.layers.PropertyFactory;
 
 public final class JarticOverlay implements AutoCloseable {
   private static final String TAG = "CB6-JARTIC";
@@ -29,7 +31,8 @@ public final class JarticOverlay implements AutoCloseable {
   private final MapView view;
   private MapLibreMap map;
   private double[] last;
-  private boolean ready, running, closed, reported;
+  private boolean ready, running, closed, reported, layersVisible;
+  private Style activeStyle;
 
   public JarticOverlay(RelativeLayout parent, View surface) {
     this.surface = surface;
@@ -45,15 +48,16 @@ public final class JarticOverlay implements AutoCloseable {
     view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
     view.onCreate(null);
     parent.addView(view, parent.indexOfChild(surface) + 1, new RelativeLayout.LayoutParams(-1,-1));
-    view.setAlpha(0);
     Log.i(TAG, "overlay attached");
     view.addOnDidFinishRenderingFrameListener((fully, encoding, rendering) -> {
-      if (reported || !fully || !ready || !running || view.getAlpha() == 0) return;
+      if (reported || !fully || !ready || !running || !layersVisible) return;
       RectF bounds = new RectF(0, 0, view.getWidth(), view.getHeight());
-      int count = map.queryRenderedFeatures(bounds, "signal-icon").size();
+      java.util.List<org.maplibre.geojson.Feature> features = map.queryRenderedFeatures(bounds, "signal-icon");
+      int count = features.size();
       if (count > 0) {
         reported = true;
-        Log.i(TAG, "SIGNAL_RENDERED count=" + count + " camera=" + map.getCameraPosition());
+        Log.i(TAG, "SIGNAL_RENDERED count=" + count + " camera=" + map.getCameraPosition()
+            + " first=" + features.get(0).toJson());
       }
     });
     FILE_IO.execute(() -> {
@@ -66,6 +70,7 @@ public final class JarticOverlay implements AutoCloseable {
             map = m;
             m.setStyle(new Style.Builder().fromJson(json), style -> {
               if (closed) return;
+              activeStyle = style;
               ready = true;
               Log.i(TAG, "MAPLIBRE_READY");
               if (running) sample();
@@ -109,7 +114,7 @@ public final class JarticOverlay implements AutoCloseable {
   private void sample() {
     if (!ready || surface.getWidth() <= 0 || surface.getHeight() <= 0) return;
     double[] s = Framework.nativeCb6JarticCamera(surface.getWidth(), surface.getHeight());
-    if (s == null || s.length != 5 || Arrays.equals(s, last)) return;
+    if (s == null || s.length != 6 || Arrays.equals(s, last)) return;
     for (double v : s) if (!Double.isFinite(v)) return;
     double step = Math.hypot(s[2], s[3]) * view.getResources().getDisplayMetrics().density;
     if (step <= 0) return;
@@ -117,11 +122,16 @@ public final class JarticOverlay implements AutoCloseable {
     last = s;
     // CoMaps selects the next larger ruler label. A 200 m sample yields 500 m.
     boolean visible = s[4] >= 0 && s[4] < 200;
-    view.setAlpha(visible ? 1f : 0f);
+    if (visible != layersVisible) {
+      for (Layer layer : activeStyle.getLayers())
+        layer.setProperties(PropertyFactory.visibility(visible ? "visible" : "none"));
+      layersVisible = visible;
+      Log.d(TAG, "signal layers visible=" + visible + " rulerDistance=" + s[4]);
+    }
     if (!visible) return;
     map.moveCamera(CameraUpdateFactory.newCameraPosition(new CameraPosition.Builder()
         .target(new LatLng(s[0],s[1])).zoom(Math.log(360 / (512 * step)) / Math.log(2))
-        .bearing(Math.toDegrees(Math.atan2(s[3],s[2]))).build()));
+        .tilt(Math.min(60.0, s[5])).bearing(-Math.toDegrees(Math.atan2(s[3],s[2]))).build()));
     if (first || !reported) Log.d(TAG, "camera accepted " + Arrays.toString(s));
   }
 

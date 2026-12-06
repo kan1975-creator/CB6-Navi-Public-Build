@@ -319,7 +319,7 @@ jobs:
           adb logcat -c
           trap 'adb logcat -d > evidence/logcat.txt; adb exec-out screencap -p > evidence/screen.png' EXIT
           adb shell monkey -p jp.cb6.navi -c android.intent.category.LAUNCHER 1
-          adb emu geo fix 141.34852 43.10584
+          adb shell cmd location set-location-enabled false
           for i in $(seq 1 60); do
             adb shell uiautomator dump /sdcard/window.xml >/dev/null || true
             adb pull /sdcard/window.xml evidence/window.xml >/dev/null || true
@@ -328,7 +328,7 @@ jobs:
             grep -q 'overlay attached' evidence/jartic.log && break
             sleep 5
           done
-          adb shell am start -a android.intent.action.VIEW -d 'geo:43.10584,141.34852?z=17' -p jp.cb6.navi
+          adb shell am start -a android.intent.action.VIEW -d 'geo:43.10477,141.34620?z=17' -p jp.cb6.navi
           for i in $(seq 1 30); do
             adb logcat -d -s CB6-JARTIC > evidence/jartic.log
             grep -q SIGNAL_RENDERED evidence/jartic.log && break
@@ -340,6 +340,23 @@ jobs:
           cat evidence/jartic.log
           if [ -f evidence/result.txt ]; then cat evidence/result.txt; fi
           test ! -s evidence/result.txt
+          sleep 12
+          adb exec-out screencap -p > evidence/normal.png
+          # Inspect the same signed package with location disabled and no route.
+          adb shell cmd location set-location-enabled false
+          adb shell am start -W -a android.intent.action.VIEW -d 'geo:43.10477,141.34620?z=18' -p jp.cb6.navi
+          sleep 14
+          adb exec-out screencap -p > evidence/local-z18.png
+          adb shell dumpsys gfxinfo jp.cb6.navi > evidence/gfxinfo.txt
+          adb shell top -b -n 3 -d 2 -p "$(adb shell pidof -s jp.cb6.navi | tr -d '\r')" > evidence/idle-cpu.txt
+          adb shell input keyevent KEYCODE_HOME
+          sleep 5
+          adb shell dumpsys activity activities > evidence/pip-activity.txt
+          adb exec-out screencap -p > evidence/pip.png
+          adb shell am start -W -a android.intent.action.VIEW -d 'geo:43.10477,141.34620?z=13' -p jp.cb6.navi
+          sleep 8
+          adb exec-out screencap -p > evidence/local-z13.png
+          adb shell dumpsys location > evidence/location.txt
           CB6_SCRIPT
       - name: Enable KVM
         run: sudo chmod a+rw /dev/kvm

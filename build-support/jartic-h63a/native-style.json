@@ -35,6 +35,9 @@
         "circle-blur": 2.2,
         "circle-opacity": 0.35,
         "circle-color": "#3d8b40"
+      },
+      "layout": {
+        "visibility": "none"
       }
     },
     {
@@ -63,6 +66,9 @@
         "circle-blur": 1.2,
         "circle-opacity": 0.6,
         "circle-color": "#3d8b40"
+      },
+      "layout": {
+        "visibility": "none"
       }
     },
     {
@@ -91,6 +97,9 @@
         "circle-blur": 0,
         "circle-opacity": 1,
         "circle-color": "#ffffff"
+      },
+      "layout": {
+        "visibility": "none"
       }
     },
     {
@@ -119,7 +128,8 @@
           0.3,
           16,
           0.42
-        ]
+        ],
+        "visibility": "none"
       },
       "paint": {
         "icon-opacity": 1
