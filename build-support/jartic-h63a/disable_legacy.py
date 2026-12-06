@@ -23,6 +23,11 @@ for name in ['cb6_signal_members.bin','hokkaido_signals_v2.sqlite','cb6_signals_
  if p.exists():p.unlink()
 gradle=root/'android/app/build.gradle'
 s=gradle.read_text()
-assert 'android {' in s
-gradle.write_text(s.replace('android {','android {\n    androidResources { noCompress += ["pmtiles"] }',1))
+pattern=r'(?m)^(\s*noCompress\s*=\s*\[)([^\n\]]*)(\])'
+matches=list(re.finditer(pattern,s))
+assert len(matches)==1, 'Expected one final noCompress assignment'
+m=matches[0]
+s=s[:m.start()]+m.group(1)+m.group(2)+", 'pmtiles'"+m.group(3)+s[m.end():]
+gradle.write_text(s)
+print('PMTiles added to existing noCompress assignment')
 print('Legacy native signal renderer disabled; Java producer removal still required.')
