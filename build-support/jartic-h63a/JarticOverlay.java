@@ -3,7 +3,7 @@ package app.organicmaps.cb6.jartic;
 import android.graphics.Color;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.FrameLayout;
+import android.widget.RelativeLayout;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.WebResourceRequest;
@@ -34,12 +34,18 @@ public final class JarticOverlay implements AutoCloseable {
       web.postDelayed(this, 100);
     }
   };
-  public JarticOverlay(FrameLayout parent, View map) {
+  public JarticOverlay(RelativeLayout parent, View map) {
     this.map=map;
     web=new WebView(parent.getContext()) {
       @Override public boolean dispatchTouchEvent(android.view.MotionEvent e){return false;}
     };
     web.setBackgroundColor(Color.TRANSPARENT);
+    web.setLayerType(View.LAYER_TYPE_HARDWARE,null);
+    web.setWebChromeClient(new android.webkit.WebChromeClient(){
+      @Override public boolean onConsoleMessage(android.webkit.ConsoleMessage m){
+        android.util.Log.i("CB6-JARTIC",m.message()+" line "+m.lineNumber()); return true;
+      }
+    });
     web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
     web.setFocusable(false);
     web.getSettings().setJavaScriptEnabled(true);
@@ -72,7 +78,7 @@ public final class JarticOverlay implements AutoCloseable {
         } catch(Exception e){android.util.Log.e("CB6-JARTIC","asset "+path,e);return new WebResourceResponse("text/plain","UTF-8",404,"Not Found",Collections.emptyMap(),null);}
       }
     });
-    parent.addView(web,new FrameLayout.LayoutParams(-1,-1));
+    parent.addView(web,parent.indexOfChild(map)+1,new RelativeLayout.LayoutParams(-1,-1));
     android.util.Log.i("CB6-JARTIC","overlay attached");
     web.loadUrl("https://cb6-jartic.local/index.html");
   }
