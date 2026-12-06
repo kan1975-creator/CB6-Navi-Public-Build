@@ -1,0 +1,82 @@
+package app.organicmaps.cb6.jartic;
+
+import android.graphics.Color;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import app.organicmaps.sdk.Framework;
+import java.io.*;
+import java.util.*;
+
+/** Candidate host; attach only after old signal renderer is disabled. */
+public final class JarticOverlay implements AutoCloseable {
+  private final WebView web;
+  private final View map;
+  private boolean ready, running;
+  private String previous = "";
+  private final Runnable tick = new Runnable() {
+    @Override public void run() {
+      if (!running) return;
+      if (ready && map.getWidth()>0 && map.getHeight()>0) {
+        double[] sample=Framework.nativeCb6JarticCamera(map.getWidth(),map.getHeight());
+        if (sample!=null && sample.length==5) {
+          boolean valid=true; for(double d:sample) valid &= Double.isFinite(d);
+          String value=Arrays.toString(sample);
+          if(valid && !value.equals(previous)) {
+            web.evaluateJavascript("window.cb6Camera && window.cb6Camera("+value+")",null);
+            previous=value;
+          }
+        }
+      }
+      web.postDelayed(this, 100);
+    }
+  };
+  public JarticOverlay(FrameLayout parent, View map) {
+    this.map=map;
+    web=new WebView(parent.getContext()) {
+      @Override public boolean dispatchTouchEvent(android.view.MotionEvent e){return false;}
+    };
+    web.setBackgroundColor(Color.TRANSPARENT);
+    web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+    web.setFocusable(false);
+    web.getSettings().setJavaScriptEnabled(true);
+    web.getSettings().setAllowFileAccess(false);
+    web.getSettings().setAllowContentAccess(false);
+    web.setWebViewClient(new WebViewClient(){
+      @Override public void onPageFinished(WebView v,String url){ready=true; previous="";}
+      @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}
+      @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
+        android.net.Uri u=r.getUrl();
+        if(!"https".equals(u.getScheme()) || !"cb6-jartic.local".equals(u.getHost())) return new WebResourceResponse("text/plain","UTF-8",403,"Forbidden",Collections.emptyMap(),null);
+        String path=u.getPath();
+        if(path==null || path.contains("..")) return new WebResourceResponse("text/plain","UTF-8",404,"Not Found",Collections.emptyMap(),null);
+        try {
+          if(path.equals("/regulation.pmtiles")) {
+            android.content.res.AssetFileDescriptor fd=v.getContext().getAssets().openFd("jartic/regulation.pmtiles");
+            long size=fd.getLength(); String range=r.getRequestHeaders().get("Range");
+            if(range==null) range=r.getRequestHeaders().get("range");
+            long start=0,end=size-1; boolean partial=range!=null;
+            if(partial){if(!range.matches("bytes=[0-9]+-[0-9]*")){fd.close();throw new IOException("range");}String[] parts=range.substring(6).split("-",-1);start=Long.parseLong(parts[0]);if(!parts[1].isEmpty())end=Math.min(end,Long.parseLong(parts[1]));}
+            if(start>end){fd.close();throw new IOException("range");}
+            InputStream in=fd.createInputStream(); long skip=start;while(skip>0){long n=in.skip(skip);if(n<=0){in.close();throw new IOException("skip");}skip-=n;}
+            final long count=end-start+1;
+            InputStream bounded=new FilterInputStream(in){long left=count;public int read()throws IOException{if(left==0)return -1;int n=super.read();if(n>=0)left--;return n;}public int read(byte[] b,int o,int l)throws IOException{if(left==0)return -1;int n=super.read(b,o,(int)Math.min(l,left));if(n>0)left-=n;return n;}};
+            Map<String,String> headers=new HashMap<>();headers.put("Accept-Ranges","bytes");headers.put("Content-Length",Long.toString(count));if(partial)headers.put("Content-Range","bytes "+start+"-"+end+"/"+size);
+            return new WebResourceResponse("application/octet-stream",null,partial?206:200,partial?"Partial Content":"OK",headers,bounded);
+          }
+          String mime=path.endsWith(".js")?"application/javascript":path.endsWith(".css")?"text/css":path.endsWith(".json")?"application/json":path.endsWith(".png")?"image/png":"text/html";
+          return new WebResourceResponse(mime,null,v.getContext().getAssets().open("jartic"+path));
+        } catch(Exception e){return new WebResourceResponse("text/plain","UTF-8",404,"Not Found",Collections.emptyMap(),null);}
+      }
+    });
+    parent.addView(web,new FrameLayout.LayoutParams(-1,-1));
+    web.loadUrl("https://cb6-jartic.local/index.html");
+  }
+  public void resume(){if(!running){running=true;web.post(tick);}}
+  public void pause(){running=false;web.removeCallbacks(tick);}
+  public void close(){pause();((ViewGroup)web.getParent()).removeView(web);web.destroy();}
+}
