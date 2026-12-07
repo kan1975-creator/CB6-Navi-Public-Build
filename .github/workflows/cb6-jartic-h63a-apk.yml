@@ -165,6 +165,8 @@ jobs:
           git -C comaps apply ../handoff/build-support/e230-102/search-stage7/search-db.patch
           git -C comaps apply ../handoff/build-support/e230-102/ai-search-stage7/ai-search.patch
           python3 handoff/build-support/e230-102/litert-offline/stage.py comaps
+          python3 handoff/build-support/e230-102/litert-offline/apply_voice_v3.py comaps --check
+          python3 handoff/build-support/e230-102/litert-offline/apply_voice_v3.py comaps
 
       - name: Generate convenience brand symbols using proven V2 CoMaps configure flow
         run: |
