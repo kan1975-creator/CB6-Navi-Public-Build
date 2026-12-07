@@ -13,7 +13,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      id-token: write
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
@@ -34,24 +33,6 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           path: handoff
-      - name: Obtain existing read-only Drive token
-        id: horizontal_drive
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
-        with:
-          workload_identity_provider: projects/884581250342/locations/global/workloadIdentityPools/cb6-l25-drive/providers/github-cb6
-          service_account: cb6-l25-reader@gen-lang-client-0348892503.iam.gserviceaccount.com
-          token_format: access_token
-          access_token_scopes: https://www.googleapis.com/auth/drive.readonly
-          create_credentials_file: false
-          export_environment_variables: false
-      - name: Retrieve and verify immutable horizontal B archive
-        env:
-          DRIVE_TOKEN: ${{ steps.horizontal_drive.outputs.access_token }}
-        run: |
-          set -euo pipefail
-          curl --fail --silent --show-error --location --header "Authorization: Bearer $DRIVE_TOKEN" --output "$RUNNER_TEMP/horizontal-b.zip" 'https://www.googleapis.com/drive/v3/files/1hfsBsfRnfCv4Y_o2zueXcW-2vmQ6nZ5a?alt=media'
-          test "$(stat -c %s "$RUNNER_TEMP/horizontal-b.zip")" = 490726
-          echo "9b40aa9ce1548dd0e048d13e5b9cd715764d84a267f1b54b9e51e7e46c01ad75  $RUNNER_TEMP/horizontal-b.zip" | sha256sum -c -
       - name: Create evidence directory
         run: mkdir -p handoff/build-support/e230-102/out
       - uses: actions/setup-java@v4
@@ -85,7 +66,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev optipng libfreetype-dev libharfbuzz-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
           python3 -m venv "$RUNNER_TEMP/cb6-python"
-          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3 Pillow
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3 Pillow==12.3.0
           echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
       - name: Fetch immutable CoMaps source and pinned submodules
         run: |
@@ -220,17 +201,35 @@ jobs:
           mv "$keep" "$dest"
           cp handoff/build-support/jartic-h63a/native-style.json "$dest/"
           echo 'dependencies { implementation "org.maplibre.gl:android-sdk:11.13.5" }' >> comaps/android/app/build.gradle
-      - name: Replace only verified horizontal B sprite images
+      - name: Restore verified horizontal B sprite cells
         run: |
-          python3 - <<'PY'
-          import os, zipfile, hashlib
+          "$RUNNER_TEMP/cb6-python/bin/python" - <<'PY'
+          import base64, zlib, hashlib, io
           from pathlib import Path
+          from PIL import Image
           dest=Path('comaps/android/app/src/main/assets/jartic')
-          with zipfile.ZipFile(Path(os.environ['RUNNER_TEMP'])/'horizontal-b.zip') as z:
-              for name, expected in [('sprite.png','5e5d6addd9aae8c8ad9e38ed81849f012ecc6fe4d7c1a9f792109ec703ec24d6'),('sprite@2x.png','1ae4850b1885613df95626b05053fddddbc17f4e3c2203743e8666d1541c08e7')]:
-                  data=z.read(name)
-                  assert hashlib.sha256(data).hexdigest()==expected, name
-                  (dest/name).write_bytes(data)
+          rows=[
+              ('sprite.png',64,448,64,'c880c013dbfa3a7a922ae51032dbd523a7a3ed18a980c1316102b21cca5ac3b3','5e5d6addd9aae8c8ad9e38ed81849f012ecc6fe4d7c1a9f792109ec703ec24d6','eNrtmM+KE0EQxuOfgx7XN9Al2ewkM13Vs4mzEAiI8bKut1xExZMejWfxKC76OKIsehHfxIuI7oywHrzELqumI0RY9OROIN8PPiiqm1R/qZrJTFotAAAAAAAAAAAAAAAAAAD8gzOnpJXzPZ1Oz51WsUWtlfsexuPxhdFotJGm6X+RfbbVWLF5P6tnOu+ce87MH4npiDyV5LnSuCI6WaxruY/iv+1T5VGlJzqyGlbLalrtJufg98zreZ4Nh0Nhz8J9J7yVqdIYW47/VK65Xp9lcyvK4vykfapEtUlUK1FZbqC1rObyGRrqfasoiovap8/qc07ddE7XrwZ+NKllseaCzkHQPbW016HTpXBz4sLBLKtlseV4eZ+q7VzYZw4vdnZqWay5uWetpTWt9vJZmvCfJMklm3NOtOcPrgV/eE/8+/tRGmtOaDsTvR7Ee5LONsmTh5mUb/vy40OUxZazNdujcy4d1dM8l+OikPnubi2LNRdsTfdUVrtp/6nek6iXlTwpzG/0/+pOlMUqnQO9FjJJdM73J07Kd9Hzp9dRFlvO1np9kh6TaK/lu/o1z18XOo4Kt7yXrnPlnt4TG/e/p/7bvcrPbljPQ+37zd0oi3UOeDaRvJvKlS7LweOs7rn5/nIYZbHlbK3dIWl7Jzrv8lN7br6/LWTxXP2/HAzksnPVbfjfwPzj/tek/zX+/Vv355+1f/7F+w/ef/H/BwAAAAAAAAAAAAAAAACwevwCiuPCsw=='),
+              ('sprite@2x.png',128,896,128,'629b856ec1aae9efea25556ac5fde39260edda227ecc6b859baf3bf5d6d3d699','1ae4850b1885613df95626b05053fddddbc17f4e3c2203743e8666d1541c08e7','eNrt219vFFUYx/EtvgA1vgNKW0hmduacbaGlqV76BuwNpSrcGu/gbZD4AtA3oHhBW6rVqNxw4WvQREkAgW6TkoAYmcPzm3OmndpudzUhkfb7SZ7sZOY5Tc88c/5sd9vpAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA4AgbOyKBf2FxcfENezlxhLp0IvUJo433Wq/Xe7MoircUeZ6//TpF83urD4P6h321rznnLnvvv7P797Asy/7rHOqD+qI+HdRX7I6LmZmZd+yerU9PTwcbN8Hu2ZEI9UV9Ut/UR+aB/eujwsbKht2fYK9/Wfxt96t6leFSvOqfp76oT6lvG01/KfvOXq9j9+VSGiPPLcJOOAvv4nG3iFGmc66VN2I4a9Pz8TjvxtCxzrn/8vPUNh3nKcp0zu3Pf64+qq/tvjP2O2N2b27bPFmlcb9bY9V7Mo+vc70Y7XPNszFCqMaq9/hkfF2Yi9E+1zwbI/28VO+T6XXB5npF+1yvla++qY/qa5r/j/scMJbGvvbKj7RWpjkz1vW01XjW9gFX3g/++mLwNy7EsGOd07U6Z4RnwFtdJ06XYX62DNeudsOdL/Lw69dZHTrWOV1Tjh/hGfAWpyzm7Xf+zMb0z2fPhrvnztWhY53TtVMpN7Wr1Ef1VX1mLxj7rvdLdm+2duqv+3+mG9zSu8F/afX+8ePgNz4Kfv3DGDrWObumHOWW/vDaT50pwydLRfjlRhb+vJ2F7e+zsPltDB3rnK4pR7mHPQOq56TFp7av+83qXc3OhmcW2yl0rHO6ppzJ3WegSn3cUp+p/5769+t7412lMe2W3gv+B6vxN1bvmxeDX13eGzqna5aj3EHzQC+Ne9X12U9Z6G9k4d5qFh7cysIfKXSsc7qmHOWqzUFrgebziVT7F1bjJxaPLDYt+ik20zldU45yJ2Lbpv596j+g/t2i0rxej3vVd8XqvLZ8cKykZ8By67VA+wG3d6+nNV3zusa26nt/LQsP1w8OXVOOctVGbdt7QpfWdM3rv9vYVn0fW2wNiMfpGVDufNwXVJ76D65/z4dyKqvq9V7z+81Dat+Eciy33g9M7Z0DNH7Hp+J6r/ldY3xQ7ZtQjnLVRm3bc4DG/nhR1Gv7i7m5eoxvDQnlKFdtThZFNU39h45/d/2DuMavjFB/5Viu2uy8N2yPVxvDdz7P6zX+wdrw+itHuWpTj/9y//jX/u5pmueH1V85ylWb3OrP+D+k/kWpebzyX12I+7zV5eH1V45yrU15fncNaOb+hfNlvcfXPk9r/bD6K0e5aqO2zRrgWu/xtMffTmv9sPr3055QbRZs/u/qb4LUn/pTf+Z/6s/+j/rz/o/68/cf6s/ff/n8h89/+PyXz3+PEb7/gQ7f/zru+P4n+P43+P8P8P9f+Od44f8/AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8L/0EqXvjTM=')]
+          for name,x,y,n,before,after,delta in rows:
+              p=dest/name
+              assert hashlib.sha256(p.read_bytes()).hexdigest()==before, name+' before'
+              im=Image.open(p).convert('RGBA')
+              im.paste(Image.frombytes('RGBA',(n,n),zlib.decompress(base64.b64decode(delta))), (x,y))
+              for optimize in (False,True):
+                  for level in range(10):
+                      out=io.BytesIO()
+                      im.save(out,format='PNG',optimize=optimize,compress_level=level)
+                      data=out.getvalue()
+                      if hashlib.sha256(data).hexdigest()==after:
+                          break
+                  else:
+                      continue
+                  break
+              else:
+                  raise RuntimeError(name+' after SHA mismatch')
+              p.write_bytes(data)
+              print(name+' SHA PASS')
           PY
       - name: Integrate JARTIC and disable legacy signal runtime
         run: |
