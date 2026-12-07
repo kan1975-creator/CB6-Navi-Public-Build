@@ -10,6 +10,10 @@ permissions:
 jobs:
   build:
     if: github.event.repository.private == false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
@@ -30,6 +34,24 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           path: handoff
+      - name: Obtain existing read-only Drive token
+        id: horizontal_drive
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        with:
+          workload_identity_provider: projects/884581250342/locations/global/workloadIdentityPools/cb6-l25-drive/providers/github-cb6
+          service_account: cb6-l25-reader@gen-lang-client-0348892503.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/drive.readonly
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Retrieve and verify immutable horizontal B archive
+        env:
+          DRIVE_TOKEN: ${{ steps.horizontal_drive.outputs.access_token }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --header "Authorization: Bearer $DRIVE_TOKEN" --output "$RUNNER_TEMP/horizontal-b.zip" 'https://www.googleapis.com/drive/v3/files/1hfsBsfRnfCv4Y_o2zueXcW-2vmQ6nZ5a?alt=media'
+          test "$(stat -c %s "$RUNNER_TEMP/horizontal-b.zip")" = 490726
+          echo "9b40aa9ce1548dd0e048d13e5b9cd715764d84a267f1b54b9e51e7e46c01ad75  $RUNNER_TEMP/horizontal-b.zip" | sha256sum -c -
       - name: Create evidence directory
         run: mkdir -p handoff/build-support/e230-102/out
       - uses: actions/setup-java@v4
@@ -198,6 +220,18 @@ jobs:
           mv "$keep" "$dest"
           cp handoff/build-support/jartic-h63a/native-style.json "$dest/"
           echo 'dependencies { implementation "org.maplibre.gl:android-sdk:11.13.5" }' >> comaps/android/app/build.gradle
+      - name: Replace only verified horizontal B sprite images
+        run: |
+          python3 - <<'PY'
+          import os, zipfile, hashlib
+          from pathlib import Path
+          dest=Path('comaps/android/app/src/main/assets/jartic')
+          with zipfile.ZipFile(Path(os.environ['RUNNER_TEMP'])/'horizontal-b.zip') as z:
+              for name, expected in [('sprite.png','5e5d6addd9aae8c8ad9e38ed81849f012ecc6fe4d7c1a9f792109ec703ec24d6'),('sprite@2x.png','1ae4850b1885613df95626b05053fddddbc17f4e3c2203743e8666d1541c08e7')]:
+                  data=z.read(name)
+                  assert hashlib.sha256(data).hexdigest()==expected, name
+                  (dest/name).write_bytes(data)
+          PY
       - name: Integrate JARTIC and disable legacy signal runtime
         run: |
           set -euo pipefail
