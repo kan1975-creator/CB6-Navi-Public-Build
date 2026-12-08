@@ -1,0 +1,35 @@
+name: CB6 R2Z connected geometry tariff delta
+on:
+  push:
+    branches: [cb6-jartic-camera-sync-20261206]
+    paths: [.github/workflows/cb6-r2z-tariffs.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  delta:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48101638722
+          artifact-ids: 16186136832
+          merge-multiple: true
+          path: prior
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48090394403
+          artifact-ids: 16183560391
+          merge-multiple: true
+          path: coords
+      - run: python3 build-support/r2z/delta.py prior coords result
+      - uses: actions/upload-artifact@v4
+        with:
+          name: R2Z-tariff-delta
+          path: result/
+          compression-level: 0
