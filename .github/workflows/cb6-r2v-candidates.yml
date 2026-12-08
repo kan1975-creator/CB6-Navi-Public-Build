@@ -1,0 +1,40 @@
+name: CB6 R2V candidate audit
+on:
+  push:
+    branches: [cb6-jartic-camera-sync-20261206]
+    paths: [.github/workflows/cb6-r2v-candidates.yml, 'build-support/r2v/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48023683301
+          artifact-ids: 16151597013
+          merge-multiple: true
+          path: inventory
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48087071830
+          artifact-ids: 16179761558
+          merge-multiple: true
+          path: prior
+      - run: |
+          python3 build-support/r2v/candidates.py inventory prior result
+          cat result/r2v_summary.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: R2V-candidate-audit
+          path: result/
+          if-no-files-found: error
+          compression-level: 0
