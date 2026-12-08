@@ -1,0 +1,35 @@
+name: CB6 R2T directed ramp paths
+on:
+  push:
+    branches: [cb6-jartic-camera-sync-20261206]
+    paths: [.github/workflows/cb6-r2t-connections.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  paths:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reuse verified four-region road inventory
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48023683301
+          artifact-ids: 16151597013
+          merge-multiple: true
+          path: evidence
+      - name: Trace ramp paths and preserve original toll index
+        run: |
+          python3 build-support/r2t/report.py
+          cp build-support/r2t/FORMAT.md evidence/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: R2T-Hokkaido-connections
+          path: |
+            evidence/summary.json
+            evidence/FORMAT.md
+            evidence/**/interchange_paths.tsv.gz
