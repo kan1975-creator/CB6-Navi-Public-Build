@@ -1,0 +1,42 @@
+name: CB6 R2U Hokkaido directional tariffs
+on:
+  push:
+    branches: [cb6-jartic-camera-sync-20261206]
+    paths: [.github/workflows/cb6-r2u-tariffs.yml, 'build-support/r2u/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  tariffs:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48023683301
+          artifact-ids: 16151597013
+          merge-multiple: true
+          path: inventory
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48025717909
+          artifact-ids: 16151886985
+          merge-multiple: true
+          path: paths
+      - name: Generate the R2U index
+        run: |
+          python3 build-support/r2u/index.py inventory paths result
+          cp build-support/r2u/FORMAT.md result/
+          cat result/summary.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: R2U-Hokkaido-tariffs
+          path: result/
+          if-no-files-found: error
+          compression-level: 0
