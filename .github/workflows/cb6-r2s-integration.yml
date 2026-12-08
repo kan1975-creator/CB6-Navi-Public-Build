@@ -47,12 +47,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence
-          cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF 2>&1 | tee evidence/configure.log
+          (cd comaps && ./tools/unix/generate_desktop_ui_strings.sh)
+          cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG=-g0 -DCMAKE_C_FLAGS_DEBUG=-g0 -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF 2>&1 | tee evidence/configure.log
           cmake --build native-build --target cb6_r2s_integration --parallel 2 2>&1 | tee evidence/build.log
       - name: Run new integration test only
         run: |
           set -euo pipefail
           cd comaps
+          SKIP_PYTHON_VENV=1 ./tools/unix/generate_drules.sh
           test -s data/minsk-pass.mwm
           ../native-build/cb6_r2s_integration "$PWD/data" 2>&1 | tee ../evidence/integration.log
       - uses: actions/upload-artifact@v4
