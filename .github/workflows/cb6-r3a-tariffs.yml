@@ -1,0 +1,35 @@
+name: CB6 R3A continuous chain tariff delta
+on:
+  push:
+    branches: [cb6-jartic-camera-sync-20261206]
+    paths: [.github/workflows/cb6-r3a-tariffs.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  delta:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48102349542
+          artifact-ids: 16187175657
+          merge-multiple: true
+          path: prior
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48090394403
+          artifact-ids: 16183560391
+          merge-multiple: true
+          path: coords
+      - run: python3 build-support/r3a/delta.py prior coords result
+      - uses: actions/upload-artifact@v4
+        with:
+          name: R3A-tariff-delta
+          path: result/
+          compression-level: 0
