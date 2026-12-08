@@ -42,7 +42,7 @@ int main(int argc,char **argv)
     if(!target && classification.find("motorway")==std::string::npos && classification.find("toll")==std::string::npos && classification.find("junction")==std::string::npos) return;
     auto clean=[](std::string_view v){std::string s(v);for(auto &ch:s) if(ch=='\t'||ch=='\n'||ch=='\r') ch=' ';return s;};
     std::string names;
-    ft.ForEachName([&](int8_t lang,std::string_view name){names+=std::to_string(int(lang))+":"+clean(name)+"|";return true;});
+    ft.ForEachName([&](localisation::LanguageIndex lang,std::string_view name){names+=std::to_string(int(lang))+":"+clean(name)+"|";return base::ControlFlow::Continue;});
     std::string metadata;
     for(int i=0;i<int(feature::Metadata::FMD_COUNT);++i){
       auto v=ft.GetMetadata(static_cast<feature::Metadata::EType>(i));

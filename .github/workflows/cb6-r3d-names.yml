@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [cb6-jartic-camera-sync-20261206]
-    paths: [.github/workflows/cb6-r3d-names.yml]
+    paths: [.github/workflows/cb6-r3d-names.yml, build-support/r3d/extract.cpp]
 permissions:
   contents: read
   actions: read
