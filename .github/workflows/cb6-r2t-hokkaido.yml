@@ -1,0 +1,78 @@
+name: CB6 R2T Hokkaido real map index
+on:
+  workflow_dispatch:
+  push:
+    branches: [cb6-jartic-camera-sync-20261206]
+    paths: [.github/workflows/cb6-r2t-hokkaido.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          python3 -m venv "$RUNNER_TEMP/cb6-python"
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3
+          echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
+      - name: Fixed source
+        run: |
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = 7113ccb5f086183f8884b2aa4e58c987466b6704
+          python3 build-support/r2t/fetch_maps.py
+          git -C comaps submodule sync --recursive
+          git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C comaps submodule update --init --recursive --depth=1 --jobs=4
+          git -C comaps submodule status --recursive > submodules.txt
+          if grep -E '^[+U-]' submodules.txt; then exit 1; fi
+      - name: Build R2T map reader and index supplier
+        run: |
+          set -euo pipefail
+          (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          (cd comaps && ./tools/unix/generate_desktop_ui_strings.sh)
+          cat >> comaps/libs/routing/CMakeLists.txt <<EOF
+          add_executable(r2t_extract "$PWD/build-support/r2t/extract.cpp")
+          target_link_libraries(r2t_extract PRIVATE routing)
+          add_executable(r2t_supply "$PWD/build-support/r2t/supply.cpp")
+          target_include_directories(r2t_supply BEFORE PRIVATE "$PWD/build-support/r2s-actions/overlay/libs")
+          target_link_libraries(r2t_supply PRIVATE base)
+          EOF
+          cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
+          cmake --build native-build --target r2t_extract r2t_supply --parallel 2
+      - name: Extract directional map keys and supply real map attributes
+        run: |
+          set -euo pipefail
+          (cd comaps && SKIP_PYTHON_VENV=1 ./tools/unix/generate_drules.sh)
+          export MWM_RESOURCES_DIR="$PWD/comaps/data/"
+          for map in maps/*.mwm; do
+            country=$(basename "$map" .mwm)
+            folder="evidence/$country"
+            mkdir -p "$folder"
+            for mode in keys roads; do
+              native-build/r2t_extract "$mode" "$map" "$PWD/comaps/data" build-support/r2t/candidate_shapes.tsv "$folder/$mode.txt"
+            done
+            native-build/r2t_supply "$country" "$folder/keys.txt" "$folder/roads.txt" "$folder/index.txt"
+          done
+          python3 build-support/r2t/report.py
+          cp build-support/r2t/FORMAT.md evidence/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: R2T-Hokkaido-index
+          path: |
+            evidence/*.json
+            evidence/FORMAT.md
+            evidence/**/*.gz
