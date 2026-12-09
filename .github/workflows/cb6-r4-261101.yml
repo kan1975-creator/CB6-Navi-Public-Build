@@ -1,0 +1,108 @@
+name: CB6 R4 261101 verified map inventory
+on:
+  push:
+    branches: [cb6-jartic-camera-sync-20261206]
+    paths: [.github/workflows/cb6-r4-261101.yml]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Obtain official catalog for exact compatible series
+        run: |
+          mkdir -p evidence
+          python3 - <<'PY'
+          import json, urllib.request, pathlib, hashlib
+          base = 'https://mapgen-fi-1.comaps.app/maps/2026.06.28/261101/'
+          urls = [base+'countries.txt', 'https://cdn-fi-1.comaps.app/maps/2026.06.28/261101/countries.txt']
+          for url in urls:
+              try:
+                  with urllib.request.urlopen(url, timeout=30) as r:
+                      raw = r.read(16000000)
+                  c = json.loads(raw)
+                  if (c.get('v'),c.get('map_series')) != (261101,'2026.06.28'):
+                      raise ValueError('catalog version or series mismatch')
+                  pathlib.Path('evidence/catalog.json').write_bytes(raw)
+                  pathlib.Path('evidence/catalog-receipt.json').write_text(json.dumps(dict(url=url,sha256=hashlib.sha256(raw).hexdigest())))
+                  break
+              except Exception as e:
+                  print(url,repr(e))
+          else:
+              raise SystemExit('No exact official catalog; no map extraction permitted')
+          PY
+      - name: Prepare isolated version-specific copies
+        run: |
+          mkdir -p r4
+          python3 - <<'PY'
+          from pathlib import Path
+          for name in ('extract.cpp','supply.cpp','report.py','fetch_maps.py'):
+              s=(Path('build-support/r2t')/name).read_text()
+              assert '260830' in s
+              s=s.replace('260830','261101')
+              if name=='fetch_maps.py':
+                  s=s.replace('(root / "data/countries.txt").read_text()', 'Path("evidence/catalog.json").read_text()')
+              (Path('r4')/name).write_text(s)
+          PY
+      - name: Host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          python3 -m venv "$RUNNER_TEMP/cb6-python"
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3
+          echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
+      - name: Fixed source and verified maps
+        run: |
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = 7113ccb5f086183f8884b2aa4e58c987466b6704
+          python3 r4/fetch_maps.py
+          git -C comaps submodule sync --recursive
+          git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C comaps submodule update --init --recursive --depth=1 --jobs=4
+          git -C comaps submodule status --recursive > submodules.txt
+          if grep -E '^[+U-]' submodules.txt; then exit 1; fi
+      - name: Build new map reader
+        run: |
+          (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          (cd comaps && ./tools/unix/generate_desktop_ui_strings.sh)
+          cat >> comaps/libs/routing/CMakeLists.txt <<EOF
+          add_executable(r4_extract "$PWD/r4/extract.cpp")
+          target_link_libraries(r4_extract PRIVATE routing)
+          add_executable(r4_supply "$PWD/r4/supply.cpp")
+          target_include_directories(r4_supply BEFORE PRIVATE "$PWD/build-support/r2s-actions/overlay/libs")
+          target_link_libraries(r4_supply PRIVATE base)
+          EOF
+          cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
+          cmake --build native-build --target r4_extract r4_supply --parallel 2
+      - name: Extract new directional keys and connections
+        run: |
+          (cd comaps && SKIP_PYTHON_VENV=1 ./tools/unix/generate_drules.sh)
+          export MWM_RESOURCES_DIR="$PWD/comaps/data/"
+          for map in maps/*.mwm; do
+            country=$(basename "$map" .mwm)
+            folder="evidence/$country"
+            mkdir -p "$folder"
+            for mode in keys roads; do
+              native-build/r4_extract "$mode" "$map" "$PWD/comaps/data" build-support/r2t/candidate_shapes.tsv "$folder/$mode.txt"
+            done
+            native-build/r4_supply "$country" "$folder/keys.txt" "$folder/roads.txt" "$folder/index.txt"
+          done
+          python3 r4/report.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: R4-261101-inventory
+          path: |
+            evidence/*.json
+            evidence/**/*.gz
