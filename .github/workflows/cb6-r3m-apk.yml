@@ -249,6 +249,22 @@ jobs:
       - name: Integrate persisted R3L routing and Android indexes
         run: |
           set -euo pipefail
+          # Capture actual pre-integration changes, including their originating hunks.
+          python3 - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+          support=Path('handoff/build-support')
+          out=support/'e230-102/out/r3m-merge'
+          out.mkdir(parents=True,exist_ok=True)
+          for name in json.loads((support/'r2s-actions/manifest.json').read_text()):
+              target=Path('comaps')/name
+              if not target.exists(): continue
+              diff=subprocess.run(['git','-C','comaps','diff','HEAD','--',name],check=True,capture_output=True,text=True).stdout
+              if diff:
+                  print('EXISTING_DIFF',name,flush=True)
+                  print(diff,flush=True)
+                  (out/(Path(name).name+'.diff')).write_text(diff)
+          PY
           python3 handoff/build-support/r3l/stage.py comaps handoff/build-support/r3l/assets
       - name: Capture final CB6 source files after all overlays (nonblocking)
         if: always()
@@ -286,6 +302,12 @@ jobs:
               z.writestr("capture_manifest.json", json.dumps(records, ensure_ascii=False, indent=2))
           print("CB6 source capture:", archive, "found", sum(r["status"] == "FOUND" for r in records))
           PYCB6CAPTURE
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: R3M-merge-evidence
+          path: handoff/build-support/e230-102/out/r3m-merge
+          if-no-files-found: warn
       - name: Resolve missing Gradle dependencies without feature tests
         run: |
           set -euo pipefail
