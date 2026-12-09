@@ -1,0 +1,74 @@
+{
+  "artifact": 16312121537,
+  "source_sha256": "db7d0b0c40a0db6a1d86f1daa1a953de679e8cd8b9b90bb48c3f7b338f93befa",
+  "locator": "printed pp.5–6, ordinary vehicle fare table headings",
+  "effective_date": null,
+  "promotion_allowed": false,
+  "observations": [
+    {
+      "route": "E5",
+      "from": "札幌",
+      "to": "士別剣淵",
+      "fare": "paid",
+      "scope": "table heading only"
+    },
+    {
+      "route": "E5",
+      "from": "大沼公園",
+      "to": "札幌南",
+      "fare": "paid",
+      "scope": "table heading only"
+    },
+    {
+      "route": "E5A",
+      "from": "札幌西",
+      "to": "小樽",
+      "fare": "paid",
+      "scope": "table heading only"
+    },
+    {
+      "route": "E5A",
+      "from": "余市",
+      "to": "小樽JCT",
+      "fare": "paid",
+      "scope": "table heading only"
+    },
+    {
+      "route": "E38/E61",
+      "from": "千歳恵庭JCT",
+      "to": "本別・足寄",
+      "fare": "paid",
+      "scope": "table heading only"
+    },
+    {
+      "route": "E62",
+      "from": "深川JCT",
+      "to": "深川西",
+      "fare": "paid",
+      "scope": "table heading only"
+    },
+    {
+      "route": "E63",
+      "from": "苫小牧東",
+      "to": "沼ノ端西",
+      "fare": "paid",
+      "scope": "table heading only"
+    },
+    {
+      "route": "E5/E5A",
+      "from": "札幌西",
+      "to": "札幌南",
+      "fare": "paid",
+      "scope": "table heading only"
+    }
+  ],
+  "distance_source_sha256": "cf43f1c81ec151fa69729d02221206ccf44fc9ff80ac3c5ea4ae5ab7b2f4b99c",
+  "distance_locator": "printed pp.3–4, map legend distinguishes Hokkaido Development Bureau free sections; junction diagram and directional restrictions",
+  "missing": [
+    "effective date",
+    "individual directional movement evidence",
+    "coordinates",
+    "complete inventory",
+    "MWM mapping"
+  ]
+}
