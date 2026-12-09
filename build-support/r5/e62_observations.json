@@ -1,0 +1,38 @@
+{
+  "complete": false,
+  "observations": [
+    {
+      "route": "E62",
+      "from": "深川JCT",
+      "to": "深川西IC",
+      "fare": "paid",
+      "scope": "mainline",
+      "source": "https://www.driveplaza.com/traffic/tolls_etc/e_tolls/pdf/hokkaido_road01_tolls02.pdf",
+      "locator": "E62 table heading"
+    },
+    {
+      "route": "E62",
+      "from": "深川西IC",
+      "to": "沼田IC",
+      "fare": "free",
+      "scope": "observed outbound mainline",
+      "source": "https://www.driveplaza.com/dp/SearchQuick?arrivePlaceKana=%E6%B2%BC%E7%94%B0%28%E6%B7%B1%E5%B7%9D%E7%95%99%E8%90%8C%E9%81%93%29&startPlaceKana=%E6%9C%AD%E5%B9%8C%E5%8C%97",
+      "locator": "2026-12-09 route detail"
+    },
+    {
+      "route": "E62",
+      "node": "留萌大和田IC",
+      "restriction": "entry toward Fukagawa; exit from Fukagawa",
+      "source": "https://www.driveplaza.com/dp/SearchQuick?arrivePlaceKana=%E7%95%99%E8%90%8C%E5%A4%A7%E5%92%8C%E7%94%B0&startPlaceKana=%E6%9C%AD%E5%B9%8C%E5%8D%97"
+    }
+  ],
+  "promotion_allowed": false,
+  "missing": [
+    "source byte hashes",
+    "effective dates",
+    "node coordinates",
+    "reverse direction evidence",
+    "MWM mapping",
+    "complete official inventory"
+  ]
+}
