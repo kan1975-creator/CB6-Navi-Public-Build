@@ -1,0 +1,960 @@
+{
+  "id": "CB6-HOKKAIDO-TARIFF-20261209",
+  "checked": "2026-12-09",
+  "target_mwm": "260830",
+  "coverage": "partial",
+  "mwm_mapping_verified": false,
+  "mode": "C",
+  "strict_enabled": false,
+  "sections": [
+    {
+      "road": "道央自動車道",
+      "ref": "E5",
+      "start": "大沼公園IC",
+      "end": "士別剣淵IC",
+      "status": "paid",
+      "source": "https://www.driveplaza.com/etc/drawari/hokkaido/faq.html",
+      "directional_ramp_status": "unknown",
+      "mwm_mapping": "unknown"
+    },
+    {
+      "road": "道東自動車道",
+      "ref": "E38",
+      "start": "千歳恵庭JCT",
+      "end": "本別IC",
+      "status": "paid",
+      "source": "https://www.driveplaza.com/etc/drawari/hokkaido/faq.html",
+      "directional_ramp_status": "unknown",
+      "mwm_mapping": "unknown"
+    },
+    {
+      "road": "道東自動車道",
+      "ref": "E38",
+      "start": "本別JCT",
+      "end": "足寄IC",
+      "status": "paid",
+      "source": "https://www.driveplaza.com/etc/drawari/hokkaido/faq.html",
+      "directional_ramp_status": "unknown",
+      "mwm_mapping": "unknown"
+    },
+    {
+      "road": "札樽自動車道",
+      "ref": "E5A",
+      "start": "札幌JCT",
+      "end": "小樽IC",
+      "status": "paid",
+      "source": "https://www.driveplaza.com/etc/drawari/hokkaido/faq.html",
+      "directional_ramp_status": "unknown",
+      "mwm_mapping": "unknown"
+    },
+    {
+      "road": "後志自動車道",
+      "ref": "E5A",
+      "start": "余市IC",
+      "end": "小樽JCT",
+      "status": "paid",
+      "source": "https://www.driveplaza.com/etc/drawari/hokkaido/faq.html",
+      "directional_ramp_status": "unknown",
+      "mwm_mapping": "unknown"
+    },
+    {
+      "road": "日高自動車道",
+      "ref": "E63",
+      "start": "苫小牧東IC",
+      "end": "沼ノ端西IC",
+      "status": "paid",
+      "source": "https://www.driveplaza.com/etc/drawari/hokkaido/faq.html",
+      "directional_ramp_status": "unknown",
+      "mwm_mapping": "unknown"
+    },
+    {
+      "road": "深川留萌自動車道",
+      "ref": "E62",
+      "start": "深川JCT",
+      "end": "深川西IC",
+      "status": "paid",
+      "source": "https://www.driveplaza.com/etc/drawari/hokkaido/faq.html",
+      "directional_ramp_status": "unknown",
+      "mwm_mapping": "unknown"
+    },
+    {
+      "road": "旭川紋別自動車道",
+      "ref": "E39",
+      "start": "遠軽瀬戸瀬IC",
+      "end": "遠軽IC",
+      "status": "free",
+      "source": "https://www.hkd.mlit.go.jp/ab/release/icrceh000000abzt-att/icrceh000000bszb.pdf",
+      "length_km": 6.8,
+      "opened": "2019-12-21",
+      "verification": "official_opening_notice_free",
+      "temporary_free": "no_end_date_stated",
+      "directional_ramp_status": "unknown",
+      "mwm_mapping": "unknown"
+    },
+    {
+      "road": "帯広広尾自動車道",
+      "ref": "E60",
+      "start": "更別IC",
+      "end": "忠類大樹IC",
+      "status": "free",
+      "source": "https://www.hkd.mlit.go.jp/ob/sidemenu_attach/150315kaitsuu.pdf",
+      "length_km": 16.7,
+      "opened": "2015-03-15",
+      "verification": "official_opening_notice_free",
+      "temporary_free": "no_end_date_stated",
+      "directional_ramp_status": "unknown",
+      "mwm_mapping": "unknown"
+    },
+    {
+      "road": "深川留萌自動車道",
+      "ref": "E62",
+      "start": "留萌大和田IC",
+      "end": "留萌IC",
+      "status": "free",
+      "source": "https://www.hkd.mlit.go.jp/rm/release/dfvnau0000007bdq-att/dfvnau0000008lwy.pdf",
+      "length_km": 4.1,
+      "opened": "2020-03-28",
+      "verification": "official_opening_notice_free",
+      "temporary_free": "no_end_date_stated",
+      "directional_ramp_status": "unknown",
+      "mwm_mapping": "unknown"
+    },
+    {
+      "road": "日高自動車道",
+      "ref": "E63",
+      "start": "日高厚賀IC",
+      "end": "新冠IC",
+      "status": "free",
+      "source": "https://www.hkd.mlit.go.jp/mr/release/jre2p60000000fbs-att/aa14720000001akt.pdf",
+      "length_km": 9.1,
+      "opened": "2026-02-28",
+      "verification": "official_opening_notice_free",
+      "temporary_free": "no_end_date_stated",
+      "directional_ramp_status": "unknown",
+      "mwm_mapping": "unknown"
+    }
+  ],
+  "boundaries": [
+    {
+      "booth": "大沼公園本線",
+      "ic": "大沼公園IC",
+      "source": "https://www.driveplaza.com/search/soukou_seigen/honsen_etc.html",
+      "direction": "unknown"
+    },
+    {
+      "booth": "士別剣淵本線",
+      "ic": "士別剣淵IC",
+      "source": "https://www.driveplaza.com/search/soukou_seigen/honsen_etc.html",
+      "direction": "unknown"
+    },
+    {
+      "booth": "池田本線",
+      "ic": "本別IC・足寄IC",
+      "source": "https://www.driveplaza.com/search/soukou_seigen/honsen_etc.html",
+      "direction": "unknown"
+    },
+    {
+      "booth": "苫小牧東本線",
+      "ic": "沼ノ端西IC",
+      "source": "https://www.driveplaza.com/search/soukou_seigen/honsen_etc.html",
+      "direction": "unknown"
+    },
+    {
+      "booth": "深川西本線",
+      "ic": "深川西IC",
+      "source": "https://www.driveplaza.com/search/soukou_seigen/honsen_etc.html",
+      "direction": "unknown"
+    }
+  ],
+  "unknown_roads": [
+    "旭川紋別自動車道",
+    "帯広広尾自動車道",
+    "函館江差自動車道",
+    "その他供用済み自動車専用道路"
+  ],
+  "temporary_free_status": "not_verified",
+  "restrictions": [
+    {
+      "ic": "沼ノ端西IC",
+      "entry": "苫小牧東方面",
+      "exit": "苫小牧東方面から",
+      "source": "https://www.driveplaza.com/dp/SearchQuick?arrivePlaceKana=%E6%9C%AD%E5%B9%8C%E5%8C%97&startPlaceKana=%E6%B2%BC%E3%83%8E%E7%AB%AF%E8%A5%BF"
+    },
+    {
+      "ic": "本別IC",
+      "prohibited_pair": "足寄IC",
+      "source": "https://www.driveplaza.com/dp/SearchQuick?arrivePlaceKana=%E6%9C%AC%E5%88%A5&startPlaceKana=%E6%9C%AD%E5%B9%8C%E8%A5%BF"
+    }
+  ],
+  "notes": [
+    "既存正式判定は変更しない",
+    "料金所番号は履歴番号であり方向を推定しない",
+    "追加無料は開通時公式資料に基づく。現在の制度変更有無・MWM個別キー・ランプ料金は未確認。"
+  ],
+  "inherited_sections": [
+    {
+      "road": "音中道路",
+      "start": "音威子府IC",
+      "end": "中川IC",
+      "status": "free",
+      "source": "https://www.hkd.mlit.go.jp/as/release/pm5osg0000000mto-att/fvme8k0000000zwo.pdf",
+      "verification": "inherited_R2U_not_reopened"
+    },
+    {
+      "road": "茂辺地木古内道路",
+      "start": "北斗茂辺地IC",
+      "end": "木古内IC",
+      "status": "free",
+      "source": "https://www.hkd.mlit.go.jp/hk/release/v151sd0000000v9z-att/v151sd00000047rp.pdf",
+      "verification": "inherited_R2U_not_reopened"
+    },
+    {
+      "road": "空港道路",
+      "start": "函館JCT/IC",
+      "end": "函館空港IC",
+      "status": "free",
+      "source": "https://www.hkd.mlit.go.jp/hk/release/mt6nfj000000dn1x-att/v151sd0000000iyt.pdf",
+      "verification": "inherited_R2U_not_reopened"
+    },
+    {
+      "road": "道東自動車道",
+      "start": "本別IC",
+      "end": "釧路別保IC",
+      "status": "free",
+      "source": "https://www.kushiro.pref.hokkaido.lg.jp/ts/tss/doutoudou/access.html",
+      "verification": "inherited_R2U_not_reopened"
+    },
+    {
+      "road": "釧路外環状道路",
+      "start": "釧路西IC",
+      "end": "釧路別保IC",
+      "status": "free",
+      "source": "https://www.kushiro.pref.hokkaido.lg.jp/ts/tss/doutoudou/access.html",
+      "verification": "inherited_R2U_not_reopened"
+    }
+  ],
+  "etc_history_codes": [
+    {
+      "road": "道央自動車道",
+      "name": "大沼公園",
+      "codes": [
+        "05-020"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "森",
+      "codes": [
+        "05-019"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "落部",
+      "codes": [
+        "05-018"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "八雲",
+      "codes": [
+        "05-017"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "国縫",
+      "codes": [
+        "05-016"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "長万部",
+      "codes": [
+        "05-015"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "黒松内JCT",
+      "codes": [
+        "05-214"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "豊浦",
+      "codes": [
+        "05-014"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "虻田洞爺湖",
+      "codes": [
+        "05-213"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "伊達",
+      "codes": [
+        "05-012"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "室蘭",
+      "codes": [
+        "05-011"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "登別室蘭",
+      "codes": [
+        "05-010"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "登別東",
+      "codes": [
+        "05-009"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "白老",
+      "codes": [
+        "05-008"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "苫小牧西",
+      "codes": [
+        "05-007"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "苫小牧中央",
+      "codes": [
+        "05-023"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "苫小牧東",
+      "codes": [
+        "05-006"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "新千歳空港",
+      "codes": [
+        "05-021"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "千歳",
+      "codes": [
+        "05-005"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "恵庭",
+      "codes": [
+        "05-004"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "輪厚スマート",
+      "codes": [
+        "05-022"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "北広島",
+      "codes": [
+        "05-003"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "札幌南",
+      "codes": [
+        "05-002",
+        "05-184"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "札幌南本線",
+      "codes": [
+        "05-002",
+        "05-001"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "大谷地",
+      "codes": [
+        "05-181"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "北郷",
+      "codes": [
+        "05-180"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "札幌本線",
+      "codes": [
+        "05-100",
+        "05-101"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "札幌",
+      "codes": [
+        "05-101",
+        "05-901"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "江別西",
+      "codes": [
+        "05-102",
+        "05-902"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "江別東",
+      "codes": [
+        "05-103",
+        "05-903"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "岩見沢",
+      "codes": [
+        "05-104",
+        "05-904"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "三笠",
+      "codes": [
+        "05-105",
+        "05-905"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "美唄",
+      "codes": [
+        "05-106",
+        "05-906"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "奈井江砂川",
+      "codes": [
+        "05-107",
+        "05-907"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "砂川SAスマート",
+      "codes": [
+        "05-115",
+        "05-915"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "滝川",
+      "codes": [
+        "05-108",
+        "05-908"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "深川",
+      "codes": [
+        "05-109",
+        "05-909"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "旭川鷹栖",
+      "codes": [
+        "05-110",
+        "05-910"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "旭川北",
+      "codes": [
+        "05-111",
+        "05-911"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "和寒",
+      "codes": [
+        "05-112",
+        "05-912"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "士別剣淵本線",
+      "codes": [
+        "05-114",
+        "05-914"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "比布JCT",
+      "codes": [
+        "05-120",
+        "05-920"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "苫小牧東本線",
+      "codes": [
+        "05-186"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道央自動車道",
+      "name": "深川西本線",
+      "codes": [
+        "05-185",
+        "05-985"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道東自動車道",
+      "name": "千歳東",
+      "codes": [
+        "05-151"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道東自動車道",
+      "name": "追分町",
+      "codes": [
+        "05-152"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道東自動車道",
+      "name": "夕張",
+      "codes": [
+        "05-153"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道東自動車道",
+      "name": "むかわ穂別",
+      "codes": [
+        "05-154"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道東自動車道",
+      "name": "占冠",
+      "codes": [
+        "05-155"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道東自動車道",
+      "name": "トマム",
+      "codes": [
+        "05-356"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道東自動車道",
+      "name": "十勝清水",
+      "codes": [
+        "05-357"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道東自動車道",
+      "name": "芽室",
+      "codes": [
+        "05-358"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道東自動車道",
+      "name": "帯広JCT",
+      "codes": [
+        "05-396"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道東自動車道",
+      "name": "音更帯広",
+      "codes": [
+        "05-359"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道東自動車道",
+      "name": "池田",
+      "codes": [
+        "05-360",
+        "16-262"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "道東自動車道",
+      "name": "本別・足寄",
+      "codes": [
+        "05-361"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "後志自動車道",
+      "name": "余市",
+      "codes": [
+        "05-129",
+        "05-529"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "後志自動車道",
+      "name": "小樽塩谷",
+      "codes": [
+        "05-128"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "札樽自動車道",
+      "name": "小樽",
+      "codes": [
+        "05-131"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "札樽自動車道",
+      "name": "朝里",
+      "codes": [
+        "05-932",
+        "05-832",
+        "05-532",
+        "05-132"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "札樽自動車道",
+      "name": "朝里本線",
+      "codes": [
+        "05-132"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "札樽自動車道",
+      "name": "銭函",
+      "codes": [
+        "05-133",
+        "05-233",
+        "05-333"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "札樽自動車道",
+      "name": "手稲",
+      "codes": [
+        "05-134"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "札樽自動車道",
+      "name": "札幌西",
+      "codes": [
+        "05-135"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "札樽自動車道",
+      "name": "札幌西本線",
+      "codes": [
+        "05-136",
+        "05-936"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "札樽自動車道",
+      "name": "新川",
+      "codes": [
+        "05-137"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "札樽自動車道",
+      "name": "札幌北第二",
+      "codes": [
+        "05-138"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "札樽自動車道",
+      "name": "札幌北第一",
+      "codes": [
+        "05-139"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "札樽自動車道",
+      "name": "伏古",
+      "codes": [
+        "05-140"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "札樽自動車道",
+      "name": "雁来",
+      "codes": [
+        "05-141"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "日高自動車道",
+      "name": "苫小牧東本線",
+      "codes": [
+        "74-310"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    },
+    {
+      "road": "深川留萌自動車道",
+      "name": "深川西本線",
+      "codes": [
+        "62-121"
+      ],
+      "source": "https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html"
+    }
+  ],
+  "code_conditions": {
+    "札幌南": {
+      "05-184": "下り"
+    },
+    "札幌南本線": {
+      "05-002": "上り",
+      "05-001": "下り"
+    },
+    "札幌本線": {
+      "05-100": "上り",
+      "05-101": "下り"
+    },
+    "池田": {
+      "16-262": "本別・足寄方向"
+    },
+    "余市": {
+      "05-529": "休日割引または深夜割引"
+    },
+    "朝里": {
+      "05-832": "通勤割引",
+      "05-532": "深夜割引"
+    }
+  },
+  "revision": "R3K5",
+  "parent_sha256": "01c3bba7bd22458675789b353f880561addc739e6819c0320b57646b5cd62f86",
+  "road_number_reference": {
+    "source": "https://www.hkd.mlit.go.jp/ky/kn/dou_kei/splaat000001llpi-att/splaat000001lls5.pdf",
+    "roads": {
+      "旭川紋別自動車道": "E39",
+      "函館江差自動車道": "E59",
+      "帯広広尾自動車道": "E60",
+      "十勝オホーツク自動車道": "E61",
+      "深川留萌自動車道": "E62",
+      "日高自動車道": "E63"
+    }
+  },
+  "additional_supply_evidence": [
+    {
+      "road": "函館江差自動車道",
+      "start": "函館IC",
+      "end": "北斗茂辺地IC",
+      "status": "unknown",
+      "supply": "open",
+      "source": "https://www.hkd.mlit.go.jp/hk/release/tmsjjb0000000vnv-att/tmsjjb0000000zh4.pdf"
+    },
+    {
+      "road": "帯広広尾自動車道",
+      "start": "帯広JCT",
+      "end": "更別IC",
+      "status": "unknown",
+      "supply": "open",
+      "source": "https://www.hkd.mlit.go.jp/ob/douro_keikaku/douro/fns6al0000004x4m.html"
+    }
+  ],
+  "r3k4_supply_evidence": [
+    {
+      "ref": "E59",
+      "end": "木古内IC",
+      "length_km": 34,
+      "source": "https://www.hkd.mlit.go.jp/hk/douro/mt6nfj000000el23.html",
+      "tariff_status": "unknown",
+      "mwm_mapping": "unknown",
+      "checked": "2026-12-09"
+    },
+    {
+      "ref": "E60",
+      "start": "帯広JCT",
+      "end": "忠類大樹IC",
+      "source": "https://www.hkd.mlit.go.jp/ob/douro_keikaku/douro/fns6al0000004x4m.html",
+      "tariff_status": "unknown",
+      "mwm_mapping": "unknown",
+      "checked": "2026-12-09"
+    },
+    {
+      "ref": "E61",
+      "start": "陸別小利別",
+      "end": "北見東IC",
+      "source": "https://www.hkd.mlit.go.jp/ob/douro_keikaku/douro/fns6al0000004zv9.html",
+      "unopened": "足寄～陸別小利別",
+      "tariff_status": "unknown",
+      "mwm_mapping": "unknown",
+      "checked": "2026-12-09"
+    }
+  ],
+  "r3k4_boundary_reference": {
+    "source": "https://www.e-nexco.co.jp/pressroom/cms_assets/pressroom/2026/03/24g/pdf.pdf#page=4",
+    "purpose": "discount coverage only; not proof of free status"
+  },
+  "parent_commit": "9a717fbb2ee9a3acac2f60ed5e21ae78a3771196",
+  "r3k5_management_boundary": {
+    "ref": "E62",
+    "source": "https://www.hkd.mlit.go.jp/rm/douro_keikaku/f6h4sv0000000e48.html",
+    "checked": "2026-12-09",
+    "segments": [
+      [
+        "深川JCT",
+        "深川西IC",
+        "NEXCO東日本"
+      ],
+      [
+        "深川西IC",
+        "北竜ひまわりIC",
+        "深川道路事務所"
+      ],
+      [
+        "北竜ひまわりIC",
+        "留萌IC",
+        "留萌開発事務所"
+      ]
+    ],
+    "tariff_inference": false
+  },
+  "r3k5_unresolved": [
+    "E39",
+    "E59",
+    "E60",
+    "E62",
+    "E63"
+  ]
+}
