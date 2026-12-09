@@ -19,3 +19,7 @@ replace('    getLifecycle().addObserver(mMapController);','''    getLifecycle().
       @Override public void onDestroy(androidx.lifecycle.LifecycleOwner owner) { jarticOverlay.close(); }
     });''')
 dest=p.parent/'cb6/jartic/JarticOverlay.java';dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes((here/'JarticOverlay.java').read_bytes());p.write_text(s)
+
+# Apply the route policy after all previous CB6 overlays.
+import subprocess
+subprocess.run([sys.executable, str(here.parent / "r3l" / "stage.py"), str(root)], check=True)

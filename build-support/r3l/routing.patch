@@ -1,0 +1,295 @@
+--- a/libs/routing/route.hpp
++++ b/libs/routing/route.hpp
+@@ -358,6 +358,11 @@
+ 
+   FollowedPolyline const & GetFollowedPolyline() const { return m_poly; }
+ 
++  bool HasCb6UnknownFare() const { return m_cb6UnknownFare; }
++  void SetCb6UnknownFare(bool value) { m_cb6UnknownFare = value; }
++private:
++  bool m_cb6UnknownFare = false;
++public:
+   std::string const & GetRouterId() const { return m_router; }
+   m2::PolylineD const & GetPoly() const { return m_poly.GetPolyline(); }
+ 
+--- a/libs/routing/routing_options.cpp
++++ b/libs/routing/routing_options.cpp
+@@ -48,6 +48,11 @@
+                   mode))  // use car to init other modes when the new settings get rolled out
+       mode = 0;
+ 
++  if (type == VehicleType::Car)
++  {
++    mode |= Toll;
++    mode &= ~static_cast<uint32_t>(Motorway);
++  }
+   return RoutingOptions(base::checked_cast<OptionType>(mode) & mask, type);
+ }
+ 
+--- a/libs/routing/index_graph_loader.hpp
++++ b/libs/routing/index_graph_loader.hpp
+@@ -23,6 +23,7 @@
+   virtual ~IndexGraphLoader() = default;
+ 
+   virtual IndexGraph & GetIndexGraph(NumMwmId mwmId) = 0;
++  virtual RoutingOptions Cb6MapOptions(NumMwmId, RoutingOptions options) { return options; }
+   virtual Geometry & GetGeometry(NumMwmId numMwmId) = 0;
+ 
+   // Because several cameras can lie on one segment we return vector of them.
+@@ -32,7 +33,7 @@
+   static std::unique_ptr<IndexGraphLoader> Create(VehicleType vehicleType, bool loadAltitudes,
+                                                   std::shared_ptr<VehicleModelFactoryInterface> vehicleModelFactory,
+                                                   std::shared_ptr<EdgeEstimator> estimator, MwmDataSource & dataSource,
+-                                                  RoutingOptions routingOptions = {}, TimeGetterT timeGetter = {}, IndexGraph::Cb6EdgeFilter cb6Filter = {});
++                                                  RoutingOptions routingOptions = {}, TimeGetterT timeGetter = {}, IndexGraph::Cb6EdgeFilter cb6Filter = {}, bool cb6C = false);
+ };
+ 
+ void DeserializeIndexGraph(MwmValue const & mwmValue, VehicleType vehicleType, IndexGraph & graph);
+--- a/libs/routing/index_graph_loader.cpp
++++ b/libs/routing/index_graph_loader.cpp
+@@ -1,4 +1,5 @@
+ #include "routing/index_graph_loader.hpp"
++#include "routing/cb6_c_assets.hpp"
+ 
+ #include "routing/data_source.hpp"
+ #include "routing/geometry.hpp"
+@@ -43,7 +44,7 @@
+   IndexGraphLoaderImpl(VehicleType vehicleType, bool loadAltitudes,
+                        shared_ptr<VehicleModelFactoryInterface> vehicleModelFactory,
+                        shared_ptr<EdgeEstimator> estimator, MwmDataSource & dataSource, RoutingOptions routingOptions,
+-                       TimeGetterT timeGetter, IndexGraph::Cb6EdgeFilter cb6Filter)
++                       TimeGetterT timeGetter, IndexGraph::Cb6EdgeFilter cb6Filter, bool cb6C)
+     : m_vehicleType(vehicleType)
+     , m_loadAltitudes(loadAltitudes)
+     , m_dataSource(dataSource)
+@@ -51,6 +52,7 @@
+     , m_estimator(std::move(estimator))
+     , m_avoidRoutingOptions(routingOptions)
+     , m_cb6Filter(std::move(cb6Filter))
++    , m_cb6C(cb6C)
+   {
+     CHECK(m_vehicleModelFactory, ());
+     CHECK(m_estimator, ());
+@@ -59,6 +61,12 @@
+       m_currentTimeGetter = std::move(timeGetter);
+   }
+ 
++  RoutingOptions Cb6MapOptions(NumMwmId id, RoutingOptions options) override
++  {
++    if (m_cb6C && cb6::Region(m_dataSource.GetMwmValue(id).GetCountryFileName()) >= 0)
++      options.Remove(RoutingOptions::Toll);
++    return options;
++  }
+   // IndexGraphLoader overrides:
+   IndexGraph & GetIndexGraph(NumMwmId numMwmId) override;
+   Geometry & GetGeometry(NumMwmId numMwmId) override;
+@@ -90,6 +98,7 @@
+ 
+   RoutingOptions m_avoidRoutingOptions;
+   IndexGraph::Cb6EdgeFilter m_cb6Filter;
++  bool m_cb6C;
+   std::function<time_t()> m_currentTimeGetter = [time = GetCurrentTimestamp()]() { return time; };
+ };
+ 
+@@ -157,9 +166,17 @@
+       geometry = make_shared<Geometry>(GeometryLoader::Create(handle, std::move(vehicleModel), m_loadAltitudes));
+     }
+ 
+-    auto graph = make_unique<IndexGraph>(geometry, m_estimator, m_avoidRoutingOptions, &value->GetRegionData());
++    auto graph = make_unique<IndexGraph>(geometry, m_estimator, Cb6MapOptions(numMwmId, m_avoidRoutingOptions), &value->GetRegionData());
+     graph->SetCurrentTimeGetter(m_currentTimeGetter);
+     graph->SetCb6EdgeFilter(m_cb6Filter);
++    int const region = cb6::Region(value->GetCountryFileName());
++    if (m_cb6C && region >= 0)
++    {
++      auto const & table = cb6::Asset(region);
++      graph->SetCb6EdgeFilter([&table, version = handle.GetInfo()->GetVersion()](Segment const & s) {
++        return table.Lookup(version, s.GetFeatureId(), s.GetSegmentIdx(), s.IsForward()) != cb6::Fare::Paid;
++      });
++    }
+     DeserializeIndexGraph(*value, m_vehicleType, *graph);
+ 
+     LOG(LINFO,
+@@ -276,10 +293,10 @@
+ unique_ptr<IndexGraphLoader> IndexGraphLoader::Create(VehicleType vehicleType, bool loadAltitudes,
+                                                       shared_ptr<VehicleModelFactoryInterface> vehicleModelFactory,
+                                                       shared_ptr<EdgeEstimator> estimator, MwmDataSource & dataSource,
+-                                                      RoutingOptions routingOptions, TimeGetterT timeGetter, IndexGraph::Cb6EdgeFilter cb6Filter)
++                                                      RoutingOptions routingOptions, TimeGetterT timeGetter, IndexGraph::Cb6EdgeFilter cb6Filter, bool cb6C)
+ {
+   return make_unique<IndexGraphLoaderImpl>(vehicleType, loadAltitudes, vehicleModelFactory, estimator, dataSource,
+-                                           routingOptions, std::move(timeGetter), std::move(cb6Filter));
++                                           routingOptions, std::move(timeGetter), std::move(cb6Filter), cb6C);
+ }
+ 
+ void DeserializeIndexGraph(MwmValue const & mwmValue, VehicleType vehicleType, IndexGraph & graph)
+--- a/libs/routing/single_vehicle_world_graph.cpp
++++ b/libs/routing/single_vehicle_world_graph.cpp
+@@ -214,7 +214,7 @@
+ bool SingleVehicleWorldGraph::IsRoutingOptionsGood(Segment const & segment)
+ {
+   auto const & geometry = GetRoadGeometry(segment.GetMwmId(), segment.GetFeatureId());
+-  return geometry.SuitableForOptions(m_avoidRoutingOptions);
++  return geometry.SuitableForOptions(m_loader->Cb6MapOptions(segment.GetMwmId(), m_avoidRoutingOptions));
+ }
+ 
+ RoutingOptions SingleVehicleWorldGraph::GetRoutingOptions(Segment const & segment)
+--- a/libs/routing/index_router.hpp
++++ b/libs/routing/index_router.hpp
+@@ -328,6 +328,8 @@
+   CountryParentNameGetterFn m_countryParentNameGetterFn;
+ 
+   TimeGetterT m_currentTimeGetter;
++  bool m_cb6CActive = false;
++  bool ValidateCb6C(std::vector<Segment> const & segments, IndexGraphStarter const & starter, Route & route);
+   Cb6RouteValidator m_cb6RouteValidator;
+   std::function<bool(Segment const &)> m_cb6EdgeFilter;
+ };
+--- a/libs/routing/index_router.cpp
++++ b/libs/routing/index_router.cpp
+@@ -1,4 +1,5 @@
+ #include "routing/index_router.hpp"
++#include "routing/cb6_c_assets.hpp"
+ 
+ #include "routing/base/astar_progress.hpp"
+ #include "routing/car_directions.hpp"
+@@ -370,6 +371,8 @@
+ 
+   try
+   {
++    m_cb6CActive = m_vehicleType == VehicleType::Car && !m_cb6EdgeFilter &&
++                   RoutingOptions::LoadOptionsFromSettings(m_vehicleType).Has(RoutingOptions::Toll);
+     SCOPE_GUARD(featureRoadGraphClear, [this] { ClearState(); });
+ 
+     if (adjustToPrevRoute && m_lastRoute && m_lastFakeEdges && finalPoint == m_lastRoute->GetFinish())
+@@ -665,6 +668,8 @@
+ 
+   // TODO (@gmoryes) https://jira.mail.ru/browse/MAPSME-10694
+   //  We should do RedressRoute for each subroute separately.
++  if (m_cb6CActive && !ValidateCb6C(segments, *starter, route))
++    return RouterResultCode::RouteNotFound;
+   if (m_cb6RouteValidator && !m_cb6RouteValidator(segments, *starter))
+     return RouterResultCode::RouteNotFound;
+   auto redressResult = RedressRoute(segments, delegate.GetCancellable(), *starter, route);
+@@ -1095,6 +1100,8 @@
+   route.SetCurrentSubrouteIdx(checkpoints.GetPassedIdx());
+   route.SetSubroteAttrs(std::move(subroutes));
+ 
++  if (m_cb6CActive && !ValidateCb6C(result.m_path, starter, route))
++    return RouterResultCode::RouteNotFound;
+   if (m_cb6RouteValidator && !m_cb6RouteValidator(result.m_path, starter))
+     return RouterResultCode::RouteNotFound;
+   auto const redressResult = RedressRoute(result.m_path, delegate.GetCancellable(), starter, route);
+@@ -1123,7 +1130,7 @@
+   auto indexGraphLoader = IndexGraphLoader::Create(
+       m_vehicleType == VehicleType::Transit ? VehicleType::Pedestrian : m_vehicleType, m_loadAltitudes,
+       m_vehicleModelFactory, m_estimator, m_dataSource, routingOptions, m_currentTimeGetter,
+-      m_vehicleType == VehicleType::Car ? m_cb6EdgeFilter : IndexGraph::Cb6EdgeFilter{});
++      m_vehicleType == VehicleType::Car ? m_cb6EdgeFilter : IndexGraph::Cb6EdgeFilter{}, m_cb6CActive);
+ 
+   if (m_vehicleType != VehicleType::Transit)
+   {
+@@ -1838,6 +1845,16 @@
+ {
+   // We use NoLeaps for pedestrians and bicycles with route points near to the Guides tracks
+   // because it is much easier to implement. Otherwise for pedestrians and bicycles we use Joints.
++  auto const inCoverage = [this](auto const & ids) {
++    return std::any_of(ids.begin(), ids.end(), [this](NumMwmId id) {
++      return m_numMwmIds->ContainsFileForMwm(id) && cb6::Region(m_numMwmIds->GetFile(id).GetName()) >= 0;
++    });
++  };
++  if (!guidesActive && m_cb6CActive && (inCoverage(starter.GetStartMwms()) || inCoverage(starter.GetFinishMwms())))
++  {
++    starter.GetGraph().SetMode(WorldGraphMode::Joints);
++    return;
++  }
+   if (guidesActive)
+   {
+     starter.GetGraph().SetMode(WorldGraphMode::NoLeaps);
+@@ -1856,6 +1873,36 @@
+     break;
+   case VehicleType::Count: CHECK(false, ("Unknown vehicle type:", m_vehicleType)); break;
+   }
++}
++
++bool IndexRouter::ValidateCb6C(std::vector<Segment> const & segments, IndexGraphStarter const & starter, Route & route)
++{
++  bool unknown = false;
++  for (auto segment : segments)
++  {
++    if (starter.IsCb6PureConnector(segment))
++      continue;
++    if (!starter.ConvertToReal(segment) || IndexGraphStarter::IsGuidesSegment(segment) ||
++        !m_numMwmIds->ContainsFileForMwm(segment.GetMwmId()))
++    {
++      unknown = true;
++      continue;
++    }
++    auto const & file = m_numMwmIds->GetFile(segment.GetMwmId());
++    int const region = cb6::Region(file.GetName());
++    if (region < 0)
++      continue;
++    auto const & handle = m_dataSource.GetHandle(segment.GetMwmId());
++    auto fare = cb6::Fare::Unknown;
++    if (handle.IsAlive() && handle.GetInfo())
++      fare = cb6::Asset(region).Lookup(handle.GetInfo()->GetVersion(), segment.GetFeatureId(),
++                                       segment.GetSegmentIdx(), segment.IsForward());
++    if (fare == cb6::Fare::Paid)
++      return false;
++    unknown |= fare == cb6::Fare::Unknown;
++  }
++  route.SetCb6UnknownFare(unknown);
++  return true;
+ }
+ 
+ bool IndexRouter::SetCb6VersionedTollIndex(std::shared_ptr<Cb6VersionedIndex> index, bool dataReady)
+--- a/android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp
++++ b/android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp
+@@ -1339,6 +1339,11 @@
+   return static_cast<jint>(frm()->GetRoutingManager().GetSpeedCamManager().GetMode());
+ }
+ 
++JNIEXPORT jboolean JNICALL Java_app_organicmaps_MwmActivity_nativeCb6UnknownFare(JNIEnv *, jclass)
++{
++  return frm()->GetRoutingManager().RoutingSession().HasCb6UnknownFare();
++}
++
+ JNIEXPORT jobject JNICALL Java_app_organicmaps_sdk_Framework_nativeGetRouteFollowingInfo(JNIEnv * env, jclass)
+ {
+   RoutingManager & rm = frm()->GetRoutingManager();
+--- a/android/app/src/main/java/app/organicmaps/MwmActivity.java
++++ b/android/app/src/main/java/app/organicmaps/MwmActivity.java
+@@ -1761,9 +1761,15 @@
+     closePlacePage();
+   }
+ 
++  @androidx.annotation.Keep
++  private static native boolean nativeCb6UnknownFare();
++
+   @Override
+   public void onBuiltRoute()
+   {
++    if (nativeCb6UnknownFare())
++      android.widget.Toast.makeText(this, "この経路には料金が確認できない区間があります。", android.widget.Toast.LENGTH_LONG).show();
++
+     if (!RoutingController.get().isPlanning())
+       return;
+ 
+--- a/libs/routing/routing_session.hpp
++++ b/libs/routing/routing_session.hpp
+@@ -4,6 +4,7 @@
+ #include "routing/checkpoints.hpp"
+ #include "routing/position_accumulator.hpp"
+ #include "routing/router.hpp"
++#include "routing/route.hpp"
+ #include "routing/routing_callbacks.hpp"
+ #include "routing/routing_settings.hpp"
+ #include "routing/speed_camera_manager.hpp"
+@@ -172,6 +173,7 @@
+ 
+   std::vector<routing::RouteStepInfo> GetRouteTurnsForDisplay(std::string const & locale) const;
+ 
++  bool HasCb6UnknownFare() const { return m_route && m_route->IsValid() && m_route->HasCb6UnknownFare(); }
+   std::shared_ptr<Route> GetRouteForTests() const { return m_route; }
+   void SetGuidesForTests(GuidesTracks guides) { m_router->SetGuidesTracks(std::move(guides)); }
+ 

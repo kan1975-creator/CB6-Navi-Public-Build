@@ -1,0 +1,89 @@
+name: CB6 R3L directional routing
+on:
+  push:
+    branches: [cb6-jartic-camera-sync-20261206]
+    paths: ['build-support/r3l/**', '.github/workflows/cb6-r3l.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  integration:
+    if: github.event.repository.private == false && github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 build-support/r3l/check.py
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48102995796
+          artifact-ids: 16186819073
+          merge-multiple: true
+          path: prior
+      - run: python3 build-support/r3l/pack.py prior output
+      - uses: actions/upload-artifact@v4
+        with:
+          name: R3L-Android-index
+          path: output/*.bin.gz
+          if-no-files-found: error
+      - name: Host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          python3 -m venv "$RUNNER_TEMP/cb6-python"
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3
+          echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
+      - name: Fixed source
+        run: |
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps config remote.origin.promisor true
+          git -C comaps config remote.origin.partialclonefilter blob:none
+          git -C comaps config core.sparseCheckout true
+          printf '/*\n!*.mwm\n' > comaps/.git/info/sparse-checkout
+          git -C comaps fetch --filter=blob:none --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps submodule sync --recursive
+          git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C comaps submodule update --init --recursive --depth=1 --jobs=4
+          git -C comaps submodule status --recursive > submodules.txt
+          if grep -E '^[+U-]' submodules.txt; then exit 1; fi
+      - name: Stage Android integration and compile changed native units
+        run: |
+          python3 build-support/r3l/stage.py comaps output
+          cd comaps
+          (cd 3party/boost && ./bootstrap.sh && ./b2 headers)
+          ./tools/unix/generate_desktop_ui_strings.sh
+          cmake -S . -B ../native-build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG=-g0 -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cd ..
+          python3 build-support/r3l/compile.py native-build/compile_commands.json
+  persist:
+    needs: integration
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: R3L-Android-index
+          path: build-support/r3l/assets
+      - name: Store versioned Android assets
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add --force build-support/r3l/assets/*.bin.gz
+          if ! git diff --cached --quiet; then
+            git commit -m "Store R3L Android direction tables from R3A"
+            git push origin HEAD:refs/heads/cb6-jartic-camera-sync-20261206
+          fi
