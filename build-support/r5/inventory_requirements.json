@@ -1,0 +1,34 @@
+{
+  "complete": false,
+  "reference_date": "2026-04-01",
+  "sources": [
+    {
+      "url": "https://www.mlit.go.jp/road/toukei_chousa/road_db/",
+      "sections": [
+        "6-1-3",
+        "6-1-8",
+        "6-3-1",
+        "7-1",
+        "9-1",
+        "9-2",
+        "9-3"
+      ]
+    },
+    {
+      "url": "https://www.hkd.mlit.go.jp/ky/kn/dou_kei/jtfkjs0000007aox.html",
+      "scope": "2026 road map and project overview"
+    },
+    {
+      "url": "https://www.hkd.mlit.go.jp/ky/statement/jtfkjs0000007x36-att/jtfkjs0000007x7c.pdf",
+      "scope": "opening updates"
+    }
+  ],
+  "required_map_classes": [
+    "motorway",
+    "motorway_link",
+    "motorroad",
+    "toll",
+    "official corridor unmatched by map tags"
+  ],
+  "release_allowed": false
+}
