@@ -1,0 +1,10 @@
+import sqlite3,sys
+c=sqlite3.connect(sys.argv[1])
+c.execute('create table remaining_way_review(way integer primary key, reason text not null, tags text not null)')
+c.execute('insert into remaining_way_review select way,case when highway="construction" then "construction_requires_opening_evidence" when not exists(select 1 from motorroad_direction d where d.way=c.way) then "direction_unresolved" else "geometry_unresolved" end,tags from motorroad_candidate c where not exists(select 1 from geometry_exact_candidate g where g.way=c.way)')
+c.execute('insert or ignore into map_candidate select region,version,feature,segment,forward from geometry_exact_candidate')
+print(c.execute('select reason,count(*) from remaining_way_review group by reason').fetchall())
+print('candidate',c.execute('select count(*) from map_candidate').fetchone())
+c.commit()
+assert c.execute('pragma integrity_check').fetchone()==('ok',)
+c.close()
