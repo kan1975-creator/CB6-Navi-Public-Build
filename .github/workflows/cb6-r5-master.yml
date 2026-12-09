@@ -1,0 +1,42 @@
+name: CB6 R5 preserved inventory SQLite
+on:
+  push:
+    branches: [cb6-jartic-camera-sync-20261206]
+    paths: [.github/workflows/cb6-r5-master.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  staging:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6463142e7b0102851554779a61ae7fc035ae94b5
+          persist-credentials: false
+      - name: Reuse immutable R4 archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/actions/artifacts/16309474451/zip > inventory.zip
+          gh api repos/${{ github.repository }}/actions/artifacts/16311325939/zip > audit.zip
+          echo 'e83ef55c0a9e8f3e8aa94f5b6fed71b6b1440312d68b78e819976ca0fc1cc84e  inventory.zip' | sha256sum -c
+          echo 'fca69c4597c1cd50fd18b371b965ef136d755a46b55e695bddec0827d2450b89  audit.zip' | sha256sum -c
+      - name: Generate provisional SQLite master
+        run: |
+          python3 build-support/r5/import_r4.py inventory.zip audit.zip r5-staging.sqlite
+          python3 - <<'PY'
+          import sqlite3
+          db=sqlite3.connect('r5-staging.sqlite')
+          assert db.execute('PRAGMA integrity_check').fetchone()==('ok',)
+          assert not db.execute('PRAGMA foreign_key_check').fetchall()
+          assert db.execute("SELECT count(*) FROM provisional WHERE status='unknown'").fetchone()==(13382,)
+          print('Staging only; official release not authorized')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: R5-provisional-master
+          path: r5-staging.sqlite
+          if-no-files-found: error
