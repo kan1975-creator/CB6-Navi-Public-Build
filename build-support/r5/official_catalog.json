@@ -1,0 +1,44 @@
+{
+  "complete": false,
+  "sources": [
+    {
+      "id": "hokkaido-r8",
+      "url": "https://www.pref.hokkaido.lg.jp/kn/ddr/koukikaku.html",
+      "scope": "FY2026 network"
+    },
+    {
+      "id": "mlit-2026",
+      "url": "https://www.mlit.go.jp/road/toukei_chousa/road_db/",
+      "scope": "national inventory and toll tables"
+    },
+    {
+      "id": "hkd-r8",
+      "url": "https://www.hkd.mlit.go.jp/ky/statement/jtfkjs0000007x36-att/jtfkjs0000007x7c.pdf",
+      "scope": "opening updates"
+    },
+    {
+      "id": "nexco-management",
+      "url": "https://www.mlit.go.jp/unyuanzen/content/001970021.pdf",
+      "scope": "operator boundaries, not tariff proof"
+    },
+    {
+      "id": "nexco-distance",
+      "url": "https://www.driveplaza.com/traffic/tolls_etc/e_tolls/pdf/hokkaido_all_distance.pdf",
+      "scope": "distance table; verification pending"
+    }
+  ],
+  "route_families": [
+    "E5",
+    "E5A",
+    "E38",
+    "E39",
+    "E44",
+    "E59",
+    "E60",
+    "E61",
+    "E62",
+    "E63"
+  ],
+  "additional_motor_roads_required": true,
+  "release_allowed": false
+}
