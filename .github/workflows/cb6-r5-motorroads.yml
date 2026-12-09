@@ -1,0 +1,56 @@
+name: CB6 R5 additive motorroad inventory
+on:
+  push:
+    branches: [cb6-jartic-camera-sync-20261206]
+    paths: [.github/workflows/cb6-r5-motorroads.yml]
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+jobs:
+  extract:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 59341366c49695d42192803c7ac4fdc4402d503f
+          persist-credentials: false
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        id: auth
+        with:
+          workload_identity_provider: projects/884581250342/locations/global/workloadIdentityPools/cb6-l25-drive/providers/github-cb6
+          service_account: cb6-l25-reader@gen-lang-client-0348892503.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/drive.readonly
+          create_credentials_file: false
+      - name: Recover exact preserved PBF
+        env:
+          TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          set -eu
+          for id in 1MP2Xg5bGE5MNNI4Qpc7AP9JGqtGwmMoa 1r7j7DME5FDFbW0sHaSJ2Hw5ha3v78M1X; do
+            meta=$(curl -fsS -H "Authorization: Bearer $TOKEN" "https://www.googleapis.com/drive/v3/files/$id?fields=name,size&supportsAllDrives=true") || continue
+            if echo "$meta" | jq -e '.name=="signal_v3_261001_roads.osm.pbf" and .size=="43541193"' >/dev/null; then
+              curl -fsS -H "Authorization: Bearer $TOKEN" "https://www.googleapis.com/drive/v3/files/$id?alt=media&supportsAllDrives=true" -o roads.pbf
+              break
+            fi
+          done
+          echo '0a6b9e08048cd8d52b5d7fa9ebb37d64b2e435e9e42e433895240f06ff6093d4  roads.pbf' | sha256sum -c
+      - uses: actions/download-artifact@v4
+        with:
+          name: R5-integrated-observations
+          run-id: 48359057490
+          github-token: ${{ github.token }}
+      - name: Extract additional road attributes
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y gdal-bin
+          ogr2ogr -f GeoJSONSeq roads.geojsonl roads.pbf lines -where "highway IS NOT NULL"
+          python3 build-support/r5/import_motorroads.py roads.geojsonl r5-observations.sqlite
+      - uses: actions/upload-artifact@v4
+        with:
+          name: R5-motorroad-inventory
+          path: r5-observations.sqlite
+          if-no-files-found: error
