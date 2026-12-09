@@ -1,0 +1,37 @@
+name: CB6 R5 observation integration
+on:
+  push:
+    branches: [cb6-jartic-camera-sync-20261206]
+    paths: [.github/workflows/cb6-r5-observations.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  integrate:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e124b1702b4872a51f07abefeaf1844e76960fc7
+          persist-credentials: false
+      - name: Integrate archived observations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/actions/artifacts/16312121537/zip > evidence.zip
+          python3 build-support/r5/import_observations.py evidence.zip r5-observations.sqlite
+          python3 - <<'PY'
+          import sqlite3
+          db=sqlite3.connect('r5-observations.sqlite')
+          assert db.execute('PRAGMA integrity_check').fetchone()==('ok',)
+          assert db.execute('SELECT count(*) FROM tariff_observation').fetchone()==(12,)
+          assert db.execute('SELECT count(*) FROM tariff_observation WHERE promotion_allowed!=0').fetchone()==(0,)
+          print('Staging only: release blocked')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: R5-integrated-observations
+          path: r5-observations.sqlite
+          if-no-files-found: error
