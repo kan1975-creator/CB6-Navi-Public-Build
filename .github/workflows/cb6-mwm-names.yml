@@ -33,7 +33,7 @@ jobs:
               if name=='fetch_maps.py':
                   s=s.replace('(root / "data/countries.txt").read_text()', 'Path("evidence/catalog.json").read_text()')
               if name=='extract.cpp':
-                  s=s.replace('    if (ft.GetGeomType()!=feature::GeomType::Line) return;', '    if (mode=="names") { feature::TypesHolder ts(ft); if (ts.Has(type("highway","motorway_junction"))) { std::string name; ft.GetNames().GetString(StringUtf8Multilang::kDefaultCode, name); out << id << "\\t" << name << "\\n"; } return; }\\n    if (ft.GetGeomType()!=feature::GeomType::Line) return;')
+                  s=s.replace('    if (ft.GetGeomType()!=feature::GeomType::Line) return;', '    if (mode=="names") { feature::TypesHolder ts(ft); if (ts.Has(type("highway","motorway_junction"))) { std::string name; ft.GetNames().GetString(0, name); out << id << "\\t" << name << "\\n"; } return; }\n    if (ft.GetGeomType()!=feature::GeomType::Line) return;')
               (Path('r4')/name).write_text(s)
           PY
       - name: Host dependencies
