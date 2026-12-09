@@ -1,0 +1,38 @@
+name: CB6 R4 directional tariff audit
+on:
+  workflow_run:
+    workflows: [CB6 R4 261101 verified map inventory]
+    types: [completed]
+    branches: [cb6-jartic-camera-sync-20261206]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  tariff:
+    if: github.event.repository.private == false && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.id == 48353392147))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 97c36469a8482b815bbbc297d81d50af038771a5
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: R4-261101-inventory
+          run-id: 48353392147
+          github-token: ${{ github.token }}
+          path: evidence
+      - name: Apply exact directional evidence
+        run: python3 build-support/r4/apply_tariffs.py evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: R4-261101-tariff-audit
+          path: |
+            evidence/r4-tariff-summary.json
+            evidence/**/tariff.tsv.gz
+            evidence/**/unknown.tsv.gz
+            evidence/maps.json
+          if-no-files-found: error
