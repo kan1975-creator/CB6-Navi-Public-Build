@@ -272,6 +272,28 @@ jobs:
           git -C comaps apply --reverse "$patch"
           python3 handoff/build-support/r3l/stage.py comaps handoff/build-support/r3l/assets
           git -C comaps apply --reverse --check "$patch"
+
+          # R3N: never remove native toll avoidance for an incompatible index.
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path('comaps/libs/routing')
+          def replace(name, old, new):
+              p=root/name
+              s=p.read_text()
+              if s.count(old)!=1: raise RuntimeError(name+': unexpected source')
+              p.write_text(s.replace(old,new))
+          replace('cb6_c_tariff.hpp', '  Fare Lookup(int64_t version,', '  bool Matches(int64_t version) const { return !m_bytes.empty() && version == 260830; }\n  Fare Lookup(int64_t version,')
+          replace('index_graph_loader.cpp', '    if (m_cb6C && cb6::Region(m_dataSource.GetMwmValue(id).GetCountryFileName()) >= 0)\n      options.Remove(RoutingOptions::Toll);', '''    if (m_cb6C)
+              {
+                int const region = cb6::Region(m_dataSource.GetMwmValue(id).GetCountryFileName());
+                auto const & handle = m_dataSource.GetHandle(id);
+                if (region >= 0 && handle.IsAlive() && handle.GetInfo() &&
+                    cb6::Asset(region).Matches(handle.GetInfo()->GetVersion()))
+                  options.Remove(RoutingOptions::Toll);
+              }''')
+          replace('index_graph_loader.cpp', '    if (m_cb6C && region >= 0)', '    if (m_cb6C && region >= 0 && cb6::Asset(region).Matches(handle.GetInfo()->GetVersion()))')
+          PY
+
       - name: Capture final CB6 source files after all overlays (nonblocking)
         if: always()
         run: |
