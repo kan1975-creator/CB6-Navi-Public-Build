@@ -265,7 +265,13 @@ jobs:
                   print(diff,flush=True)
                   (out/(Path(name).name+'.diff')).write_text(diff)
           PY
+          # Existing handoff already contains R3L changes. Reverse only the exact
+          # verified R3L delta in the disposable tree before the canonical stage.
+          patch="$PWD/handoff/build-support/r3l/routing.patch"
+          git -C comaps apply --reverse --check "$patch"
+          git -C comaps apply --reverse "$patch"
           python3 handoff/build-support/r3l/stage.py comaps handoff/build-support/r3l/assets
+          git -C comaps apply --reverse --check "$patch"
       - name: Capture final CB6 source files after all overlays (nonblocking)
         if: always()
         run: |
