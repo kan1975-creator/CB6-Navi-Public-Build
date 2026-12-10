@@ -299,6 +299,9 @@ jobs:
           set -euo pipefail
           python3 handoff/build-support/r3m-p02/residual.py comaps
 
+      - name: Restore native toll policy (F01)
+        run: python3 handoff/build-support/f01/apply.py comaps
+
       - name: Capture final CB6 source files after all overlays (nonblocking)
         if: always()
         run: |
@@ -388,18 +391,8 @@ jobs:
               assert 'assets/jartic/native-style.json' in z.namelist()
               assert 'assets/jartic/index.html' not in z.namelist()
           PY
-      - name: Verify packaged R3L indexes
-        run: |
-          python3 - <<'PY'
-          import glob, gzip, zipfile
-          from pathlib import Path
-          files=glob.glob('comaps/android/app/build/outputs/apk/web/release/*.apk')
-          assert len(files)==1,files
-          with zipfile.ZipFile(files[0]) as z:
-              for region in ('East','North','West','Sapporo'):
-                  name='assets/cb6_r3l_'+region+'.bin'
-                  assert z.read(name)==gzip.decompress(Path('handoff/build-support/r3l/assets/'+region+'.bin.gz').read_bytes()),name
-          PY
+      - name: Verify R3L assets absent
+        run: python3 handoff/build-support/f01/verify_apk.py
       - uses: actions/upload-artifact@v4
         with:
           name: CB6-R3M-signed-APK-${{ github.run_id }}-${{ github.run_attempt }}
