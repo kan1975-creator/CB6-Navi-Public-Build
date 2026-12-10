@@ -1,0 +1,90 @@
+name: CB6 GSI coordinate review
+on:
+  push:
+    paths:
+      - '.github/workflows/cb6-gsi-coordinate-review.yml'
+jobs:
+  acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: pip install mapbox-vector-tile==2.2.0
+      - name: Acquire and compare
+        run: |
+          python - <<'PY'
+          import math,json,urllib.request,hashlib,pathlib,sqlite3,gzip
+          import mapbox_vector_tile
+          rows=[
+          (271076,'多寄IC',44.23048025759711,142.43445815469664),
+          (323020,'小向',44.273250245389306,143.45263006875388),
+          (323334,'小向',44.27858518526023,143.44818028396503),
+          (422222,'新冠IC',42.374474460005814,142.30007679984033),
+          (424635,'日高厚賀IC',42.42921519900302,142.24539192203724),
+          (424641,'日高厚賀IC',42.433839769038684,142.23734797714167),
+          (452046,'花畔IC',43.18467068261437,141.31936461716418),
+          (452047,'花畔IC',43.18308847054512,141.32386268171564),
+          (468494,'豊栄ランプ',43.13312308060426,141.5684318659338),
+          (468499,'豊栄ランプ',43.13950383271696,141.56713099455186),
+          (468720,'篠津運河ランプ',43.186057284691096,141.54839576444323),
+          (468733,'篠津運河ランプ',43.18135366185307,141.56017870873347),
+          (159881,'木古内IC',41.69616330325084,140.44872761107035),
+          (189224,'日吉IC',41.80368951675192,140.79828918574964),
+          (190888,'日吉IC',41.80757624671769,140.7908943354405),
+          (195904,'函館空港IC',41.78359032224778,140.81812143935355),
+          (204520,'母恋',42.31705218823019,140.98398656386127)]
+          out=pathlib.Path('evidence');out.mkdir()
+          db=sqlite3.connect(out/'gsi.sqlite')
+          db.executescript('create table receipt(url text primary key,sha text,error text);create table candidate(feature integer,name text,lat real,lon real,distance_m real,url text,attributes text);')
+          cache={}
+          def tile(lat,lon,z):
+              n=2**z
+              return int((lon+180)/360*n),int((1-math.asinh(math.tan(math.radians(lat)))/math.pi)/2*n)
+          def fetch(url):
+              if url not in cache:
+                  try:
+                      b=urllib.request.urlopen(url,timeout=15).read()
+                      h=hashlib.sha256(b).hexdigest();(out/h).write_bytes(b)
+                      db.execute('insert into receipt values(?,?,?)',(url,h,None));cache[url]=b
+                  except Exception as e:
+                      db.execute('insert into receipt values(?,?,?)',(url,None,str(e)));cache[url]=None
+              return cache[url]
+          for fid,name,lat,lon in rows:
+              for layer,z,ext in [('experimental_anno',15,'geojson'),('experimental_bvmap',16,'pbf')]:
+                  x,y=tile(lat,lon,z)
+                  for a in range(x-1,x+2):
+                      for b in range(y-1,y+2):
+                          url=f'https://cyberjapandata.gsi.go.jp/xyz/{layer}/{z}/{a}/{b}.{ext}'
+                          raw=fetch(url)
+                          if not raw: continue
+                          try:
+                              if ext=='geojson':
+                                  fs=json.loads(raw)['features']
+                              else:
+                                  if raw[:2]==bytes([31,139]):raw=gzip.decompress(raw)
+                                  fs=[]
+                                  for l in mapbox_vector_tile.decode(raw,default_options={'y_coord_down':True}).values():
+                                      for f in l['features']:
+                                          if f['geometry']['type']!='Point':continue
+                                          u,v=f['geometry']['coordinates'];n=2**z;e=l['extent']
+                                          f['geometry']['coordinates']=[(a+u/e)/n*360-180,math.degrees(math.atan(math.sinh(math.pi*(1-2*(b+v/e)/n))))]
+                                          fs.append(f)
+                              for f in fs:
+                                  if f['geometry']['type']!='Point':continue
+                                  p=f['properties'];s=json.dumps(p,ensure_ascii=False)
+                                  if name not in s and name.removesuffix('IC').removesuffix('ランプ') not in s:continue
+                                  lo,la=f['geometry']['coordinates']
+                                  d=111195*math.hypot(la-lat,(lo-lon)*math.cos(math.radians(lat)))
+                                  db.execute('insert into candidate values(?,?,?,?,?,?,?)',(fid,name,la,lo,d,url,s))
+                          except Exception as e:
+                              print(url,repr(e))
+              db.commit()
+          print(db.execute('select feature,min(distance_m),count(*) from candidate group by feature').fetchall())
+          print(db.execute('select count(*),count(sha) from receipt').fetchone())
+          db.close()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cb6-gsi-coordinate-evidence
+          path: evidence/
+          retention-days: 7
