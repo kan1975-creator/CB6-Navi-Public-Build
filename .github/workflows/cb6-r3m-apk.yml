@@ -297,7 +297,7 @@ jobs:
       - name: Apply R3M P02 stationary display stability
         run: |
           set -euo pipefail
-          python3 build-support/r3m-p02/residual.py comaps
+          python3 handoff/build-support/r3m-p02/residual.py comaps
 
       - name: Capture final CB6 source files after all overlays (nonblocking)
         if: always()
