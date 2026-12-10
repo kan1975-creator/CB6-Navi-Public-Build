@@ -294,6 +294,11 @@ jobs:
           replace('index_graph_loader.cpp', '    if (m_cb6C && region >= 0)', '    if (m_cb6C && region >= 0 && cb6::Asset(region).Matches(handle.GetInfo()->GetVersion()))')
           PY
 
+      - name: Apply R3M P02 stationary display stability
+        run: |
+          set -euo pipefail
+          python3 build-support/r3m-p02/residual.py comaps
+
       - name: Capture final CB6 source files after all overlays (nonblocking)
         if: always()
         run: |
