@@ -302,6 +302,9 @@ jobs:
       - name: Restore native toll policy (F01)
         run: python3 handoff/build-support/f01/apply.py comaps
 
+      - name: Apply confirmed E62 toll correction (F04G)
+        run: python3 handoff/build-support/f04g/apply.py comaps
+
       - name: Capture final CB6 source files after all overlays (nonblocking)
         if: always()
         run: |
