@@ -1,0 +1,39 @@
+--- a/libs/routing/index_router.cpp
++++ b/libs/routing/index_router.cpp
+@@ -1,6 +1,7 @@
+ #include "routing/cb6_free_candidates.hpp"
+ #include "routing/cb6_route_history.hpp"
+ #include "routing/cb6_history_search.hpp"
++#include <array>
+ #include <chrono>
+ #include <tuple>
+ #include <set>
+@@ -139,11 +140,17 @@
+ 
+ // F06T: provisional keys are not official directional membership.
+ // No direction-specific official boundary evidence has been established yet.
++// Availability and membership share the same authoritative table.
++static constexpr std::array<cb6::DirectedKey, 0> kCb6OfficialFreeKeys{};
+ static bool Cb6IsOfficialFreeMember(Segment const & seg)
+ {
+   if (seg.GetFeatureId() == 3472 || seg.GetFeatureId() == 15497)
+     return false;
+-  return false;
++  return std::any_of(kCb6OfficialFreeKeys.begin(), kCb6OfficialFreeKeys.end(),
++                     [&seg](auto const & key) {
++    return key.feature == seg.GetFeatureId() && key.segment == seg.GetSegmentIdx() &&
++           key.forward == seg.IsForward();
++  });
+ }
+ 
+ 
+@@ -1164,7 +1171,8 @@
+         routingResult = std::move(candidate);
+         accepted = true;
+       }
+-      return accepted || cb6SearchTimer.ElapsedMilliseconds() >= 3000;
++      return accepted || (kCb6OfficialFreeKeys.empty() && fallbackAvailable) ||
++             cb6SearchTimer.ElapsedMilliseconds() >= 3000;
+     });
+     result = ConvertResult<Vertex, Edge, Weight>(status);
+     if (historyCancelled)
