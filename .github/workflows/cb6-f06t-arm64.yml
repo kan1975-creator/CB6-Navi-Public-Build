@@ -24,6 +24,7 @@ jobs:
           (cd deliver/overlay && sha256sum -c ../SOURCE_SHA256SUMS)
           curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16598466539/zip' -o sapporo.zip
           echo '541e474e835de7d541564c0087d75fc8af54c79ba7b0b5e14eae9ff1a77ab6d4  sapporo.zip' | sha256sum -c -
+          mkdir -p maps/sapporo
           unzip -q sapporo.zip -d maps/sapporo
       - name: Obtain fixed-version West map from previously proven distributor
         run: |
