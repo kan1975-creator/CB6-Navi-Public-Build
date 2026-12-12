@@ -42,6 +42,37 @@ jobs:
       - name: Compile changed translation unit only
         run: |
           set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, io, pathlib, zipfile
+          z = zipfile.ZipFile('original.zip')
+          for entry in [
+            "CB6_F06S_KP_EVIDENCE_PARTIAL.zip",
+            "CB6_F06S_COORDINATE_PARTIAL.zip",
+            "CB6_F06R_BOUNDARY_ATTRIBUTES_PARTIAL.zip",
+            "CB6_F06Q_TARGET_ATTRIBUTES_PARTIAL.zip",
+            "inherited/CB6_F06Q_ATTRIBUTES_PARTIAL.zip",
+            "inherited/CB6_F06Q_BOUNDARY_EVIDENCE_PARTIAL.zip",
+            "inherited/CB6_F06P_NATIVE_ADJACENCY_PARTIAL.zip",
+            "inherited/CB6_F06N_BOUNDARY_GAP_PARTIAL.zip",
+            "inherited/CB6_F06M_BRIDGE_MEMBERSHIP_PARTIAL.zip",
+            "CB6_F06L_MEMBERSHIP_PARTIAL.zip",
+            "CB6_F06K_WAYPOINT_PARTIAL.zip",
+            "CB6_F06J_NATIVE_ENUM_PARTIAL.zip",
+            "CB6_F06I_MEMBERSHIP_GUARD_PARTIAL.zip",
+            "CB6_F06I_NATIVE_SAFE_PARTIAL.zip",
+            "CB6_F06I_F05G_INTEGRATED_PARTIAL.zip",
+            "CB6_F06I_ARM64_APPLIED_PARTIAL.zip"
+          ]:
+              z = zipfile.ZipFile(io.BytesIO(z.read(entry)))
+          for header, expected in {
+              'cb6_free_candidates.hpp': '8e47ce0fd8c7380ba96266194549752b174aaf747353e320c685f15e0e40860c',
+              'routing_options.hpp': 'aada8e434950488b07cbf9ade4cd165cb021f347e450d6f07c5822efd9ebf732',
+          }.items():
+              data = z.read('applied/libs/routing/' + header)
+              if hashlib.sha256(data).hexdigest() != expected:
+                  raise SystemExit(header + ' mismatch')
+              pathlib.Path('comaps/libs/routing', header).write_bytes(data)
+          PY
           cp libs/routing/index_router.cpp comaps/libs/routing/index_router.cpp
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           bash compile-arm.sh libs/routing/index_router.cpp
