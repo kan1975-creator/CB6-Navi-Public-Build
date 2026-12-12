@@ -1,0 +1,56 @@
+--- a/libs/routing/index_router.cpp
++++ b/libs/routing/index_router.cpp
+@@ -2,6 +2,7 @@
+ #include "routing/cb6_route_history.hpp"
+ #include "routing/cb6_history_search.hpp"
+ #include <array>
++#include <string_view>
+ #include <chrono>
+ #include <tuple>
+ #include <set>
+@@ -141,14 +142,15 @@
+ // F06T: provisional keys are not official directional membership.
+ // No direction-specific official boundary evidence has been established yet.
+ // Availability and membership share the same authoritative table.
+-static constexpr std::array<cb6::DirectedKey, 0> kCb6OfficialFreeKeys{};
+-static bool Cb6IsOfficialFreeMember(Segment const & seg)
++struct Cb6OfficialKey { std::string_view region; uint32_t feature, segment; bool forward; };
++static constexpr std::array<Cb6OfficialKey, 0> kCb6OfficialFreeKeys{};
++static bool Cb6IsOfficialFreeMember(Segment const & seg, std::string_view region)
+ {
+   if (seg.GetFeatureId() == 3472 || seg.GetFeatureId() == 15497)
+     return false;
+   return std::any_of(kCb6OfficialFreeKeys.begin(), kCb6OfficialFreeKeys.end(),
+-                     [&seg](auto const & key) {
+-    return key.feature == seg.GetFeatureId() && key.segment == seg.GetSegmentIdx() &&
++                     [&seg, region](auto const & key) {
++    return key.region == region && key.feature == seg.GetFeatureId() && key.segment == seg.GetSegmentIdx() &&
+            key.forward == seg.IsForward();
+   });
+ }
+@@ -706,10 +708,9 @@
+         if (!seg.IsRealSegment() || !types.Has(RoutingOptions::Option::Motorway))
+           continue;
+         auto const & handle = m_dataSource.GetHandle(seg.GetMwmId());
+-        if (!handle.IsAlive() || handle.GetInfo()->GetVersion() != 261101 ||
+-            handle.GetInfo()->GetCountryName() != "Japan_Hokkaido Region_Sapporo")
++        if (!handle.IsAlive() || handle.GetInfo()->GetVersion() != 261101)
+           continue;
+-        hasCertifiedFree |= Cb6IsOfficialFreeMember(seg);
++        hasCertifiedFree |= Cb6IsOfficialFreeMember(seg, handle.GetInfo()->GetCountryName());
+       }
+       if (!hasCertifiedFree)
+         return RouterResultCode::RouteNotFound;
+@@ -1143,10 +1144,9 @@
+         if (!types.Has(RoutingOptions::Option::Motorway))
+           continue;
+         auto const & handle = m_dataSource.GetHandle(seg.GetMwmId());
+-        if (!handle.IsAlive() || handle.GetInfo()->GetVersion() != 261101 ||
+-            handle.GetInfo()->GetCountryName() != "Japan_Hokkaido Region_Sapporo")
++        if (!handle.IsAlive() || handle.GetInfo()->GetVersion() != 261101)
+           continue;
+-        certified |= Cb6IsOfficialFreeMember(seg);
++        certified |= Cb6IsOfficialFreeMember(seg, handle.GetInfo()->GetCountryName());
+       }
+       if (!toll && (certified || !fallbackAvailable))
+       {
