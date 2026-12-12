@@ -20,16 +20,12 @@ jobs:
           run-id: 48931882638
           name: CB6_F06O_SAPPORO_MWM_261101
           path: maps
-      - name: Prepare exact missing source keys
-        run: |
-          mkdir -p output
-          python3 - <<'PY'
-          masks = "3471:a 3479:3 3480:3 3481:a 3482:a 3483:aaaaaaaaaaaaaa 3484:aaaaaaaaaaaaaa 3485:2aaaa 3486:2aaaa 3487:2 3488:2 3498:3 3499:3 3500:3 3502:2 3504:2 3505:2 3506:2 3507:2 3508:2 3509:2 3510:20 3512:39 3513:3 3514:3 3515:fffffff 3516:2aaa 3517:2aaa 3518:2 3519:2 3520:2 3521:2 3522:2 3523:2 3524:2 3525:2 3528:a 3529:2 3530:2 3531:2 3534:20 3535:2 3536:2 3537:2 3540:2 3541:2a 3542:8a 3543:a 3544:a 3545:2 3546:2 3547:2 3548:280 3549:202 3553:3fffffffff8001ffffff 3554:2a 3555:aa 3556:2 3557:2 3558:2 3559:2aa 3560:2a 3562:2 3563:a 3564:2a 3565:2a 3566:a 3567:a 3568:3 3569:3 3570:f 3571:3 3572:3 3573:3ff 3574:ff 3577:3ff 3580:3 3581:fffff 3584:2 3585:2 3586:3 3587:3 3588:2aa 3589:2aa 3590:2 3591:2 3592:a 3593:a 3594:2 3595:2 3596:a 3597:2 3598:2 3599:2 3600:2 3601:2 3602:aa 3603:aa 3604:2 3605:2 3606:3 3607:3 3608:3 3609:3f 3610:3 3611:3 3612:3 3613:ff 3614:3 3703:2aaaaa 3737:3ff 3738:3f 3739:ff 3740:3f 3741:3f 3744:3f 3745:fffffffffffffff 3746:3 3747:3f 3748:3ff 3749:ff 3750:f 3752:3fff 3755:ffffff 3756:3f 3757:ff 3758:3 3759:f 3760:3 3762:f 3764:ffff 3766:3 3772:3ff 3773:f 3775:2000001ffff 3776:3 3777:3ffffffffffffff 3782:aa 3784:aa 3785:f 3786:3ff 3787:3 3788:3 3789:f 3790:fffff 3791:f 3792:a 3793:a 3794:2aa 3795:2aa 3799:aaaaa 3800:2aaaa 3802:2 3803:2 3805:aa 3806:aa 3807:2 3808:2 3809:2aa 3810:2aa 3812:2 3813:a 3814:a"
-          keys = [(int(f),i//2,i%2) for item in masks.split() for f,h in [item.split(':')] for i in range(int(h,16).bit_length()) if int(h,16)>>i&1]
-          assert len(keys)==842
-          with open('output/target.keys','w') as out:
-              for k in keys: print(*k,file=out)
-          PY
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48932908210
+          name: CB6_F06P_NATIVE_TARGET
+          path: output
       - name: Host dependencies
         run: |
           sudo apt-get update
@@ -51,6 +47,8 @@ jobs:
           git -C comaps submodule update --init --recursive --depth=1 --jobs=4
       - name: Build existing extractor
         run: |
+          (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          (cd comaps && ./tools/unix/generate_desktop_ui_strings.sh)
           cat >> comaps/libs/routing/CMakeLists.txt <<EOF
           add_executable(r4_extract "$PWD/build-support/native-residual/main.cpp")
           target_link_libraries(r4_extract PRIVATE routing)
@@ -60,6 +58,7 @@ jobs:
       - name: Extract targeted adjacency
         run: |
           map=$(find maps -name '*.mwm' -type f)
+          (cd comaps && SKIP_PYTHON_VENV=1 ./tools/unix/generate_drules.sh)
           export MWM_RESOURCES_DIR="$PWD/comaps/data/"
           native-build/r4_extract "$map" "$PWD/comaps/data" output/target.keys output/native_edges.tsv
           wc -l output/native_edges.tsv
