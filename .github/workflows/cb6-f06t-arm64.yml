@@ -1,4 +1,4 @@
-name: F06Y final preserved real-route evidence
+name: F06Z real cross-MWM history validation
 on:
   push:
     branches: [cb6-f06t-arm64-isolated]
@@ -7,78 +7,218 @@ permissions:
   contents: read
   actions: read
 jobs:
-  preserve:
+  cross-mwm:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Reuse actual F06Y-G ARM64 and native route log without recompiling
+      - name: Reuse F06Y verified artifact and exact Sapporo MWM
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16614751918/zip' -o approved.zip
-          echo '1abfc91b984d940a13f38efd9d87695c79b51f1785cb2ea53fc9d6fb0226097f  approved.zip' | sha256sum -c -
-          unzip -q approved.zip -d deliver
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16615393586/zip' -o f06y.zip
+          echo '5b5f830da03a7ef26439c3cd5f31de387b5a4c092711332767b2c80555f94447  f06y.zip' | sha256sum -c -
+          unzip -q f06y.zip -d deliver
           (cd deliver && sha256sum -c SHA256SUMS)
           (cd deliver/overlay && sha256sum -c ../SOURCE_SHA256SUMS)
-      - name: Validate actual preserved route evidence and strict final rejection
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16598466539/zip' -o sapporo.zip
+          echo '541e474e835de7d541564c0087d75fc8af54c79ba7b0b5e14eae9ff1a77ab6d4  sapporo.zip' | sha256sum -c -
+          unzip -q sapporo.zip -d maps/sapporo
+      - name: Obtain fixed-version West map from previously proven distributor
         run: |
           set -euo pipefail
-          cat > deliver/F06Y_verify_evidence.py <<'PY'
-          import pathlib, json, re
-          root=pathlib.Path('deliver')
-          src=(root/'overlay/libs/routing/index_router.cpp').read_text()
-          log=(root/'F06Y_real_route.log').read_text()
-          def require(ok, what):
-              if not ok:
-                  raise SystemExit('F06Y evidence mismatch: '+what)
-              print('PASS:',what)
-          # Verify the actual original host log, not a new simulation or a new route.
-          native=re.search(r'F06Y native guidance status:\s*0 segments:\s*(\d+)',log)
-          labels=re.search(r'F06Y search labels expanded:\s*(\d+) considered:\s*(\d+) weight rejected:\s*(\d+) history rejected:\s*(\d+) context clipped:\s*(\d+) goals:\s*(\d+) status:\s*(\d+)',log)
-          route=re.search(r'Route length:\s*([0-9.]+) meters\. ETA:\s*([0-9.]+) seconds\.',log)
-          result=re.search(r'F06Y real MWM (.+?) version 261101 route result (\d+) valid (\d+) segments (\d+) search calls (\d+)',log)
-          require(native and int(native[1])>0,'actual native A* guidance exists')
-          require(labels and int(labels[6])>=1,'actual ordered-label search reached the destination')
-          require(route and float(route[1])>0,'native path redressed before final certification')
-          require(result and result[1]=='Japan_Hokkaido Region_Sapporo' and result[2]=='8' and result[3]=='1' and int(result[4])>0 and int(result[5])>0,'actual version 261101 path present; final RouteNotFound')
-          require(int(native[1])==int(result[4]),'native and final segment counts match')
-          p=re.search(r'static bool Cb6IsOfficialFreeMember\(Segment const & seg\)\s*\{([^{}]+)\}',src)
-          require(p and '3472' in p[1] and '15497' in p[1] and 'return true' not in p[1] and p[1].count('return false;')==2,'protected and unresolved official membership unchanged')
-          require('hasCertifiedFree |= Cb6IsOfficialFreeMember(seg);' in src and re.search(r'if\s*\(!hasCertifiedFree\)\s*return RouterResultCode::RouteNotFound;',src),'existing final strict certification guard unchanged')
-          require('Cb6ValidateRouteHistory(segments, *starter, delegate.GetCancellable())' in src,'final ordered-history validation present')
-          require('#ifdef CB6_F06Y_ISOLATED_ROUTE_TEST\nvoid Cb6F06YEnableIsolatedRouteTest()' in src,'test activation only under host test macro')
-          for f,word in [('F06Y_label_test.log','7 PASS'),('F06Y_R_test.log','6 PASS'),('F06Y_G_test.log','3 PASS')]:
-              require(word in (root/f).read_text(),'inherit '+f+' (no execution)')
-          out={
-           'stage':'F06Y',
-           'source_run':48968020923,
-           'source_commit':'2aadc4a8a03ffd0a54d7b92ec790be9babc51256',
-           'source_artifact':16614751918,
-           'source_artifact_sha256':'1abfc91b984d940a13f38efd9d87695c79b51f1785cb2ea53fc9d6fb0226097f',
-           'map_artifact':16598466539,'map_version':261101,'map_name':result[1],
-           'native_path_segments':int(result[4]),'history_search_calls':int(result[5]),
-           'actual_destination_labels':int(labels[6]),'expanded_labels':int(labels[1]),
-           'native_path_meters':float(route[1]),'native_path_eta_seconds':float(route[2]),
-           'candidate_route':'PASS (constructed and redressed, not certified)',
-           'final_route_result':8,'final_route_status':'RouteNotFound: intentionally rejected by existing strict official-membership guard',
-           'official_membership_added':0,'protected_features':[3472,15497],
-           'mode1_enabled_in_product':False,'existing_tests_reexecuted':False,
-           'real_cross_mwm_route_verified':False,
-           'limitations':['Only Sapporo real MWM used; no second MWM available in the selected artifact.',
-                          'The history-label search has a finite budget and context clipping; no global completeness or optimality claim.',
-                          'Original F06Y-G host harness incorrectly required NoError; that run remains failed, without changing the production guard. This audit interprets the actual preserved log against the inherited guard.'],
-           'inherited_new_unit_tests_passed':16
-          }
-          (root/'F06Y_REAL_ROUTE_EVIDENCE.json').write_text(json.dumps(out,indent=2)+'\n')
-          print(json.dumps(out,indent=2))
-          PY
-          python3 deliver/F06Y_verify_evidence.py | tee deliver/F06Y_FINAL_EVIDENCE.log
-          printf '%s\n' 'F06Y-G original run 48968020923: actual route candidate constructed and redressed; final RouteNotFound intentionally retained; original harness exit 4 due to wrong success expectation.' 'F06Y final audit: stored actual log verified; no original tests, ARM64 compiles, map extractions or route calculation repeated.' >> deliver/PROVENANCE.txt
+          mkdir -p maps/west
+          f='maps/west/Japan_Hokkaido Region_West.mwm'
+          curl --fail --location --retry 2 --max-time 600 'https://mapgen-fi-1.comaps.app/maps/2026.06.28/261101/Japan_Hokkaido%20Region_West.mwm' -o "$f"
+          test "$(stat -c %s "$f")" = 36546843
+          (cd maps/west && sha256sum 'Japan_Hokkaido Region_West.mwm' > SHA256SUMS && sha1sum 'Japan_Hokkaido Region_West.mwm' > SHA1SUMS)
+          cp maps/west/SHA256SUMS deliver/F06Z-West-SHA256SUMS
+          cp maps/west/SHA1SUMS deliver/F06Z-West-SHA1SUMS
+          printf '%s\n' 'Fixed distributor path version 261101; size matches existing Library metadata 36546843 bytes. Library byte SHA not available in chat-only flow; no assertion of byte equality to Library file.' > deliver/F06Z-West-PROVENANCE.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: CB6_F06Y_ARM64_EVIDENCE
+          name: CB6_F06Z_WEST_MWM_261101
+          path: maps/west/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+      - name: Fixed dependencies
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps checkout --detach FETCH_HEAD
+          git -C comaps submodule update --init --recursive --depth=1 --jobs 4
+      - name: Apply unchanged verified F06Y source and new test harness only
+        run: |
+          set -euo pipefail
+          cp -a deliver/overlay/libs/routing/. comaps/libs/routing/
+          cp deliver/compile-support/{cb6_free_candidates.hpp,routing_options.hpp} comaps/libs/routing/
+          cat > F06Z_real_cross_mwm.cpp <<'CPP'
+          #include "routing/index_router.hpp"
+          #include "routing/checkpoints.hpp"
+          #include "routing/router_delegate.hpp"
+          #include "routing/route.hpp"
+          #include "indexer/data_source.hpp"
+          #include "indexer/classificator_loader.hpp"
+          #include "platform/platform.hpp"
+          #include "platform/local_country_file.hpp"
+          #include "storage/country_info_getter.hpp"
+          #include "traffic/traffic_cache.hpp"
+          #include "geometry/mercator.hpp"
+          #include <algorithm>
+          #include <filesystem>
+          #include <iostream>
+          #include <string>
+          #include <vector>
+          #include <set>
+          #include <limits>
+          #include <cmath>
+          namespace routing { void Cb6F06YEnableIsolatedRouteTest(); unsigned Cb6F06YIsolatedSearchCalls(); }
+          int main(int argc, char **argv) {
+            if (argc != 5) return 2;
+            namespace fs=std::filesystem;
+            auto dir=fs::absolute(argv[4]); fs::create_directories(dir);
+            GetPlatform().SetResourceDir(std::string(argv[3])+"/");
+            GetPlatform().SetWritableDirForTests(dir.string()+"/");
+            GetPlatform().SetSettingsDir(dir.string()+"/");
+            classificator::Load();
+            auto info=storage::CountryInfoReader::CreateCountryInfoGetter(GetPlatform());
+            if(!info) return 3;
+            FrozenDataSource ds;
+            auto ids=std::make_shared<routing::NumMwmIds>();
+            auto tree=std::make_unique<m4::Tree<routing::NumMwmId>>();
+            std::set<std::string> names;
+            for(int i=1;i<=2;i++) {
+              auto path=fs::absolute(argv[i]);
+              auto name=path.stem().string();
+              platform::CountryFile country(name);
+              platform::LocalCountryFile file(path.parent_path().string(),country,261101);
+              file.SyncWithDisk();
+              auto id=ds.RegisterMap(file).first;
+              if(!id.IsAlive() || id.GetInfo()->m_version.GetVersion()!=261101) return 4;
+              ids->RegisterFile(country);
+              tree->Add(ids->GetId(country),info->GetLimitRectForLeaf(name));
+              names.insert(name);
+              std::cout<<"F06Z MWM registered "<<name<<" version "<<id.GetInfo()->m_version.GetVersion()<<std::endl;
+            }
+            if(names != std::set<std::string>{"Japan_Hokkaido Region_Sapporo","Japan_Hokkaido Region_West"}) return 5;
+            // Candidate endpoints only; no map feature/adjacency extraction. Select
+            // the closest verified pair in different registered native country regions.
+            struct Pt { double lat,lon; };
+            std::vector<Pt> probes{
+              {43.1325,141.1911},{43.1355,141.1830},{43.1380,141.1755},
+              {43.1421,141.1631},{43.1436,141.1567},{43.1468,141.1485},
+              {43.1505,141.1390},{43.1275,141.2040},{43.1190,141.2300},
+              {43.1650,141.1070},{43.1930,141.0130},
+              {42.9640,141.1610},{42.9134,141.1063},{42.8820,141.0500},
+              {42.8400,140.9930},{42.7980,140.9310},{42.7690,140.9210},
+              {43.0100,141.1820},{43.1530,141.1100}
+            };
+            struct Point { m2::PointD p; std::string country; Pt ll; };
+            std::vector<Point> points;
+            for(auto ll:probes) {
+              auto p=mercator::FromLatLon(ll.lat,ll.lon);
+              auto n=info->GetRegionCountryId(p);
+              std::cout<<"F06Z probe "<<ll.lat<<","<<ll.lon<<" "<<n<<std::endl;
+              if(names.count(n)) points.push_back({p,n,ll});
+            }
+            struct Pair { std::size_t i,j; double dist; };
+            std::vector<Pair> pairs;
+            for(std::size_t i=0;i<points.size();++i)
+              for(std::size_t j=i+1;j<points.size();++j)
+                if(points[i].country!=points[j].country)
+                  pairs.push_back({i,j,mercator::DistanceOnEarth(points[i].p,points[j].p)});
+            std::sort(pairs.begin(),pairs.end(),[](auto const&a,auto const&b){return a.dist<b.dist;});
+            if(pairs.empty()) return 6;
+            traffic::TrafficCache traffic;
+            routing::IndexRouter router(routing::VehicleType::Car,false,
+              [](std::string const & n) {return n=="Japan"?std::string():std::string("Japan");},
+              [&](m2::PointD const & p) {return info->GetRegionCountryId(p);},
+              [&](std::string const & n) {return info->GetLimitRectForLeaf(n);},
+              ids,std::move(tree),traffic,ds);
+            routing::Cb6F06YEnableIsolatedRouteTest();
+            auto check=[&](Point const & start,Point const & finish) {
+              routing::RouterDelegate delegate;
+              routing::Route route("f06z",0);
+              auto const callsBefore=routing::Cb6F06YIsolatedSearchCalls();
+              auto status=router.CalculateRoute(routing::Checkpoints(start.p,finish.p),m2::PointD::Zero(),false,delegate,route);
+              std::set<std::string> traversed;
+              std::string previous;
+              unsigned crossings=0;
+              for(auto const & r:route.GetRouteSegments()) {
+                auto const & s=r.GetSegment();
+                if(!s.IsRealSegment() || !ids->ContainsFileForMwm(s.GetMwmId())) continue;
+                auto n=ids->GetFile(s.GetMwmId()).GetName();
+                if(!previous.empty() && previous!=n) ++crossings;
+                previous=n;
+                traversed.insert(n);
+              }
+              std::cout<<"F06Z route "<<start.country<<" -> "<<finish.country
+                       <<" start "<<start.ll.lat<<","<<start.ll.lon<<" finish "<<finish.ll.lat<<","<<finish.ll.lon
+                       <<" status "<<static_cast<int>(status)<<" valid "<<route.IsValid()
+                       <<" segments "<<route.GetRouteSegments().size()<<" MWM count "<<traversed.size()
+                       <<" cross transitions "<<crossings<<" search calls "<<routing::Cb6F06YIsolatedSearchCalls()-callsBefore
+                       <<std::endl;
+              if(route.IsValid()) std::cout<<"F06Z distance "<<route.GetTotalDistanceMeters()<<" meters"<<std::endl;
+              // F06T final strict gate must reject because no official free membership
+              // is certified. A redressed path spanning both real MWMs proves exploration.
+              return status==routing::RouterResultCode::RouteNotFound && route.IsValid() &&
+                     traversed==names && crossings>0 &&
+                     routing::Cb6F06YIsolatedSearchCalls()>callsBefore &&
+                     std::isfinite(route.GetTotalDistanceMeters()) && route.GetTotalDistanceMeters()>0;
+            };
+            // Prefer shortest endpoint pair. Try up to four distinct pairs only, then
+            // check reverse direction on the first fully verified crossing route.
+            for(std::size_t k=0;k<std::min<std::size_t>(4,pairs.size());++k) {
+              auto const & p=pairs[k];
+              if(check(points[p.i],points[p.j])) {
+                std::cout<<"F06Z forward cross-MWM route and strict gate PASS"<<std::endl;
+                if(check(points[p.j],points[p.i])) {
+                  std::cout<<"F06Z reverse cross-MWM route and strict gate PASS"<<std::endl;
+                  return 0;
+                }
+              }
+            }
+            return 7;
+          }
+          CPP
+          cp F06Z_real_cross_mwm.cpp deliver/
+          printf '%s\n' 'F06Y 16 tests and ARM64 objects inherited unchanged; no original tests reexecuted; no product source changes, no ARM64 recompilation necessary; official membership remains zero, protected features unchanged, mode1 disabled in product.' >> deliver/PROVENANCE.txt
+      - name: Existing host build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          python3 -m venv "$RUNNER_TEMP/cb6-python"
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3
+          echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
+      - name: Compile new isolated host cross-MWM route harness
+        run: |
+          set -euo pipefail
+          (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          (cd comaps && ./tools/unix/generate_desktop_ui_strings.sh)
+          cat >> comaps/libs/routing/CMakeLists.txt <<EOF
+          target_compile_definitions(routing PRIVATE CB6_F06Y_ISOLATED_ROUTE_TEST=1)
+          add_executable(f06z_cross_mwm "$PWD/F06Z_real_cross_mwm.cpp")
+          target_link_libraries(f06z_cross_mwm PRIVATE routing storage)
+          EOF
+          cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
+          cmake --build native-build --target f06z_cross_mwm --parallel 3
+      - name: Verify new crossing of actual Sapporo and West MWMs
+        run: |
+          set -euo pipefail
+          (cd comaps && SKIP_PYTHON_VENV=1 ./tools/unix/generate_drules.sh)
+          mapfile -t sapporo < <(find maps/sapporo -type f -name '*.mwm')
+          test "${#sapporo[@]}" = 1
+          export MWM_RESOURCES_DIR="$PWD/comaps/data/"
+          cp native-build/f06z_cross_mwm deliver/
+          native-build/f06z_cross_mwm "${sapporo[0]}" 'maps/west/Japan_Hokkaido Region_West.mwm' "$PWD/comaps/data" "$PWD/route-test-data" 2>&1 | tee deliver/F06Z_cross_mwm_route.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F06Z_CROSS_MWM_EVIDENCE
           path: deliver/
           if-no-files-found: error
           retention-days: 90
