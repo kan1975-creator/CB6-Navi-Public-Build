@@ -1,0 +1,44 @@
+name: CB6 F06P isolated boundary inputs
+on:
+  push:
+    branches: [cb6-f06p-boundary]
+    paths: [.github/workflows/cb6-f06p.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  boundary-inputs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48493283357
+          name: native-residual-261101
+          path: evidence/connections
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48931882638
+          name: CB6_F06O_SAPPORO_MWM_261101
+          path: evidence/map
+      - name: Prepare targeted connection evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          map=$(find evidence/map -name '*.mwm' -type f)
+          test "$(stat -c %s "$map")" = 76435111
+          echo "fef637048342eee203f587b4280d827fd6cc989f00cd83ed92e53b19229f4262  $map" | sha256sum -c -
+          mkdir -p output
+          find evidence/connections -type f > output/input-files.txt
+          f=$(find evidence/connections -ipath '*sapporo*/native_edges.tsv.gz' -type f)
+          test -n "$f"
+          gzip -dc "$f" | awk 'NR==1 || /(^|[^0-9])(3702|3703)([^0-9]|$)/' > output/target-edges.tsv
+          wc -l output/target-edges.tsv
+          printf 'Formal membership additions: 0 (boundary not yet established)\n' > output/status.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_F06P_TARGET_EVIDENCE
+          path: output/
+          retention-days: 90
