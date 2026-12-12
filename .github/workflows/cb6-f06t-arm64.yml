@@ -1,0 +1,52 @@
+name: F06T ARM64 isolated
+on:
+  push:
+    branches: [cb6-f06t-arm64-isolated]
+    paths: ['.github/workflows/cb6-f06t-arm64.yml']
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        id: auth
+        with:
+          workload_identity_provider: ${{ vars.CB6_DRIVE_WIF_PROVIDER }}
+          service_account: ${{ vars.CB6_DRIVE_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/drive.readonly
+      - name: Fetch verified original
+        env:
+          TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          set -euo pipefail
+          curl --fail --retry 2 -H "Authorization: Bearer $TOKEN" 'https://www.googleapis.com/drive/v3/files/1eWydRV3C7Ga4FXnhhfrU604f5XRyWAZl?alt=media' -o original.zip
+          echo 'e8b6dc3a031f54a77b1be3ee42873fbc27aab5564fb63b2cdcd6882bdb32a47e  original.zip' | sha256sum -c -
+          unzip -q original.zip libs/routing/index_router.cpp compile-arm.sh
+          echo '78c74ef1c9847ec16f7ddbda34121d8c93a799e8376a3570ec4a7fdf638f86e4  libs/routing/index_router.cpp' | sha256sum -c -
+      - name: Fixed dependencies
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps checkout --detach FETCH_HEAD
+          git -C comaps submodule update --init --recursive --depth=1 --jobs 4
+          sdkmanager 'ndk;28.2.13676358'
+      - name: Compile changed translation unit only
+        run: |
+          set -euo pipefail
+          cp libs/routing/index_router.cpp comaps/libs/routing/index_router.cpp
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          bash compile-arm.sh libs/routing/index_router.cpp
+          file deliver/objects/index_router.o
+          sha256sum deliver/objects/index_router.o > deliver/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_F06T_ARM64
+          path: deliver/
+          if-no-files-found: error
