@@ -1,0 +1,87 @@
+name: F07A isolated ARM64 ranking
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f07a-arm64.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore verified F06Z artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16619299374/zip' -o f06z.zip
+          echo 'e5dd640842578825e8627c29505a79bcb68fdc308a89f6d3ba0f5dd4db8370eb  f06z.zip' | sha256sum -c -
+          unzip -q f06z.zip -d deliver
+      - name: Fixed dependencies
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps checkout --detach FETCH_HEAD
+          git -C comaps submodule update --init --recursive --depth=1 --jobs 4
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
+      - name: Apply original patch and compile changed ARM64 unit
+        run: |
+          set -euo pipefail
+          cp -a deliver/overlay/libs/routing/. comaps/libs/routing/
+          cp deliver/compile-support/{cb6_free_candidates.hpp,routing_options.hpp} comaps/libs/routing/
+          cp deliver/compile-support/compile-arm.sh compile-arm.sh
+          (cd comaps && patch --batch --forward --fuzz=0 -p1 < ../build-support/f07a/F07A.patch)
+          echo '1c71b6e8349625192fd25658c76243978024f19d79ab665c814177a039ab5c0b  comaps/libs/routing/cb6_history_search.hpp' | sha256sum -c -
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          bash compile-arm.sh libs/routing/index_router.cpp
+          readelf -h deliver/objects/index_router.o | tee deliver/F07A_ARM64.log
+          grep -E 'Machine:.*AArch64' deliver/F07A_ARM64.log
+          cp comaps/libs/routing/cb6_history_search.hpp deliver/overlay/libs/routing/
+          cp build-support/f07a/F07A.patch deliver/
+          (cd deliver && sha256sum objects/index_router.o objects/index_graph.o > SHA256SUMS)
+          (cd comaps && sha256sum libs/routing/index_router.cpp libs/routing/index_graph.hpp libs/routing/cb6_route_history.hpp libs/routing/cb6_history_search.hpp) > deliver/SOURCE_SHA256SUMS
+      - name: New synthetic expansion efficiency comparison
+        run: |
+          set -euo pipefail
+          cat > efficiency.cpp <<'CPP'
+          #include "routing/cb6_history_search.hpp"
+          #include <iostream>
+          using namespace routing::cb6;
+          int main() {
+            std::vector<int> seed{0,100};
+            NativeGuide<int> guide(seed);
+            auto run=[&](bool improved){
+              int expanded=0;
+              auto result=SearchHistoryLabels(0,100,0,0,1000,[]{return LabelStop::Continue;},
+                [&](int v,int,int,auto offer){
+                  ++expanded;
+                  if(v==0) for(int n=1;n<=50;++n){
+                    GuideCursor c{0,1,true,false};
+                    offer(n,0,51-n,improved?guide.Rank(c,51-n):-1e12+1);
+                  }
+                  if(v==50) offer(100,0,2,-1e12-32);
+                },[](auto&&,int,int){return true;});
+              return result==LabelSearchResult::Accepted?expanded:-1;
+            };
+            int before=run(false), after=run(true);
+            std::cout<<"synthetic expansions baseline="<<before<<" F07A="<<after<<"\n";
+            return before==51 && after==2 ? 0:1;
+          }
+          CPP
+          g++ -std=c++20 -O2 -I comaps/libs efficiency.cpp -o efficiency
+          ./efficiency | tee deliver/F07A_efficiency.log
+          cp efficiency.cpp deliver/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F07A_ARM64
+          path: deliver/
+          if-no-files-found: error
+          retention-days: 90
