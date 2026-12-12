@@ -1,4 +1,4 @@
-name: F06T ARM64 isolated
+name: F06W ARM64 isolated
 on:
   push:
     branches: [cb6-f06t-arm64-isolated]
@@ -39,7 +39,7 @@ jobs:
           if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
           fi
-      - name: Compile changed translation unit only
+      - name: Apply F06V verified patch and compile changed units
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -74,12 +74,139 @@ jobs:
               pathlib.Path('comaps/libs/routing', header).write_bytes(data)
           PY
           cp libs/routing/index_router.cpp comaps/libs/routing/index_router.cpp
+          cat <<'F06V_PATCH_B64' | base64 -d > F06V.patch
+          LS0tIGEvbGlicy9yb3V0aW5nL2luZGV4X3JvdXRlci5jcHAKKysrIGIvbGlicy9yb3V0aW5nL2luZGV4X3JvdXRlci5jcHAKQEAg
+          LTEsNCArMSw1IEBACiAjaW5jbHVkZSAicm91dGluZy9jYjZfZnJlZV9jYW5kaWRhdGVzLmhwcCIKKyNpbmNsdWRlICJyb3V0aW5n
+          L2NiNl9yb3V0ZV9oaXN0b3J5LmhwcCIKICNpbmNsdWRlIDxzZXQ+CiAjaW5jbHVkZSAicm91dGluZy9pbmRleF9yb3V0ZXIuaHBw
+          IgogCkBAIC02Niw2ICs2Nyw5IEBACiAjaW5jbHVkZSAiZGVmaW5lcy5ocHAiCiAKICNpbmNsdWRlIDxhbGdvcml0aG0+CisjaW5j
+          bHVkZSA8Y21hdGg+CisjaW5jbHVkZSA8b3B0aW9uYWw+CisjaW5jbHVkZSA8dmVjdG9yPgogI2luY2x1ZGUgPGRlcXVlPgogI2lu
+          Y2x1ZGUgPGl0ZXJhdG9yPgogI2luY2x1ZGUgPG1hcD4KQEAgLTE0Miw2ICsxNDYsOTUgQEAKIAogbmFtZXNwYWNlCiB7CisvLyBG
+          MDZWOiBhZGRpdGlvbmFsIGZpbmFsIGd1YXJkIGZvciB0aGUgZGlzYWJsZWQgQ0I2IG1vZGUgMS4gU2VhcmNoIHJlc3VsdHMKKy8v
+          IHJlbWFpbiBuYXRpdmUgcGF0aHM7IG5ldmVyIGNvbnN0cnVjdCBhIG5ldyByb3V0ZSBieSBzcGxpY2luZyBzZWdtZW50cy4KKy8v
+          IFJlcGxheSBhbGwgcmVtYWluaW5nIHdheXBvaW50IGxlZ3MgaW4gb3JkZXIsIHVzaW5nIHRoZSBmaXhlZCBNV00gcmVzdHJpY3Rp
+          b24KKy8vIHRhYmxlIHJhdGhlciB0aGFuIHJldXNpbmcgYW4gQSogcGFyZW50IG1hcCBhY3Jvc3MgaW5kZXBlbmRlbnQgc2VhcmNo
+          ZXMuCitSb3V0ZXJSZXN1bHRDb2RlIENiNlZhbGlkYXRlUm91dGVIaXN0b3J5KHN0ZDo6dmVjdG9yPFNlZ21lbnQ+IGNvbnN0ICYg
+          cGF0aCwgSW5kZXhHcmFwaFN0YXJ0ZXIgJiBzdGFydGVyLAorICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg
+          ICBiYXNlOjpDYW5jZWxsYWJsZSBjb25zdCAmIGNhbmNlbGxhYmxlKQoreworICAvLyBSZWdpb24gYW5kIGNyb3NzLU1XTSByZXN0
+          cmljdGlvbiBoaXN0b3JpZXMgbmVlZCB0aGVpciBvd24gdmVyaWZpZWQKKyAgLy8gZmVhdHVyZSBuYW1lc3BhY2UvdHdpbiBoYW5k
+          bGluZy4gRG8gbm90IGNlcnRpZnkgdGhlbSBpbiB0aGlzIGxvY2FsIHJlcGxheS4KKyAgaWYgKHN0YXJ0ZXIuSXNSZWdpb25zR3Jh
+          cGhNb2RlKCkpCisgICAgcmV0dXJuIFJvdXRlclJlc3VsdENvZGU6OlJvdXRlTm90Rm91bmQ7CisKKyAgYXV0byAmIGdyYXBoID0g
+          c3RhcnRlci5HZXRHcmFwaCgpOworICBzdGQ6OnZlY3Rvcjx1aW50MzJfdD4gaGlzdG9yeTsKKyAgc3RkOjpvcHRpb25hbDxTZWdt
+          ZW50PiBwcmV2aW91czsKKyAgSW5kZXhHcmFwaDo6U2VnbWVudEVkZ2VMaXN0VCBlZGdlczsKKyAgZG91YmxlIGVsYXBzZWRXZWln
+          aHQgPSAwLjA7CisKKyAgZm9yIChhdXRvIGNvbnN0ICYgcmF3IDogcGF0aCkKKyAgeworICAgIGlmIChjYW5jZWxsYWJsZS5Jc0Nh
+          bmNlbGxlZCgpKQorICAgICAgcmV0dXJuIFJvdXRlclJlc3VsdENvZGU6OkNhbmNlbGxlZDsKKworICAgIGF1dG8gcmVhbCA9IHJh
+          dzsKKyAgICBib29sIGNvbnN0IG1hcHBlZCA9IHN0YXJ0ZXIuQ29udmVydFRvUmVhbChyZWFsKTsKKyAgICBpZiAoKG1hcHBlZCAm
+          JiAoIXJlYWwuSXNSZWFsU2VnbWVudCgpIHx8IEluZGV4R3JhcGhTdGFydGVyOjpJc0d1aWRlc1NlZ21lbnQocmVhbCkpKSB8fAor
+          ICAgICAgICAoIW1hcHBlZCAmJiAhSW5kZXhHcmFwaFN0YXJ0ZXI6OklzRmFrZVNlZ21lbnQocmF3KSkpCisgICAgICByZXR1cm4g
+          Um91dGVyUmVzdWx0Q29kZTo6Um91dGVOb3RGb3VuZDsKKworICAgIGRvdWJsZSBjb25zdCBwYXJ0V2VpZ2h0ID0gc3RhcnRlci5D
+          YWxjU2VnbWVudFdlaWdodChyYXcsIEVkZ2VFc3RpbWF0b3I6OlB1cnBvc2U6OldlaWdodCkuR2V0V2VpZ2h0KCk7CisgICAgaWYg
+          KCFzdGQ6OmlzZmluaXRlKHBhcnRXZWlnaHQpIHx8IHBhcnRXZWlnaHQgPCAwLjApCisgICAgICByZXR1cm4gUm91dGVyUmVzdWx0
+          Q29kZTo6Um91dGVOb3RGb3VuZDsKKworICAgIGlmICghbWFwcGVkKQorICAgIHsKKyAgICAgIC8vIEVuZHBvaW50L2NoZWNrcG9p
+          bnQgZmFrZSBjb25uZWN0b3JzIGFyZSBub3Qgcm9hZCBJRHMuIFJldGFpbiB0aGUKKyAgICAgIC8vIHByZXZpb3VzIHJvYWQgYWNy
+          b3NzIHRoZW0sIGFuZCByZXF1aXJlIGEgbmF0aXZlIHRyYW5zaXRpb24gdG8gdGhlCisgICAgICAvLyBuZXh0IGRpc3RpbmN0IHJl
+          YWwgc2VnbWVudC4gRG8gbm90IHJlc2V0IHRoZSByZXN0cmljdGlvbiBoaXN0b3J5LgorICAgICAgZWxhcHNlZFdlaWdodCArPSBw
+          YXJ0V2VpZ2h0OworICAgICAgaWYgKCFzdGQ6OmlzZmluaXRlKGVsYXBzZWRXZWlnaHQpKQorICAgICAgICByZXR1cm4gUm91dGVy
+          UmVzdWx0Q29kZTo6Um91dGVOb3RGb3VuZDsKKyAgICAgIGNvbnRpbnVlOworICAgIH0KKworICAgIGlmIChwcmV2aW91cyAmJiBw
+          cmV2aW91cy0+R2V0TXdtSWQoKSAhPSByZWFsLkdldE13bUlkKCkpCisgICAgICByZXR1cm4gUm91dGVyUmVzdWx0Q29kZTo6Um91
+          dGVOb3RGb3VuZDsgIC8vIFVudmVyaWZpZWQgTVdNLWNyb3NzaW5nIGhpc3RvcnkuCisKKyAgICBhdXRvICYgaW5kZXggPSBncmFw
+          aC5HZXRJbmRleEdyYXBoKHJlYWwuR2V0TXdtSWQoKSk7CisgICAgUm91dGVXZWlnaHQgY29uc3QgYXJyaXZhbChlbGFwc2VkV2Vp
+          Z2h0KTsKKyAgICBpZiAoaW5kZXguQ2I2SXNBY2Nlc3NQcm9oaWJpdGVkKHJlYWwuR2V0RmVhdHVyZUlkKCksIGFycml2YWwpKQor
+          ICAgICAgcmV0dXJuIFJvdXRlclJlc3VsdENvZGU6OlJvdXRlTm90Rm91bmQ7CisKKyAgICBkb3VibGUgdHJhbnNpdGlvbldlaWdo
+          dCA9IDAuMDsKKyAgICBpZiAocHJldmlvdXMgJiYgKnByZXZpb3VzICE9IHJlYWwpCisgICAgeworICAgICAgaWYgKGluZGV4LkNi
+          NklzUmVzdHJpY3RlZEJ5SGlzdG9yeShoaXN0b3J5LCByZWFsLkdldEZlYXR1cmVJZCgpKSkKKyAgICAgICAgcmV0dXJuIFJvdXRl
+          clJlc3VsdENvZGU6OlJvdXRlTm90Rm91bmQ7CisKKyAgICAgIC8vIEFzayB0aGUgbmF0aXZlIGdyYXBoIGZvciB0aGUgZXhhY3Qg
+          ZGlyZWN0ZWQgdHJhbnNpdGlvbi4gVGhpcyBhbHNvCisgICAgICAvLyBjaGVja3Mgb25lLXdheSwgbm9fdV90dXJuLCBvcHRpb25z
+          IGFuZCBzdXJlIGNvbmRpdGlvbmFsIHJvYWQvcG9pbnQKKyAgICAgIC8vIGFjY2VzcyB1c2luZyBjdW11bGF0aXZlIHJvdXRpbmcg
+          d2VpZ2h0LiBUaGUgbG9uZ2VyIHZpYSBoaXN0b3J5IGlzCisgICAgICAvLyBjaGVja2VkIHNlcGFyYXRlbHkgYWJvdmUsIGluY2x1
+          ZGluZyBhIHJlcGVhdGVkIGZlYXR1cmUgaW4gYSBsb29wLgorICAgICAgZWRnZXMuY2xlYXIoKTsKKyAgICAgIGluZGV4LkdldEVk
+          Z2VMaXN0KGFzdGFyOjpWZXJ0ZXhEYXRhPFNlZ21lbnQsIFJvdXRlV2VpZ2h0PnsqcHJldmlvdXMsIGFycml2YWx9LAorICAgICAg
+          ICAgICAgICAgICAgICAgICAgdHJ1ZSAvKiBpc091dGdvaW5nICovLCB0cnVlIC8qIHVzZVJvdXRpbmdPcHRpb25zICovLCBlZGdl
+          cyk7CisgICAgICBhdXRvIGNvbnN0IGVkZ2UgPSBzdGQ6OmZpbmRfaWYoZWRnZXMuYmVnaW4oKSwgZWRnZXMuZW5kKCksCisgICAg
+          ICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICBbJnJlYWxdKGF1dG8gY29uc3QgJiBlKSB7IHJldHVybiBlLkdldFRhcmdl
+          dCgpID09IHJlYWw7IH0pOworICAgICAgaWYgKGVkZ2UgPT0gZWRnZXMuZW5kKCkpCisgICAgICAgIHJldHVybiBSb3V0ZXJSZXN1
+          bHRDb2RlOjpSb3V0ZU5vdEZvdW5kOworCisgICAgICBkb3VibGUgY29uc3QgZnVsbFdlaWdodCA9IGdyYXBoLkNhbGNTZWdtZW50
+          V2VpZ2h0KHJlYWwsIEVkZ2VFc3RpbWF0b3I6OlB1cnBvc2U6OldlaWdodCkuR2V0V2VpZ2h0KCk7CisgICAgICBkb3VibGUgY29u
+          c3QgZWRnZVdlaWdodCA9IGVkZ2UtPkdldFdlaWdodCgpLkdldFdlaWdodCgpOworICAgICAgaWYgKCFzdGQ6OmlzZmluaXRlKGZ1
+          bGxXZWlnaHQpIHx8ICFzdGQ6OmlzZmluaXRlKGVkZ2VXZWlnaHQpIHx8IGZ1bGxXZWlnaHQgPCAwLjAgfHwgZWRnZVdlaWdodCA8
+          IDAuMCkKKyAgICAgICAgcmV0dXJuIFJvdXRlclJlc3VsdENvZGU6OlJvdXRlTm90Rm91bmQ7CisgICAgICAvLyBUaGUgbmF0aXZl
+          IGVkZ2UgY29zdCBpbmNsdWRlcyB0aGUgZnVsbCBuZXh0IHNlZ21lbnQ7IGFkZCBvbmx5IHRoZQorICAgICAgLy8gYWN0dWFsIHBv
+          cnRpb24gdHJhdmVyc2VkIGF0IGEgY2hlY2twb2ludCBwbHVzIGl0cyB0cmFuc2l0aW9uIGNvc3QuCisgICAgICB0cmFuc2l0aW9u
+          V2VpZ2h0ID0gc3RkOjptYXgoMC4wLCBlZGdlV2VpZ2h0IC0gZnVsbFdlaWdodCk7CisgICAgfQorCisgICAgZWxhcHNlZFdlaWdo
+          dCArPSB0cmFuc2l0aW9uV2VpZ2h0ICsgcGFydFdlaWdodDsKKyAgICBpZiAoIXN0ZDo6aXNmaW5pdGUoZWxhcHNlZFdlaWdodCkp
+          CisgICAgICByZXR1cm4gUm91dGVyUmVzdWx0Q29kZTo6Um91dGVOb3RGb3VuZDsKKyAgICBjYjY6OkFwcGVuZEhpc3RvcnlGZWF0
+          dXJlKGhpc3RvcnksIHJlYWwuR2V0RmVhdHVyZUlkKCkpOworICAgIHByZXZpb3VzID0gcmVhbDsKKyAgfQorCisgIHJldHVybiBw
+          cmV2aW91cyA/IFJvdXRlclJlc3VsdENvZGU6Ok5vRXJyb3IgOiBSb3V0ZXJSZXN1bHRDb2RlOjpSb3V0ZU5vdEZvdW5kOworfQor
+          CiBzaXplX3QgY29uc3RleHByIGtNYXhSb2FkQ2FuZGlkYXRlcyA9IDEwOwogdWludDMyX3QgY29uc3RleHByIGtWaXNpdFBlcmlv
+          ZEZvckxlYXBzID0gMTA7CiB1aW50MzJfdCBjb25zdGV4cHIga1Zpc2l0UGVyaW9kID0gNDA7CkBAIC03MzgsNiArODMxLDEzIEBA
+          CiAgIHJvdXRlLlNldFN1YnJvdGVBdHRycyhzdGQ6Om1vdmUoc3Vicm91dGVzKSk7CiAKICAgSW5kZXhHcmFwaFN0YXJ0ZXI6OkNo
+          ZWNrVmFsaWRSb3V0ZShzZWdtZW50cyk7CisKKyAgaWYgKG1fdmVoaWNsZVR5cGUgPT0gVmVoaWNsZVR5cGU6OkNhciAmJiBnX2Ni
+          NlJvdXRlTW9kZS5sb2FkKCkgPT0gMSkKKyAgeworICAgIGF1dG8gY29uc3QgaGlzdG9yeVJlc3VsdCA9IENiNlZhbGlkYXRlUm91
+          dGVIaXN0b3J5KHNlZ21lbnRzLCAqc3RhcnRlciwgZGVsZWdhdGUuR2V0Q2FuY2VsbGFibGUoKSk7CisgICAgaWYgKGhpc3RvcnlS
+          ZXN1bHQgIT0gUm91dGVyUmVzdWx0Q29kZTo6Tm9FcnJvcikKKyAgICAgIHJldHVybiBoaXN0b3J5UmVzdWx0OworICB9CiAKICAg
+          Ly8gVE9ETyAoQGdtb3J5ZXMpIGh0dHBzOi8vamlyYS5tYWlsLnJ1L2Jyb3dzZS9NQVBTTUUtMTA2OTQKICAgLy8gIFdlIHNob3Vs
+          ZCBkbyBSZWRyZXNzUm91dGUgZm9yIGVhY2ggc3Vicm91dGUgc2VwYXJhdGVseS4KLS0tIGEvbGlicy9yb3V0aW5nL2luZGV4X2dy
+          YXBoLmhwcAorKysgYi9saWJzL3JvdXRpbmcvaW5kZXhfZ3JhcGguaHBwCkBAIC0yLDYgKzIsNyBAQAogCiAjaW5jbHVkZSAicm91
+          dGluZy9iYXNlL2FzdGFyX2dyYXBoLmhwcCIKICNpbmNsdWRlICJyb3V0aW5nL2Jhc2Uvc21hbGxfbGlzdC5ocHAiCisjaW5jbHVk
+          ZSAicm91dGluZy9jYjZfcm91dGVfaGlzdG9yeS5ocHAiCiAjaW5jbHVkZSAicm91dGluZy9lZGdlX2VzdGltYXRvci5ocHAiCiAj
+          aW5jbHVkZSAicm91dGluZy9nZW9tZXRyeS5ocHAiCiAjaW5jbHVkZSAicm91dGluZy9qb2ludC5ocHAiCkBAIC0xMjUsNiArMTI2
+          LDE4IEBACiAgIHRlbXBsYXRlIDx0eXBlbmFtZSBQYXJlbnRWZXJ0ZXg+CiAgIGJvb2wgSXNSZXN0cmljdGVkKFBhcmVudFZlcnRl
+          eCBjb25zdCAmIHBhcmVudCwgdWludDMyX3QgcGFyZW50RmVhdHVyZUlkLCB1aW50MzJfdCBjdXJyZW50RmVhdHVyZUlkLCBib29s
+          IGlzT3V0Z29pbmcsCiAgICAgICAgICAgICAgICAgICAgIFBhcmVudHM8UGFyZW50VmVydGV4PiBjb25zdCAmIHBhcmVudHMpIGNv
+          bnN0OworCisgIC8vIEYwNlY6IHJlcGxheSB0aGUgYWN0dWFsIG9yZGVyIG9mIGEgY29tcGxldGUgbG9jYWwtTVdNIHJvdXRlLCBp
+          bmNsdWRpbmcKKyAgLy8gd2F5cG9pbnQgYm91bmRhcmllcy4gS2VlcCB0aGUgZXhpc3RpbmcgQSogcmVzdHJpY3Rpb24gbWV0aG9k
+          cyB1bmNoYW5nZWQuCisgIGJvb2wgQ2I2SXNSZXN0cmljdGVkQnlIaXN0b3J5KHN0ZDo6dmVjdG9yPHVpbnQzMl90PiBjb25zdCAm
+          IGhpc3RvcnksIHVpbnQzMl90IG5leHRGZWF0dXJlKSBjb25zdAorICB7CisgICAgcmV0dXJuIGNiNjo6SXNSZXN0cmljdGVkQnlP
+          cmRlcmVkSGlzdG9yeShtX3Jlc3RyaWN0aW9uc0ZvcndhcmQsIGhpc3RvcnksIG5leHRGZWF0dXJlKTsKKyAgfQorCisgIGJvb2wg
+          Q2I2SXNBY2Nlc3NQcm9oaWJpdGVkKHVpbnQzMl90IGZlYXR1cmUsIFJvdXRlV2VpZ2h0IGNvbnN0ICYgYXJyaXZhbFdlaWdodCkg
+          Y29uc3QKKyAgeworICAgIHJldHVybiBJc0FjY2Vzc05vRm9yU3VyZShmZWF0dXJlLCBhcnJpdmFsV2VpZ2h0LCB0cnVlIC8qIHVz
+          ZUFjY2Vzc0NvbmRpdGlvbmFsICovKTsKKyAgfQogCiAgIGJvb2wgSXNVVHVybkFuZFJlc3RyaWN0ZWQoU2VnbWVudCBjb25zdCAm
+          IHBhcmVudCwgU2VnbWVudCBjb25zdCAmIGNoaWxkLCBib29sIGlzT3V0Z29pbmcpIGNvbnN0OwogCi0tLSAvZGV2L251bGwKKysr
+          IGIvbGlicy9yb3V0aW5nL2NiNl9yb3V0ZV9oaXN0b3J5LmhwcApAQCAtMCwwICsxLDM3IEBACisjcHJhZ21hIG9uY2UKKworI2lu
+          Y2x1ZGUgPGFsZ29yaXRobT4KKyNpbmNsdWRlIDxjc3RkaW50PgorI2luY2x1ZGUgPHZlY3Rvcj4KKworbmFtZXNwYWNlIHJvdXRp
+          bmc6OmNiNgoreworLy8gSW5kZXhHcmFwaCBzdG9yZXMgdGhlIHByZWRlY2Vzc29yIGZlYXR1cmUgSURzIGluIHJldmVyc2UgdHJh
+          dmVyc2FsIG9yZGVyLgorLy8gImhpc3RvcnkiIGNvbnRhaW5zIHRoZSB0cmF2ZWxsZWQgZmVhdHVyZSBJRHMgaW4gZm9yd2FyZCBv
+          cmRlciwgd2l0aCBhZGphY2VudAorLy8gZXF1YWwgZmVhdHVyZSBJRHMgY29sbGFwc2VkLiBJdCBjb250YWlucyBubyBJRHMgZnJv
+          bSBhbm90aGVyIE1XTS4KKy8vIEEgcmVwZWF0ZWQgZmVhdHVyZSBhdCBhIGxhdGVyIHBvaW50IGlzIGludGVudGlvbmFsOiBkbyBu
+          b3QgdXNlIGEgcGFyZW50IG1hcAorLy8ga2V5ZWQgYnkgc2VnbWVudCwgc2luY2UgcmVwZWF0ZWQgc2VnbWVudHMgY2FuIG92ZXJ3
+          cml0ZSB0aGUgYWN0dWFsIGhpc3RvcnkuCit0ZW1wbGF0ZSA8dHlwZW5hbWUgUmVzdHJpY3Rpb25zPgorYm9vbCBJc1Jlc3RyaWN0
+          ZWRCeU9yZGVyZWRIaXN0b3J5KFJlc3RyaWN0aW9ucyBjb25zdCAmIHJldmVyc2VkUHJlZGVjZXNzb3JzLAorICAgICAgICAgICAg
+          ICAgICAgICAgICAgICAgICAgICAgIHN0ZDo6dmVjdG9yPHVpbnQzMl90PiBjb25zdCAmIGhpc3RvcnksIHVpbnQzMl90IG5leHRG
+          ZWF0dXJlKQoreworICBpZiAoaGlzdG9yeS5lbXB0eSgpIHx8IGhpc3RvcnkuYmFjaygpID09IG5leHRGZWF0dXJlKQorICAgIHJl
+          dHVybiBmYWxzZTsKKyAgYXV0byBjb25zdCBmb3VuZCA9IHJldmVyc2VkUHJlZGVjZXNzb3JzLmZpbmQobmV4dEZlYXR1cmUpOwor
+          ICBpZiAoZm91bmQgPT0gcmV2ZXJzZWRQcmVkZWNlc3NvcnMuZW5kKCkpCisgICAgcmV0dXJuIGZhbHNlOworICBmb3IgKGF1dG8g
+          Y29uc3QgJiBydWxlIDogZm91bmQtPnNlY29uZCkKKyAgeworICAgIGlmICghcnVsZS5lbXB0eSgpICYmIHJ1bGUuc2l6ZSgpIDw9
+          IGhpc3Rvcnkuc2l6ZSgpICYmCisgICAgICAgIHN0ZDo6ZXF1YWwocnVsZS5iZWdpbigpLCBydWxlLmVuZCgpLCBoaXN0b3J5LnJi
+          ZWdpbigpKSkKKyAgICAgIHJldHVybiB0cnVlOworICB9CisgIHJldHVybiBmYWxzZTsKK30KKworaW5saW5lIHZvaWQgQXBwZW5k
+          SGlzdG9yeUZlYXR1cmUoc3RkOjp2ZWN0b3I8dWludDMyX3Q+ICYgaGlzdG9yeSwgdWludDMyX3QgZmVhdHVyZSkKK3sKKyAgaWYg
+          KGhpc3RvcnkuZW1wdHkoKSB8fCBoaXN0b3J5LmJhY2soKSAhPSBmZWF0dXJlKQorICAgIGhpc3RvcnkucHVzaF9iYWNrKGZlYXR1
+          cmUpOworfQorfSAgLy8gbmFtZXNwYWNlIHJvdXRpbmc6OmNiNgo=
+          F06V_PATCH_B64
+          echo '28f1ee56680cdda94061169b3f7b50bcba11bcef0b639abc22da558309b9a080  F06V.patch' | sha256sum -c -
+          (
+            cd comaps
+            echo '78c74ef1c9847ec16f7ddbda34121d8c93a799e8376a3570ec4a7fdf638f86e4  libs/routing/index_router.cpp' | sha256sum -c -
+            echo '579ca505b251acf4cabc01b4cff54cba299e89e89ae0e1bac16f41bf987a9275  libs/routing/index_graph.hpp' | sha256sum -c -
+            test ! -e libs/routing/cb6_route_history.hpp
+            patch --batch --forward --fuzz=0 -p1 < ../F06V.patch
+            sha256sum -c <<'SOURCE_HASHES'
+          118cf3841b8a7cb232aebf0c21fb707a3f0197ce3394157a5536c8b7edf14dbd  libs/routing/index_router.cpp
+          a41d9ca55d9067d65ef0cd6ce621adcd54e7d23b99ad4c2da516e28744ff3b44  libs/routing/index_graph.hpp
+          8b6b49440cb067991a1beff6ebe0d3bd54d1535f2d055c4873e07fe9ed900b49  libs/routing/cb6_route_history.hpp
+          SOURCE_HASHES
+          )
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           bash compile-arm.sh libs/routing/index_router.cpp
-          file deliver/objects/index_router.o
-          sha256sum deliver/objects/index_router.o > deliver/SHA256SUMS
+          bash compile-arm.sh libs/routing/index_graph.cpp
+          for obj in deliver/objects/index_router.o deliver/objects/index_graph.o; do
+            file "$obj"
+            readelf -h "$obj" | grep -E 'Machine:.*AArch64'
+          done
+          (cd deliver && sha256sum objects/index_router.o objects/index_graph.o > SHA256SUMS)
+          cp F06V.patch deliver/
+          (cd comaps && sha256sum libs/routing/index_router.cpp libs/routing/index_graph.hpp libs/routing/cb6_route_history.hpp) > deliver/SOURCE_SHA256SUMS
+          printf '%s\n' 'F06V original ZIP SHA256: 854c117fc50e5cac143eb0d47fdbf050b611b1ced8b4d525b7e4ea01fa9b85cb' 'F06T inherited Run 48959453519 Artifact 16610334507' > deliver/PROVENANCE.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: CB6_F06T_ARM64
+          name: CB6_F06W_ARM64
           path: deliver/
           if-no-files-found: error
