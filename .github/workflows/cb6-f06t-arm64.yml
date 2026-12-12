@@ -1,11 +1,10 @@
-name: F06Y-R native history route correction
+name: F06Y-G native-guided history exploration
 on:
   push:
     branches: [cb6-f06t-arm64-isolated]
     paths: ['.github/workflows/cb6-f06t-arm64.yml']
 permissions:
   contents: read
-  id-token: write
   actions: read
 jobs:
   compile:
@@ -13,28 +12,13 @@ jobs:
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
-      - uses: google-github-actions/auth@v2
-        id: auth
-        with:
-          workload_identity_provider: ${{ vars.CB6_DRIVE_WIF_PROVIDER }}
-          service_account: ${{ vars.CB6_DRIVE_SERVICE_ACCOUNT }}
-          token_format: access_token
-          access_token_scopes: https://www.googleapis.com/auth/drive.readonly
-      - name: Fetch verified original
-        env:
-          TOKEN: ${{ steps.auth.outputs.access_token }}
-        run: |
-          set -euo pipefail
-          curl --fail --retry 2 -H "Authorization: Bearer $TOKEN" 'https://www.googleapis.com/drive/v3/files/1eWydRV3C7Ga4FXnhhfrU604f5XRyWAZl?alt=media' -o original.zip
-          echo 'e8b6dc3a031f54a77b1be3ee42873fbc27aab5564fb63b2cdcd6882bdb32a47e  original.zip' | sha256sum -c -
-          unzip -q original.zip compile-arm.sh
-      - name: Directly reuse F06Y ARM64 partial and verified existing MWM
+      - name: Directly reuse F06Y-R compiled sources and original support and MWM
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16613074462/zip' -o f06x.zip
-          echo '7533c3177b20d2855e0cc8d6504a85624e5337368c3771ad1db70bb24e0071dc  f06x.zip' | sha256sum -c -
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16614425933/zip' -o f06x.zip
+          echo 'cb5346f34fac161d41893bd613d6b364712d027f0a117b8b9b89e7bb007c0105  f06x.zip' | sha256sum -c -
           unzip -q f06x.zip -d inherited-x
           (cd inherited-x/overlay && sha256sum -c ../SOURCE_SHA256SUMS)
           curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16598466539/zip' -o maps.zip
@@ -51,79 +35,48 @@ jobs:
           if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
           fi
-      - name: Apply F06Y-R corrective patch and targeted new tests and ARM64
+      - name: Apply F06Y-G guided-search patch and targeted tests and ARM64
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import hashlib, io, pathlib, zipfile
-          z = zipfile.ZipFile('original.zip')
-          for entry in [
-            "CB6_F06S_KP_EVIDENCE_PARTIAL.zip",
-            "CB6_F06S_COORDINATE_PARTIAL.zip",
-            "CB6_F06R_BOUNDARY_ATTRIBUTES_PARTIAL.zip",
-            "CB6_F06Q_TARGET_ATTRIBUTES_PARTIAL.zip",
-            "inherited/CB6_F06Q_ATTRIBUTES_PARTIAL.zip",
-            "inherited/CB6_F06Q_BOUNDARY_EVIDENCE_PARTIAL.zip",
-            "inherited/CB6_F06P_NATIVE_ADJACENCY_PARTIAL.zip",
-            "inherited/CB6_F06N_BOUNDARY_GAP_PARTIAL.zip",
-            "inherited/CB6_F06M_BRIDGE_MEMBERSHIP_PARTIAL.zip",
-            "CB6_F06L_MEMBERSHIP_PARTIAL.zip",
-            "CB6_F06K_WAYPOINT_PARTIAL.zip",
-            "CB6_F06J_NATIVE_ENUM_PARTIAL.zip",
-            "CB6_F06I_MEMBERSHIP_GUARD_PARTIAL.zip",
-            "CB6_F06I_NATIVE_SAFE_PARTIAL.zip",
-            "CB6_F06I_F05G_INTEGRATED_PARTIAL.zip",
-            "CB6_F06I_ARM64_APPLIED_PARTIAL.zip"
-          ]:
-              z = zipfile.ZipFile(io.BytesIO(z.read(entry)))
-          for header, expected in {
-              'cb6_free_candidates.hpp': '8e47ce0fd8c7380ba96266194549752b174aaf747353e320c685f15e0e40860c',
-              'routing_options.hpp': 'aada8e434950488b07cbf9ade4cd165cb021f347e450d6f07c5822efd9ebf732',
-          }.items():
-              data = z.read('applied/libs/routing/' + header)
-              if hashlib.sha256(data).hexdigest() != expected:
-                  raise SystemExit(header + ' mismatch')
-              pathlib.Path('comaps/libs/routing', header).write_bytes(data)
-          PY
+          cp inherited-x/compile-support/compile-arm.sh compile-arm.sh
+          cp inherited-x/compile-support/{cb6_free_candidates.hpp,routing_options.hpp} comaps/libs/routing/
           cp -a inherited-x/overlay/libs/routing/. comaps/libs/routing/
-          python3 - <<'F06YR_PY'
+          python3 - <<'F06YG_PY'
           import pathlib, hashlib, difflib
           root = pathlib.Path('comaps')
-          changes = [["libs/routing/cb6_route_history.hpp","inline void AppendHistoryFeature","// Remove only a prefix that cannot participate in any still-pending rule.\n// Keep the last feature for next-step two-feature and directional checks.\ntemplate <typename Restrictions>\nvoid CompactKnownHistory(Restrictions const & remainingByStart, std::vector<uint32_t> & history)\n{\n  if (history.size() < 2)\n    return;\n  std::size_t keep = history.size() - 1;\n  for (std::size_t i = 0; i < keep; ++i)\n  {\n    auto const found = remainingByStart.find(history[i]);\n    if (found == remainingByStart.end())\n      continue;\n    auto const consumed = history.size() - i - 1;\n    for (auto const & rule : found->second)\n    {\n      if (rule.size() > consumed &&\n          std::equal(history.begin() + i + 1, history.end(), rule.begin()))\n      {\n        keep = i;\n        break;\n      }\n    }\n    if (keep == i)\n      break;\n  }\n  history.erase(history.begin(), history.begin() + keep);\n}\n\ninline void AppendHistoryFeature"],["libs/routing/index_graph.hpp","  bool Cb6IsAccessProhibited(uint32_t feature, RouteWeight const & arrivalWeight) const","  void Cb6CompactHistory(std::vector<uint32_t> & history, bool & prefixUnknown) const\n  {\n    if (prefixUnknown)\n    {\n      std::size_t needed = 1;\n      for (auto const & entry : m_restrictionsBackward)\n        for (auto const & rule : entry.second)\n          needed = std::max(needed, rule.size() + 1);\n      if (history.size() < needed)\n        return;\n      // A complete local suffix is now known; no old prefix can alter a rule.\n      prefixUnknown = false;\n    }\n    cb6::CompactKnownHistory(m_restrictionsBackward, history);\n  }\n\n  bool Cb6IsAccessProhibited(uint32_t feature, RouteWeight const & arrivalWeight) const"],["libs/routing/cb6_history_search.hpp","#include <limits>","#include <limits>\n#include <map>"],["libs/routing/cb6_history_search.hpp","enum class LabelStop","// A finite alternative-label budget per *ordered restriction context*.\n// Different contexts never collide. Clipping is explicitly conservative;\n// rejected candidates do not become allowed or certified.\ntemplate <class Key>\nclass ContextBudget\n{\npublic:\n  explicit ContextBudget(std::size_t limit) : m_limit(limit) {}\n  bool Admit(Key const & key)\n  {\n    auto & count = m_counts[key];\n    if (count >= m_limit) return false;\n    ++count;\n    return true;\n  }\nprivate:\n  std::size_t m_limit;\n  std::map<Key, std::size_t> m_counts;\n};\n\nenum class LabelStop"],["libs/routing/index_router.cpp","#include <chrono>","#include <chrono>\n#include <tuple>"],["libs/routing/index_router.cpp","  previous = real;\n  // Bound retained history","  previous = real;\n  index.Cb6CompactHistory(history, prefixUnknown);\n  // Bound retained history"],["libs/routing/index_router.cpp","  auto const status = cb6::SearchHistoryLabels(start, finish, std::move(initial), RouteWeight(0.0),","  using Key = std::tuple<Segment, std::optional<Segment>, std::vector<uint32_t>, bool, int8_t>;\n  cb6::ContextBudget<Key> contextBudget(8);\n  std::size_t expanded = 0, considered = 0, rejectedWeight = 0, rejectedHistory = 0, clippedContext = 0, goals = 0;\n  auto const status = cb6::SearchHistoryLabels(start, finish, std::move(initial), RouteWeight(0.0),"],["libs/routing/index_router.cpp","        IndexGraphStarter::EdgeListT edges;\n        starter.GetOutgoingEdgesList({vertex, weight}, edges);","        ++expanded;\n        IndexGraphStarter::EdgeListT edges;\n        starter.GetOutgoingEdgesList({vertex, weight}, edges);"],["libs/routing/index_router.cpp","          auto next = edge.GetTarget();\n          auto const nextWeight = weight + edge.GetWeight();\n          if (!std::isfinite(nextWeight.GetWeight()) || !starter.CheckLength(nextWeight))\n            continue;\n          auto nextHistory = history;\n          if (Cb6AdvanceRouteHistory(next, starter, nextHistory) != RouterResultCode::NoError)\n            continue;","          ++considered;\n          auto next = edge.GetTarget();\n          auto const nextWeight = weight + edge.GetWeight();\n          if (!std::isfinite(nextWeight.GetWeight()) || !starter.CheckLength(nextWeight))\n          {\n            ++rejectedWeight;\n            continue;\n          }\n          auto nextHistory = history;\n          if (Cb6AdvanceRouteHistory(next, starter, nextHistory) != RouterResultCode::NoError)\n          {\n            ++rejectedHistory;\n            continue;\n          }\n          // Preserve different histories and direction; permit multiple arrival labels.\n          Key key{next, nextHistory.previous, nextHistory.history, nextHistory.prefixUnknown,\n                  nextWeight.GetNumPassThroughChanges()};\n          if (next != finish && !contextBudget.Admit(key))\n          {\n            ++clippedContext;\n            continue;\n          }"],["libs/routing/index_router.cpp","        if (!history.previous)\n          return false;\n        RoutingResult<Segment, RouteWeight> result;","        ++goals;\n        if (!history.previous)\n          return false;\n        RoutingResult<Segment, RouteWeight> result;"],["libs/routing/index_router.cpp","  if (status == cb6::LabelSearchResult::Cancelled)\n    return Result::Cancelled;","  LOG(LINFO, (\"F06Y search labels expanded:\", expanded, \"considered:\", considered, \"weight rejected:\",\n              rejectedWeight, \"history rejected:\", rejectedHistory, \"context clipped:\", clippedContext,\n              \"goals:\", goals, \"status:\", static_cast<int>(status)));\n  if (status == cb6::LabelSearchResult::Cancelled)\n    return Result::Cancelled;"]]
+          changes = [["libs/routing/index_router.cpp","  double elapsedWeight = 0.0;\n};","  double elapsedWeight = 0.0;\n  std::size_t seedOffset = 0;\n  bool followsSeed = false;\n};"],["libs/routing/index_router.cpp","auto Cb6FindHistoryPaths(IndexGraphStarter & starter, base::Cancellable const & cancellable, Emitter && emitter)","auto Cb6FindHistoryPaths(IndexGraphStarter & starter, base::Cancellable const & cancellable,\n                         std::vector<Segment> const & seedPath, Emitter && emitter)"],["libs/routing/index_router.cpp","  Cb6HistoryState initial;\n  if (Cb6AdvanceRouteHistory(start, starter, initial)","  Cb6HistoryState initial;\n  initial.followsSeed = !seedPath.empty() && seedPath.front() == start;\n  if (Cb6AdvanceRouteHistory(start, starter, initial)"],["libs/routing/index_router.cpp","          // Preserve different histories and direction; permit multiple arrival labels.","          // A native A* route is guidance only: every edge is independently\n          // generated by the graph and has already passed ordered-history checks.\n          nextHistory.followsSeed = history.followsSeed && history.seedOffset + 1 < seedPath.size() &&\n                                    seedPath[history.seedOffset + 1] == next;\n          if (nextHistory.followsSeed)\n            ++nextHistory.seedOffset;\n          // Preserve different histories and direction; permit multiple arrival labels."],["libs/routing/index_router.cpp","          if (next != finish && !contextBudget.Admit(key))","          if (!nextHistory.followsSeed && next != finish && !contextBudget.Admit(key))"],["libs/routing/index_router.cpp","          auto const score = (nextWeight + heuristic).GetIntegratedWeight();","          auto const score = nextHistory.followsSeed\n                                 ? -1e12 - static_cast<double>(nextHistory.seedOffset)\n                                 : (nextWeight + heuristic).GetIntegratedWeight();"],["libs/routing/index_router.cpp","    auto const status = Cb6FindHistoryPaths(starter, delegate.GetCancellable(),","    RoutingResult<Vertex, Weight> seed;\n    auto const seedStatus = Algo().FindPathBidirectional(params, seed);\n    if (seedStatus == Algo::Result::Cancelled)\n      return RouterResultCode::Cancelled;\n    LOG(LINFO, (\"F06Y native guidance status:\", static_cast<int>(seedStatus), \"segments:\", seed.m_path.size()));\n    auto const status = Cb6FindHistoryPaths(starter, delegate.GetCancellable(), seed.m_path,"]]
           before, after = {}, {}
           for path, old, new in changes:
               if path not in before:
                   before[path] = (root / path).read_bytes().decode('utf-8')
                   after[path] = before[path]
               if after[path].count(old) != 1:
-                  raise SystemExit('F06Y-R anchor mismatch: ' + path + ' ' + repr(old[:130]))
+                  raise SystemExit('F06Y-G anchor mismatch: ' + path + ' ' + repr(old[:130]))
               after[path] = after[path].replace(old, new, 1)
           patch = ''.join(''.join(difflib.unified_diff(before[p].splitlines(keepends=True), after[p].splitlines(keepends=True), fromfile='a/'+p, tofile='b/'+p)) for p in sorted(after))
-          pathlib.Path('F06Y_R.patch').write_bytes(patch.encode('utf-8'))
-          pathlib.Path('F06Y_R_SOURCE_SHA256SUMS').write_text(''.join(hashlib.sha256(after[p].encode('utf-8')).hexdigest()+'  '+p+'\n' for p in sorted(after)), encoding='utf-8')
-          pathlib.Path('F06Y_R_test.cpp').write_text("#include \"routing/cb6_route_history.hpp\"\n#include \"routing/cb6_history_search.hpp\"\n#include <map>\n#include <tuple>\n#include <cassert>\n#include <iostream>\nusing namespace routing::cb6;\nint main() {\n  std::map<uint32_t,std::vector<std::vector<uint32_t>>> rules{{2,{{4,5}}},{9,{{7,8,10}}}};\n  std::vector<uint32_t> a{1,2,4}, b{1,3,4}, c{9,7,8}, d{1,2,7};\n  CompactKnownHistory(rules,a); assert((a==std::vector<uint32_t>{2,4}));\n  CompactKnownHistory(rules,b); assert((b==std::vector<uint32_t>{4}));\n  CompactKnownHistory(rules,c); assert((c==std::vector<uint32_t>{9,7,8}));\n  CompactKnownHistory(rules,d); assert((d==std::vector<uint32_t>{7}));\n  ContextBudget<std::tuple<int,std::vector<uint32_t>,bool>> cap(2);\n  assert(cap.Admit({4,a,false}) && cap.Admit({4,a,false}) && !cap.Admit({4,a,false}));\n  assert(cap.Admit({4,b,false}) && cap.Admit({4,a,true}));\n  std::cout<<\"F06Y-R compact relevant history/context limits: 6 PASS\\n\";\n}\n", encoding='utf-8')
-          print('F06Y-R anchored changes:', len(changes), 'files:', len(after))
-          F06YR_PY
-          (cd comaps && patch --batch --forward --fuzz=0 -p1 < ../F06Y_R.patch && sha256sum -c ../F06Y_R_SOURCE_SHA256SUMS)
+          pathlib.Path('F06Y_G.patch').write_bytes(patch.encode('utf-8'))
+          pathlib.Path('F06Y_G_SOURCE_SHA256SUMS').write_text(''.join(hashlib.sha256(after[p].encode('utf-8')).hexdigest()+'  '+p+'\n' for p in sorted(after)), encoding='utf-8')
+          pathlib.Path('F06Y_G_test.cpp').write_text("#include \"routing/cb6_history_search.hpp\"\n#include \"routing/cb6_route_history.hpp\"\n#include <cassert>\n#include <map>\n#include <iostream>\nusing namespace routing::cb6;\nstruct State { std::vector<uint32_t> history; unsigned offset=0; bool guide=true; };\nint main(){\n  std::vector<int> seed{1,2,4,5};\n  std::map<int,std::vector<int>> graph{{1,{2,3}},{2,{4}},{3,{4}},{4,{5}}};\n  std::map<uint32_t,std::vector<std::vector<uint32_t>>> rules;\n  std::vector<int> path;\n  auto run=[&](){\n    return SearchHistoryLabels(1,5,State{{1}},0,100,[]{return LabelStop::Continue;},\n      [&](int v,State const & s,int w,auto offer){\n        for(int n:graph[v]){\n          if(IsRestrictedByOrderedHistory(rules,s.history,n)) continue;\n          auto child=s; AppendHistoryFeature(child.history,n);\n          child.guide=s.guide && s.offset+1<seed.size() && seed[s.offset+1]==n;\n          if(child.guide) ++child.offset;\n          offer(n,child,w+1,child.guide?-1e12-child.offset:double(w+1));\n        }},\n      [&](std::vector<int> && p,State const &,int){path=std::move(p);return true;});\n  };\n  assert(run()==LabelSearchResult::Accepted && path==seed);\n  rules[5]={{4,2}};\n  assert(run()==LabelSearchResult::Accepted && (path==std::vector<int>{1,3,4,5}));\n  rules[5].push_back({4,3});\n  assert(run()==LabelSearchResult::Exhausted);\n  std::cout<<\"F06Y-G native guide cannot bypass history: 3 PASS\\n\";\n}\n", encoding='utf-8')
+          print('F06Y-G anchored changes:', len(changes), 'files:', len(after))
+          F06YG_PY
+          (cd comaps && patch --batch --forward --fuzz=0 -p1 < ../F06Y_G.patch && sha256sum -c ../F06Y_G_SOURCE_SHA256SUMS)
           mkdir -p deliver
           cp inherited-x/F06Y_real_route.cpp F06Y_real_route.cpp
-          cp inherited-x/F06Y_label_test.log deliver/
-          g++ -std=c++20 -Wall -Wextra -Werror -I comaps/libs F06Y_R_test.cpp -o /tmp/f06yr_test
-          /tmp/f06yr_test | tee deliver/F06Y_R_test.log
+          cp inherited-x/F06Y_label_test.log inherited-x/F06Y_R_test.log deliver/
+          g++ -std=c++20 -Wall -Wextra -Werror -I comaps/libs F06Y_G_test.cpp -o /tmp/f06yg_test
+          /tmp/f06yg_test | tee deliver/F06Y_G_test.log
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           bash compile-arm.sh libs/routing/index_router.cpp
-          bash compile-arm.sh libs/routing/index_graph.cpp
-          for obj in deliver/objects/index_router.o deliver/objects/index_graph.o; do
-            file "$obj"
-            readelf -h "$obj" | grep -E 'Machine:.*AArch64'
-          done
+          file deliver/objects/index_router.o
+          readelf -h deliver/objects/index_router.o | grep -E 'Machine:.*AArch64'
+          cp inherited-x/objects/index_graph.o deliver/objects/
           (cd deliver && sha256sum objects/index_router.o objects/index_graph.o > SHA256SUMS)
-          cp inherited-x/F06Y.patch F06Y_R.patch F06Y_R_SOURCE_SHA256SUMS F06Y_R_test.cpp F06Y_real_route.cpp deliver/
-          mkdir -p deliver/overlay/libs/routing deliver/compile-support
+          cp inherited-x/F06Y.patch inherited-x/F06Y_R.patch F06Y_G.patch F06Y_G_SOURCE_SHA256SUMS F06Y_G_test.cpp F06Y_real_route.cpp deliver/
+          mkdir -p deliver/overlay/libs/routing
+          cp -a inherited-x/compile-support deliver/
           cp comaps/libs/routing/{index_router.cpp,index_graph.hpp,cb6_route_history.hpp,cb6_history_search.hpp} deliver/overlay/libs/routing/
-          cp compile-arm.sh comaps/libs/routing/{cb6_free_candidates.hpp,routing_options.hpp} deliver/compile-support/
           (cd comaps && sha256sum libs/routing/index_router.cpp libs/routing/index_graph.hpp libs/routing/cb6_route_history.hpp libs/routing/cb6_history_search.hpp) > deliver/SOURCE_SHA256SUMS
-          printf '%s\n' 'F06Y initial inherited Run 48965182888 Commit bb7a5a8cf87280f1e2492cbf9531066f3c4d783e Artifact 16613074462 SHA256 7533c3177b20d2855e0cc8d6504a85624e5337368c3771ad1db70bb24e0071dc' 'F06Y initial 7 new tests inherited; actual route result 8 failed, corrected label explosion; mode1 disabled in product; official membership unchanged' > deliver/PROVENANCE.txt
+          printf '%s\n' 'F06Y-R inherited Run 48966506048 Commit b1601513d06fac4811985045bd11c8624cb4fb7e Artifact 16614425933 SHA256 cb5346f34fac161d41893bd613d6b364712d027f0a117b8b9b89e7bb007c0105' 'F06Y prior 7+6 PASS inherited. 80000 labels expanded and zero goals in first correction; guide from native A* verified edge-by-edge. No official membership change; production mode1 disabled.' > deliver/PROVENANCE.txt
       - name: Existing host build prerequisites
         run: |
           sudo apt-get update
@@ -142,7 +95,7 @@ jobs:
           target_link_libraries(f06y_actual_route PRIVATE routing)
           EOF
           cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
-          cmake --build native-build --target f06y_actual_route --parallel 2
+          cmake --build native-build --target f06y_actual_route --parallel 3
       - name: Run new actual route using unchanged 261101 MWM
         run: |
           set -euo pipefail
@@ -157,7 +110,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: CB6_F06Y_ARM64_CORRECTED
+          name: CB6_F06Y_ARM64_GUIDED
           path: deliver/
           if-no-files-found: error
           retention-days: 90
