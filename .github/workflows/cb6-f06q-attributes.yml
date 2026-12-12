@@ -1,0 +1,90 @@
+name: F06Q boundary attributes
+on:
+  push:
+    branches: [cb6-f06p-boundary]
+    paths: [.github/workflows/cb6-f06q-attributes.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2db251c233723446289489c102dbb16eea4f5389
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48931882638
+          name: CB6_F06O_SAPPORO_MWM_261101
+          path: maps
+      - name: Host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          python3 -m venv "$RUNNER_TEMP/cb6-python"
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3
+          echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
+      - name: Fixed source
+        run: |
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps checkout --detach FETCH_HEAD
+          git -C comaps submodule sync --recursive
+          git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C comaps submodule update --init --recursive --depth=1 --jobs=4
+      - name: Build existing extractor
+        run: |
+          (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          (cd comaps && ./tools/unix/generate_desktop_ui_strings.sh)
+          mkdir -p output
+          cat > "$PWD/target_attributes.cpp" <<'CPP'
+          #include "indexer/features_vector.hpp"
+          #include "indexer/classificator_loader.hpp"
+          #include "platform/platform.hpp"
+          #include "platform/mwm_version.hpp"
+          #include <iostream>
+          #include <iomanip>
+          int main(int argc,char **argv) {
+            if(argc!=3) return 2;
+            GetPlatform().SetResourceDir(std::string(argv[2])+"/");
+            classificator::Load();
+            FeaturesVectorTest mwm(argv[1]);
+            if(version::MwmVersion::Read(mwm.GetContainer()).GetVersion()!=261101) return 3;
+            for(uint32_t id : {3471,3472,3501,3528,3529,3554,3555,3702,3703,3737,3749,3752,15497}) {
+              auto ft=mwm.GetVector().GetByIndex(id);
+              if(!ft) return 4;
+              std::cout << "FEATURE " << id << " " << ft->DebugString() << "\\n";
+              if(ft->GetGeomType()==feature::GeomType::Line) {
+                auto const & pts=ft->GetPoints(FeatureType::BEST_GEOMETRY);
+                for(size_t i=0;i<pts.size();++i)
+                  std::cout << "POINT " << id << " " << i << " " << std::setprecision(17) << pts[i].x << " " << pts[i].y << "\\n";
+              }
+            }
+          }
+          CPP
+          cat >> comaps/libs/routing/CMakeLists.txt <<EOF
+          add_executable(r4_extract "$PWD/target_attributes.cpp")
+          target_link_libraries(r4_extract PRIVATE routing)
+          EOF
+          cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
+          cmake --build native-build --target r4_extract --parallel 2
+      - name: Extract targeted attributes
+        run: |
+          map=$(find maps -name '*.mwm' -type f)
+          (cd comaps && SKIP_PYTHON_VENV=1 ./tools/unix/generate_drules.sh)
+          export MWM_RESOURCES_DIR="$PWD/comaps/data/"
+          native-build/r4_extract "$map" "$PWD/comaps/data" > output/attributes.txt
+          wc -l output/attributes.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F06Q_ATTRIBUTES
+          path: output/
+          retention-days: 90
