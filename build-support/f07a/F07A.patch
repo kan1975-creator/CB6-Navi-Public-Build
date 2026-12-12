@@ -1,0 +1,15 @@
+--- a/libs/routing/cb6_history_search.hpp
++++ b/libs/routing/cb6_history_search.hpp
+@@ -82,7 +82,11 @@
+ 
+   double Rank(GuideCursor const & c, double ordinary) const
+   {
+-    return c.active ? -1e12 - 32.0 * static_cast<double>(c.offset) + c.away : ordinary;
++    if (!c.active || !std::isfinite(ordinary))
++      return ordinary;
++    // Preserve guide progress and detour priority; break ties by native cost.
++    double const costTie = 0.25 + std::atan(ordinary / 1000.0) / 8.0;
++    return -1e12 - 32.0 * static_cast<double>(c.offset) + c.away + costTie;
+   }
+ 
+ private:
