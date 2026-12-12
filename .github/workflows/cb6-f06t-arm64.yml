@@ -36,7 +36,9 @@ jobs:
           git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
           git -C comaps checkout --detach FETCH_HEAD
           git -C comaps submodule update --init --recursive --depth=1 --jobs 4
-          sdkmanager 'ndk;28.2.13676358'
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
       - name: Compile changed translation unit only
         run: |
           set -euo pipefail
