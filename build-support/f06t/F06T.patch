@@ -1,0 +1,46 @@
+--- a/libs/routing/index_router.cpp
++++ b/libs/routing/index_router.cpp
+@@ -75,7 +75,7 @@
+ using namespace std;
+ 
+ // F06L: inherited directional candidates only; not a complete official corridor.
+-static bool Cb6IsInheritedFreeCandidate(Segment const & seg)
++[[maybe_unused]] static bool Cb6IsInheritedFreeCandidate(Segment const & seg)
+ {
+   struct Key { uint32_t feature; uint32_t segment; bool forward; };
+   static constexpr Key keys[] = {
+@@ -130,6 +130,16 @@
+ }
+ 
+ 
++// F06T: provisional keys are not official directional membership.
++// No direction-specific official boundary evidence has been established yet.
++static bool Cb6IsOfficialFreeMember(Segment const & seg)
++{
++  if (seg.GetFeatureId() == 3472 || seg.GetFeatureId() == 15497)
++    return false;
++  return false;
++}
++
++
+ namespace
+ {
+ size_t constexpr kMaxRoadCandidates = 10;
+@@ -445,7 +455,7 @@
+         if (!handle.IsAlive() || handle.GetInfo()->GetVersion() != 261101 ||
+             handle.GetInfo()->GetCountryName() != "Japan_Hokkaido Region_Sapporo")
+           continue;
+-        hasCertifiedFree |= Cb6IsInheritedFreeCandidate(seg);
++        hasCertifiedFree |= Cb6IsOfficialFreeMember(seg);
+       }
+       if (!hasCertifiedFree)
+         return RouterResultCode::RouteNotFound;
+@@ -869,7 +879,7 @@
+         if (!handle.IsAlive() || handle.GetInfo()->GetVersion() != 261101 ||
+             handle.GetInfo()->GetCountryName() != "Japan_Hokkaido Region_Sapporo")
+           continue;
+-        certified |= Cb6IsInheritedFreeCandidate(seg);
++        certified |= Cb6IsOfficialFreeMember(seg);
+       }
+       if (!toll && !fallbackAvailable && !certified)
+       {
