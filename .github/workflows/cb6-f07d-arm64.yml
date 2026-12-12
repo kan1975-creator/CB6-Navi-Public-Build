@@ -1,0 +1,78 @@
+name: F07D region-aware ARM64
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f07d-arm64.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  cross-mwm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore F07A verified source and existing maps
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16646061094/zip' -o f06y.zip
+          echo '0f0a3061c83dec5d84f7ff4d6caa317f2322615b3ea6de70f715e6da91ad8677  f06y.zip' | sha256sum -c -
+          unzip -q f06y.zip -d deliver
+          (cd deliver && sha256sum -c SHA256SUMS)
+          (cd deliver/overlay && sha256sum -c ../SOURCE_SHA256SUMS)
+      - name: Fixed dependencies
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps checkout --detach FETCH_HEAD
+          git -C comaps submodule update --init --recursive --depth=1 --jobs 4
+      - name: Apply original F07D patch and compile ARM64
+        run: |
+          set -euo pipefail
+          cp -a deliver/overlay/libs/routing/. comaps/libs/routing/
+          cp deliver/compile-support/{cb6_free_candidates.hpp,routing_options.hpp} comaps/libs/routing/
+          cp deliver/F06Z_reverse_cross_mwm.cpp F06Z_reverse_cross_mwm.cpp
+          echo '075ba10f909679c5f29ec0d8cad790c1cb5f5192088134ef1e03b04ef03730ed  build-support/f07d/F07D.patch' | sha256sum -c -
+          patch -d comaps -p1 --fuzz=0 < build-support/f07d/F07D.patch
+          echo 'afa39de2695e5a9b0b4ae272b719c79b3e5aec76122866f4b57fbab675075173  comaps/libs/routing/index_router.cpp' | sha256sum -c -
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
+          cp deliver/compile-support/compile-arm.sh compile-arm.sh
+          bash compile-arm.sh libs/routing/index_router.cpp
+          readelf -h deliver/objects/index_router.o | grep AArch64
+          cp comaps/libs/routing/index_router.cpp deliver/overlay/libs/routing/
+          cp build-support/f07d/F07D.patch deliver/
+          (cd deliver/overlay && sha256sum libs/routing/* > ../SOURCE_SHA256SUMS)
+          (cd deliver && sha256sum objects/*.o > SHA256SUMS)
+      - name: New region identity predicate test
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('comaps/libs/routing/index_router.cpp').read_text()
+          a=s.index('struct Cb6OfficialKey')
+          b=s.index('\n}',a)+2
+          f=s[a:b]
+          assert 'key.region == region' in f
+          assert '3472' in f and '15497' in f
+          assert s.count('handle.GetInfo()->GetVersion() != 261101') >= 2
+          assert 'std::array<Cb6OfficialKey, 0>' in f
+          pre='#include <array>\n#include <algorithm>\n#include <string_view>\n#include <cstdint>\n#include <cassert>\nstruct Segment { uint32_t f,s; bool d; uint32_t GetFeatureId() const{return f;} uint32_t GetSegmentIdx() const{return s;} bool IsForward() const{return d;} };\n'
+          f=f.replace('std::array<Cb6OfficialKey, 0> kCb6OfficialFreeKeys{}','std::array<Cb6OfficialKey, 3> kCb6OfficialFreeKeys{{{"West",1,2,true},{"West",3472,2,true},{"West",15497,2,true}}}')
+          Path('region_test.cpp').write_text(pre+f+'\nint main(){assert(Cb6IsOfficialFreeMember({1,2,true},"West")); assert(!Cb6IsOfficialFreeMember({1,2,true},"Sapporo")); assert(!Cb6IsOfficialFreeMember({1,2,false},"West")); assert(!Cb6IsOfficialFreeMember({1,3,true},"West")); assert(!Cb6IsOfficialFreeMember({3472,2,true},"West")); assert(!Cb6IsOfficialFreeMember({15497,2,true},"West"));}\n')
+          PY
+          c++ -std=c++17 region_test.cpp -o region_test
+          ./region_test
+          cp region_test.cpp deliver/
+          echo 'F07D synthetic region identity six assertions PASS; production membership remains empty' | tee deliver/F07D_region_test.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_F07D_ARM64
+          path: deliver/
+          if-no-files-found: error
+          retention-days: 90
