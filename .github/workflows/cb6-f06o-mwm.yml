@@ -1,0 +1,30 @@
+name: CB6 F06O verified Sapporo MWM
+on:
+  push:
+    branches: [cb6-f06o-sapporo-mwm-261101]
+    paths: ['.github/workflows/cb6-f06o-mwm.yml']
+permissions:
+  contents: read
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download and verify exact MWM
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          f='evidence/Japan_Hokkaido Region_Sapporo.mwm'
+          curl --fail --location --retry 2 --max-time 600 'https://mapgen-fi-1.comaps.app/maps/2026.06.28/261101/Japan_Hokkaido%20Region_Sapporo.mwm' -o "$f"
+          test "$(stat -c %s "$f")" = 76435111
+          printf '%s  %s\n' '3fd6e8e9dc78ae120f3a2ebce64864ff4e954963' "$f" | sha1sum -c -
+          stat -c %s "$f" | tee evidence/size.txt
+          sha1sum "$f" | tee evidence/sha1.txt
+          sha256sum "$f" | tee evidence/sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_F06O_SAPPORO_MWM_261101
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
