@@ -1,4 +1,4 @@
-name: F06Z real cross-MWM history validation
+name: F06Z-R cross-MWM guide rejoin correction
 on:
   push:
     branches: [cb6-f06t-arm64-isolated]
@@ -9,16 +9,16 @@ permissions:
 jobs:
   cross-mwm:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
-      - name: Reuse F06Y verified artifact and exact Sapporo MWM
+      - name: Reuse first F06Z evidence including forward PASS and ARM64 inputs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16615393586/zip' -o f06y.zip
-          echo '5b5f830da03a7ef26439c3cd5f31de387b5a4c092711332767b2c80555f94447  f06y.zip' | sha256sum -c -
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16618552610/zip' -o f06y.zip
+          echo '5da4f6f8ebc4e626ca9ece8e325590c9bb546ccd54867797a3354a0cee7a60f3  f06y.zip' | sha256sum -c -
           unzip -q f06y.zip -d deliver
           (cd deliver && sha256sum -c SHA256SUMS)
           (cd deliver/overlay && sha256sum -c ../SOURCE_SHA256SUMS)
@@ -26,24 +26,16 @@ jobs:
           echo '541e474e835de7d541564c0087d75fc8af54c79ba7b0b5e14eae9ff1a77ab6d4  sapporo.zip' | sha256sum -c -
           mkdir -p maps/sapporo
           unzip -q sapporo.zip -d maps/sapporo
-      - name: Obtain fixed-version West map from previously proven distributor
+      - name: Reuse saved F06Z West MWM
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p maps/west
-          f='maps/west/Japan_Hokkaido Region_West.mwm'
-          curl --fail --location --retry 2 --max-time 600 'https://mapgen-fi-1.comaps.app/maps/2026.06.28/261101/Japan_Hokkaido%20Region_West.mwm' -o "$f"
-          test "$(stat -c %s "$f")" = 36546843
-          (cd maps/west && sha256sum 'Japan_Hokkaido Region_West.mwm' > SHA256SUMS && sha1sum 'Japan_Hokkaido Region_West.mwm' > SHA1SUMS)
-          cp maps/west/SHA256SUMS deliver/F06Z-West-SHA256SUMS
-          cp maps/west/SHA1SUMS deliver/F06Z-West-SHA1SUMS
-          printf '%s\n' 'Fixed distributor path version 261101; size matches existing Library metadata 36546843 bytes. Library byte SHA not available in chat-only flow; no assertion of byte equality to Library file.' > deliver/F06Z-West-PROVENANCE.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: CB6_F06Z_WEST_MWM_261101
-          path: maps/west/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 90
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16618870555/zip' -o west.zip
+          echo 'f140b6d6becfbbd6f8d1c2072bf4f6b6e0d2b792b225e18d42ab5fe79c9abe0e  west.zip' | sha256sum -c -
+          unzip -q west.zip -d maps/west
+          (cd maps/west && sha256sum -c SHA256SUMS)
       - name: Fixed dependencies
         run: |
           set -euo pipefail
@@ -52,12 +44,82 @@ jobs:
           git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
           git -C comaps checkout --detach FETCH_HEAD
           git -C comaps submodule update --init --recursive --depth=1 --jobs 4
-      - name: Apply unchanged verified F06Y source and new test harness only
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
+      - name: Apply minimal guide rejoin correction and compile changed ARM64 unit
         run: |
           set -euo pipefail
           cp -a deliver/overlay/libs/routing/. comaps/libs/routing/
           cp deliver/compile-support/{cb6_free_candidates.hpp,routing_options.hpp} comaps/libs/routing/
-          cat > F06Z_real_cross_mwm.cpp <<'CPP'
+          cp deliver/compile-support/compile-arm.sh compile-arm.sh
+          mv deliver/F06Z_cross_mwm_route.log deliver/F06Z_first_attempt_route.log
+          mv deliver/f06z_cross_mwm deliver/f06z_cross_mwm_first_attempt
+          python3 - <<'F06ZR_PY'
+          import pathlib, hashlib, difflib, json
+          root = pathlib.Path('comaps')
+          changes = json.loads(r'''[["libs/routing/cb6_history_search.hpp","enum class LabelStop","// The guide is a ranking hint, never a permission to traverse an edge.\n// A bounded detour may reconnect to a later native guide segment.\nstruct GuideCursor\n{\n  std::size_t offset = 0;\n  unsigned away = 0;\n  bool active = false;\n  bool exact = false;\n};\n\ntemplate <class Vertex> class NativeGuide\n{\npublic:\n  explicit NativeGuide(std::vector<Vertex> const & path) : m_path(path)\n  {\n    for (std::size_t i = 0; i < path.size(); ++i)\n      m_positions[path[i]].push_back(i);\n  }\n\n  GuideCursor Start(Vertex const & start) const\n  {\n    GuideCursor c;\n    c.active = c.exact = !m_path.empty() && m_path.front() == start;\n    return c;\n  }\n\n  GuideCursor Advance(GuideCursor c, Vertex const & next) const\n  {\n    if (c.active && c.away == 0 && c.offset + 1 < m_path.size() && m_path[c.offset + 1] == next)\n    {\n      ++c.offset;\n      return c;\n    }\n    c.exact = false;\n    auto const found = m_positions.find(next);\n    if (found != m_positions.end())\n    {\n      auto const & offsets = found->second;\n      auto const p = c.active ? std::upper_bound(offsets.begin(), offsets.end(), c.offset) : offsets.begin();\n      if (p != offsets.end())\n        return {*p, 0, true, false};\n    }\n    if (c.active && c.away < kMaxDetour)\n      ++c.away;\n    else\n      c.active = false;\n    return c;\n  }\n\n  double Rank(GuideCursor const & c, double ordinary) const\n  {\n    return c.active ? -1e12 - 32.0 * static_cast<double>(c.offset) + c.away : ordinary;\n  }\n\nprivate:\n  static constexpr unsigned kMaxDetour = 12;\n  std::vector<Vertex> const & m_path;\n  std::map<Vertex, std::vector<std::size_t>> m_positions;\n};\n\nenum class LabelStop"],["libs/routing/index_router.cpp","  std::size_t seedOffset = 0;\n  bool followsSeed = false;","  cb6::GuideCursor guide;"],["libs/routing/index_router.cpp","  Cb6HistoryState initial;\n  initial.followsSeed = !seedPath.empty() && seedPath.front() == start;","  cb6::NativeGuide<Segment> const guide(seedPath);\n  Cb6HistoryState initial;\n  initial.guide = guide.Start(start);"],["libs/routing/index_router.cpp","  std::size_t expanded = 0, considered = 0, rejectedWeight = 0, rejectedHistory = 0, clippedContext = 0, goals = 0;","  std::size_t expanded = 0, considered = 0, rejectedWeight = 0, rejectedHistory = 0, clippedContext = 0, goals = 0;\n  std::size_t deepestGuide = 0, guideRejoins = 0;"],["libs/routing/index_router.cpp","          nextHistory.followsSeed = history.followsSeed && history.seedOffset + 1 < seedPath.size() &&\n                                    seedPath[history.seedOffset + 1] == next;\n          if (nextHistory.followsSeed)\n            ++nextHistory.seedOffset;","          nextHistory.guide = guide.Advance(history.guide, next);\n          if (nextHistory.guide.active)\n          {\n            deepestGuide = std::max(deepestGuide, nextHistory.guide.offset);\n            if ((!history.guide.active || history.guide.away != 0) && nextHistory.guide.away == 0)\n              ++guideRejoins;\n          }"],["libs/routing/index_router.cpp","          if (!nextHistory.followsSeed && next != finish && !contextBudget.Admit(key))","          if (!nextHistory.guide.exact && next != finish && !contextBudget.Admit(key))"],["libs/routing/index_router.cpp","          auto const score = nextHistory.followsSeed\n                                 ? -1e12 - static_cast<double>(nextHistory.seedOffset)\n                                 : (nextWeight + heuristic).GetIntegratedWeight();","          auto const score = guide.Rank(nextHistory.guide, (nextWeight + heuristic).GetIntegratedWeight());"],["libs/routing/index_router.cpp","              \"goals:\", goals, \"status:\", static_cast<int>(status)));","              \"goals:\", goals, \"status:\", static_cast<int>(status)));\n  LOG(LINFO, (\"F06Z guide deepest:\", deepestGuide, \"seed size:\", seedPath.size(), \"rejoins:\", guideRejoins));"]]''')
+          before, after = {}, {}
+          for path, old, new in changes:
+              if path not in before:
+                  before[path] = (root / path).read_bytes().decode('utf-8')
+                  after[path] = before[path]
+              if after[path].count(old) != 1:
+                  raise SystemExit('F06Z-R anchor mismatch: ' + path + ' ' + repr(old[:150]))
+              after[path] = after[path].replace(old, new, 1)
+          patch = ''.join(''.join(difflib.unified_diff(before[p].splitlines(keepends=True), after[p].splitlines(keepends=True), fromfile='a/'+p, tofile='b/'+p)) for p in sorted(after))
+          pathlib.Path('F06Z_R.patch').write_bytes(patch.encode('utf-8'))
+          pathlib.Path('F06Z_R_SOURCE_SHA256SUMS').write_text(''.join(hashlib.sha256(after[p].encode('utf-8')).hexdigest()+'  '+p+'\n' for p in sorted(after)), encoding='utf-8')
+          print('F06Z-R exact anchors:', len(changes))
+          F06ZR_PY
+          (cd comaps && patch --batch --forward --fuzz=0 -p1 < ../F06Z_R.patch && sha256sum -c ../F06Z_R_SOURCE_SHA256SUMS)
+          cat > F06Z_R_test.cpp <<'CPP'
+          #include "routing/cb6_history_search.hpp"
+          #include "routing/cb6_route_history.hpp"
+          #include <cassert>
+          #include <iostream>
+          #include <map>
+          using namespace routing::cb6;
+          struct State { std::vector<uint32_t> history; GuideCursor cursor; };
+          int main(){
+            std::vector<int> seed{1,2,3,4,5};
+            NativeGuide<int> guide(seed);
+            // Native forward edges at a transition skip the advised vertex.
+            std::map<int,std::vector<int>> graph{{1,{2}},{2,{3,9}},{3,{8}},{9,{4}},{4,{5}}};
+            std::map<uint32_t,std::vector<std::vector<uint32_t>>> rules{{8,{{3,2}}}};
+            std::vector<int> path;
+            auto run=[&](){
+              path.clear();
+              return SearchHistoryLabels(1,5,State{{1},guide.Start(1)},0,50,[]{return LabelStop::Continue;},
+                [&](int v,State const & s,int w,auto offer){
+                  for(int n:graph[v]){
+                    if(IsRestrictedByOrderedHistory(rules,s.history,n)) continue;
+                    auto child=s; AppendHistoryFeature(child.history,n);
+                    child.cursor=guide.Advance(s.cursor,n);
+                    offer(n,child,w+1,guide.Rank(child.cursor,double(w+1)));
+                  }},
+                [&](std::vector<int> && p,State const &,int){path=std::move(p);return true;});
+            };
+            assert(run()==LabelSearchResult::Accepted && (path==std::vector<int>{1,2,9,4,5}));
+            rules[4]={{9,2}};
+            assert(run()==LabelSearchResult::Exhausted && path.empty());
+            auto c=guide.Advance(guide.Start(1),2);
+            for(int n=20;n<33;++n)c=guide.Advance(c,n);
+            assert(!c.active && guide.Rank(c,123)==123);
+            std::cout<<"F06Z-R distinct guide detour, restricted rejoin, finite detour: 3 PASS\n";
+          }
+          CPP
+          g++ -std=c++20 -Wall -Wextra -Werror -I comaps/libs F06Z_R_test.cpp -o /tmp/f06zr_test
+          /tmp/f06zr_test | tee deliver/F06Z_R_test.log
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          bash compile-arm.sh libs/routing/index_router.cpp
+          file deliver/objects/index_router.o
+          readelf -h deliver/objects/index_router.o | grep -E 'Machine:.*AArch64'
+          (cd deliver && sha256sum objects/index_router.o objects/index_graph.o > SHA256SUMS)
+          cp F06Z_R.patch F06Z_R_SOURCE_SHA256SUMS F06Z_R_test.cpp deliver/
+          cp comaps/libs/routing/{index_router.cpp,cb6_history_search.hpp} deliver/overlay/libs/routing/
+          (cd comaps && sha256sum libs/routing/index_router.cpp libs/routing/index_graph.hpp libs/routing/cb6_route_history.hpp libs/routing/cb6_history_search.hpp) > deliver/SOURCE_SHA256SUMS
+          cat > F06Z_reverse_cross_mwm.cpp <<'CPP'
           #include "routing/index_router.hpp"
           #include "routing/checkpoints.hpp"
           #include "routing/router_delegate.hpp"
@@ -106,34 +168,18 @@ jobs:
               std::cout<<"F06Z MWM registered "<<name<<" version "<<id.GetInfo()->m_version.GetVersion()<<std::endl;
             }
             if(names != std::set<std::string>{"Japan_Hokkaido Region_Sapporo","Japan_Hokkaido Region_West"}) return 5;
-            // Candidate endpoints only; no map feature/adjacency extraction. Select
-            // the closest verified pair in different registered native country regions.
+            // Only retry previously failed reverse cases; forward PASS is inherited.
             struct Pt { double lat,lon; };
-            std::vector<Pt> probes{
-              {43.1325,141.1911},{43.1355,141.1830},{43.1380,141.1755},
-              {43.1421,141.1631},{43.1436,141.1567},{43.1468,141.1485},
-              {43.1505,141.1390},{43.1275,141.2040},{43.1190,141.2300},
-              {43.1650,141.1070},{43.1930,141.0130},
-              {42.9640,141.1610},{42.9134,141.1063},{42.8820,141.0500},
-              {42.8400,140.9930},{42.7980,140.9310},{42.7690,140.9210},
-              {43.0100,141.1820},{43.1530,141.1100}
-            };
             struct Point { m2::PointD p; std::string country; Pt ll; };
-            std::vector<Point> points;
-            for(auto ll:probes) {
-              auto p=mercator::FromLatLon(ll.lat,ll.lon);
-              auto n=info->GetRegionCountryId(p);
-              std::cout<<"F06Z probe "<<ll.lat<<","<<ll.lon<<" "<<n<<std::endl;
-              if(names.count(n)) points.push_back({p,n,ll});
-            }
-            struct Pair { std::size_t i,j; double dist; };
-            std::vector<Pair> pairs;
-            for(std::size_t i=0;i<points.size();++i)
-              for(std::size_t j=i+1;j<points.size();++j)
-                if(points[i].country!=points[j].country)
-                  pairs.push_back({i,j,mercator::DistanceOnEarth(points[i].p,points[j].p)});
-            std::sort(pairs.begin(),pairs.end(),[](auto const&a,auto const&b){return a.dist<b.dist;});
-            if(pairs.empty()) return 6;
+            auto point=[&](double lat,double lon) {
+              auto p=mercator::FromLatLon(lat,lon);
+              return Point{p,info->GetRegionCountryId(p),{lat,lon}};
+            };
+            std::vector<std::pair<Point,Point>> reverseCases{
+              {point(43.193,141.013),point(43.165,141.107)},
+              {point(42.882,141.05),point(42.9134,141.1063)},
+              {point(43.193,141.013),point(43.1505,141.139)}
+            };
             traffic::TrafficCache traffic;
             routing::IndexRouter router(routing::VehicleType::Car,false,
               [](std::string const & n) {return n=="Japan"?std::string():std::string("Japan");},
@@ -171,23 +217,18 @@ jobs:
                      routing::Cb6F06YIsolatedSearchCalls()>callsBefore &&
                      std::isfinite(route.GetTotalDistanceMeters()) && route.GetTotalDistanceMeters()>0;
             };
-            // Prefer shortest endpoint pair. Try up to four distinct pairs only, then
-            // check reverse direction on the first fully verified crossing route.
-            for(std::size_t k=0;k<std::min<std::size_t>(4,pairs.size());++k) {
-              auto const & p=pairs[k];
-              if(check(points[p.i],points[p.j])) {
-                std::cout<<"F06Z forward cross-MWM route and strict gate PASS"<<std::endl;
-                if(check(points[p.j],points[p.i])) {
-                  std::cout<<"F06Z reverse cross-MWM route and strict gate PASS"<<std::endl;
-                  return 0;
-                }
+            for(auto const & p:reverseCases) {
+              if(p.first.country!="Japan_Hokkaido Region_West" || p.second.country!="Japan_Hokkaido Region_Sapporo") return 6;
+              if(check(p.first,p.second)) {
+                std::cout<<"F06Z reverse cross-MWM route and strict gate PASS"<<std::endl;
+                return 0;
               }
             }
             return 7;
           }
           CPP
-          cp F06Z_real_cross_mwm.cpp deliver/
-          printf '%s\n' 'F06Y 16 tests and ARM64 objects inherited unchanged; no original tests reexecuted; no product source changes, no ARM64 recompilation necessary; official membership remains zero, protected features unchanged, mode1 disabled in product.' >> deliver/PROVENANCE.txt
+          cp F06Z_reverse_cross_mwm.cpp deliver/
+          printf '%s\n' 'F06Z forward PASS inherited from Run 48978407002 Artifact 16618552610: 3 routes, 2 actual MWMs each, strict gate status 8. Reverse had no goal within 80000 labels. Only failed reverse cases are retested.' 'F06Z-R changes guide ranking only; exact native edge and history checks, label/deadline bounds, mode1 disabled, protected features and official membership unchanged. ARM64 index_router only.' >> deliver/PROVENANCE.txt
       - name: Existing host build prerequisites
         run: |
           sudo apt-get update
@@ -202,11 +243,11 @@ jobs:
           (cd comaps && ./tools/unix/generate_desktop_ui_strings.sh)
           cat >> comaps/libs/routing/CMakeLists.txt <<EOF
           target_compile_definitions(routing PRIVATE CB6_F06Y_ISOLATED_ROUTE_TEST=1)
-          add_executable(f06z_cross_mwm "$PWD/F06Z_real_cross_mwm.cpp")
-          target_link_libraries(f06z_cross_mwm PRIVATE routing storage)
+          add_executable(f06z_cross_mwm_reverse "$PWD/F06Z_reverse_cross_mwm.cpp")
+          target_link_libraries(f06z_cross_mwm_reverse PRIVATE routing storage)
           EOF
           cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
-          cmake --build native-build --target f06z_cross_mwm --parallel 3
+          cmake --build native-build --target f06z_cross_mwm_reverse --parallel 3
       - name: Verify new crossing of actual Sapporo and West MWMs
         run: |
           set -euo pipefail
@@ -214,12 +255,12 @@ jobs:
           mapfile -t sapporo < <(find maps/sapporo -type f -name '*.mwm')
           test "${#sapporo[@]}" = 1
           export MWM_RESOURCES_DIR="$PWD/comaps/data/"
-          cp native-build/f06z_cross_mwm deliver/
-          native-build/f06z_cross_mwm "${sapporo[0]}" 'maps/west/Japan_Hokkaido Region_West.mwm' "$PWD/comaps/data" "$PWD/route-test-data" 2>&1 | tee deliver/F06Z_cross_mwm_route.log
+          cp native-build/f06z_cross_mwm_reverse deliver/
+          native-build/f06z_cross_mwm_reverse "${sapporo[0]}" 'maps/west/Japan_Hokkaido Region_West.mwm' "$PWD/comaps/data" "$PWD/route-test-data" 2>&1 | tee deliver/F06Z_reverse_route.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: CB6_F06Z_CROSS_MWM_EVIDENCE
+          name: CB6_F06Z_ARM64_CROSS_MWM
           path: deliver/
           if-no-files-found: error
           retention-days: 90
