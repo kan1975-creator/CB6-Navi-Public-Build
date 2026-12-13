@@ -1,0 +1,28 @@
+name: F07Q census acquisition
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f07q-census.yml']
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Retrieve official census sources
+        run: |
+          mkdir -p deliver
+          curl -fL --max-time 90 'https://www.mlit.go.jp/road/census/r3/data/csv/kasyo01.csv' -o deliver/kasyo01.csv
+          curl -fL --max-time 60 'https://www.mlit.go.jp/road/ir/ir-data/census_visualizationR3/webmap.html?census=01302330300' -o deliver/webmap.html
+          git clone --depth 1 https://github.com/shiwaku/mlit-road-traffic-census-converter.git /tmp/converter
+          grep -R -nE 'geojson_url_base|\.geojson.*format|url =.*geojson' /tmp/converter --include='*.py' > deliver/tile_url_evidence.txt || true
+          cat deliver/tile_url_evidence.txt
+          sha256sum deliver/* > SHA256SUMS
+          mv SHA256SUMS deliver/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F07Q_CENSUS
+          path: deliver/
+          retention-days: 90
