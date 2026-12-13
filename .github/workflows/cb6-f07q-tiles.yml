@@ -1,0 +1,50 @@
+name: F07Q official census tiles
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f07q-tiles.yml']
+permissions:
+  contents: read
+jobs:
+  tiles:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Acquire corridor tiles and extract census IDs
+        run: |
+          mkdir -p deliver/tiles
+          python3 - <<'PY'
+          import math,json,urllib.request,urllib.error,pathlib,concurrent.futures
+          def tile(lon,lat):
+              return int((lon+180)/360*4096),int((1-math.asinh(math.tan(math.radians(lat)))/math.pi)/2*4096)
+          x0,y1=tile(141.55,43.65)
+          x1,y0=tile(142.25,44.05)
+          base='https://www.mlit.go.jp/road/ir/ir-data/census_visualizationR3'
+          tasks=[(rt,x,y) for rt in ('drm10','drm20','drm31','drm32') for x in range(x0,x1+1) for y in range(y0,y1+1)]
+          def get(t):
+              rt,x,y=t
+              url=f'{base}/{rt}/12/{x}/{y}.geojson'
+              try:
+                  data=urllib.request.urlopen(url,timeout=20).read()
+              except urllib.error.HTTPError as e:
+                  if e.code==404:return []
+                  raise
+              obj=json.loads(data)
+              pathlib.Path(f'deliver/tiles/{rt}_{x}_{y}.geojson').write_bytes(data)
+              return obj['features']
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+              features=[f for group in pool.map(get,tasks) for f in group]
+          selected=[f for f in features if str(f['properties'].get('census','')).startswith('0130233')]
+          pathlib.Path('deliver/route233.geojson').write_text(json.dumps({'type':'FeatureCollection','features':selected},ensure_ascii=False))
+          ids=sorted({str(f['properties']['census']) for f in selected})
+          print('tiles',len(list(pathlib.Path('deliver/tiles').glob('*'))),'route233 features',len(selected),'ids',ids)
+          assert selected and '01302330300' in ids
+          PY
+          find deliver -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          mv SHA256SUMS deliver/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F07Q_TILES
+          path: deliver/
+          retention-days: 90
