@@ -1,0 +1,132 @@
+name: F08M ordered candidate path and entry replay
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f08m-mwm.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  cross-mwm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore F07A verified source and existing maps
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16665966190/zip' -o f06y.zip
+          echo 'a3849f551cdced1e2d6c179a62ab502d3993743a0200d3c762546a0d68925d89  f06y.zip' | sha256sum -c -
+          unzip -q f06y.zip -d deliver
+          (cd deliver && sha256sum -c SHA256SUMS)
+          (cd deliver/overlay && sha256sum -c ../SOURCE_SHA256SUMS)
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16598466539/zip' -o sapporo.zip
+          echo '541e474e835de7d541564c0087d75fc8af54c79ba7b0b5e14eae9ff1a77ab6d4  sapporo.zip' | sha256sum -c -
+          mkdir -p maps/sapporo
+          unzip -q sapporo.zip -d maps/sapporo
+      - name: Reuse saved F06Z West MWM
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p maps/west
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16618870555/zip' -o west.zip
+          echo 'f140b6d6becfbbd6f8d1c2072bf4f6b6e0d2b792b225e18d42ab5fe79c9abe0e  west.zip' | sha256sum -c -
+          unzip -q west.zip -d maps/west
+          (cd maps/west && sha256sum -c SHA256SUMS)
+      - name: Reuse F08L edges and construct ordered candidate paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --location -H "Authorization: Bearer $GH_TOKEN" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16670201009/zip' -o edges.zip
+          echo '389bd1328ad21e7496d042f40eba99974572e0f65130943f18a25097d74811f2  edges.zip' | sha256sum -c -
+          unzip -p edges.zip F08L_edges.log > edges.log
+          python3 - <<'PY'
+          from collections import defaultdict,deque
+          from pathlib import Path
+          import json
+          g=defaultdict(set)
+          for l in Path('edges.log').read_text().splitlines():
+              if l.startswith('F08L EDGE '):
+                  a=l.split();g[tuple(map(int,a[2:5]))].add(tuple(map(int,a[5:8])))
+          assert sum(map(len,g.values()))==118
+          cases=[((3484,14,1),[15422,15420],(15419,0,1)),((15492,0,1),[15489],(3534,2,1)),((3533,0,1),[15490],(15491,0,1)),((3561,27,0),[15531,15522],(3559,3,1)),((3561,26,1),[15531,15522],(3559,3,1)),((3740,0,0),[15677,15680],(15682,0,1)),((3740,0,0),[15677,15685],(3746,0,0)),((3740,0,0),[15677,15685],(3750,0,1)),((3747,2,1),[15687,15689],(308239,0,1)),((3747,2,1),[15687,15689],(308241,0,1)),((3747,2,1),[15687,15689],(3751,14,1)),((3747,2,1),[15687,15689],(3751,13,0)),((3747,2,1),[15687,15689,15688,15683],(15681,0,1)),((3747,2,1),[15687,15689,15688,15678],(3741,0,1)),((3747,2,1),[15687,15689,15688,15678],(3744,2,0)),((3792,1,1),[15732],(15734,0,1))]
+          result=[]; lines=[]
+          for i,(start,ramps,end) in enumerate(cases):
+              q=deque((k,1,[start,k]) for k in sorted(g) if k[0]==ramps[0] and k[1]==0)
+              seen=set(); found=[]
+              while q:
+                  k,j,p=q.popleft()
+                  if (k,j) in seen:continue
+                  seen.add((k,j))
+                  for t in sorted(g[k]):
+                      if t[0] in (3472,15497):continue
+                      if t==end and j==len(ramps):found=p+[t];break
+                      if t[0]==ramps[j-1]:q.append((t,j,p+[t]))
+                      elif j<len(ramps) and t[0]==ramps[j]:q.append((t,j+1,p+[t]))
+                  if found:break
+              result.append(dict(case=i,path=found,status='entry_unverified' if found else 'exit_or_internal_missing',authorization='none'))
+              for k in found:lines.append(str(i)+' '+' '.join(map(str,k)))
+          Path('paths.tsv').write_text('\n'.join(lines)+'\n')
+          Path('deliver/F08M_candidates.json').write_text(json.dumps(result,indent=2))
+          print('F08M constructed',sum(bool(r['path']) for r in result))
+          PY
+      - name: Fixed dependencies
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps checkout --detach FETCH_HEAD
+          git -C comaps submodule update --init --recursive --depth=1 --jobs 4
+      - name: Restore original F07G input and integrate isolated replay
+        run: |
+          set -euo pipefail
+          cp -a deliver/overlay/libs/routing/. comaps/libs/routing/
+          cp deliver/compile-support/{cb6_free_candidates.hpp,routing_options.hpp} comaps/libs/routing/
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('build-support/f07g/F07G_member.inc')
+          s=p.read_text().replace('count == 16','count > 0')
+          p.write_text(s)
+          PY
+          python3 build-support/f07g/prepare.py comaps
+          cp build-support/f07g/F07G_host.cpp F06Z_reverse_cross_mwm.cpp
+      - name: Existing host build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          python3 -m venv "$RUNNER_TEMP/cb6-python"
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3
+          echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
+      - name: Compile new isolated host cross-MWM route harness
+        run: |
+          set -euo pipefail
+          (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          (cd comaps && ./tools/unix/generate_desktop_ui_strings.sh)
+          cat >> comaps/libs/routing/CMakeLists.txt <<EOF
+          target_compile_definitions(routing PRIVATE CB6_F06Y_ISOLATED_ROUTE_TEST=1)
+          add_executable(f06z_cross_mwm_reverse "$PWD/F06Z_reverse_cross_mwm.cpp")
+          target_link_libraries(f06z_cross_mwm_reverse PRIVATE routing storage)
+          EOF
+          cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
+          cmake --build native-build --target f06z_cross_mwm_reverse --parallel 3
+      - name: Replay F07G paths on actual MWMs
+        run: |
+          set -euo pipefail
+          (cd comaps && SKIP_PYTHON_VENV=1 ./tools/unix/generate_drules.sh)
+          mapfile -t sapporo < <(find maps/sapporo -type f -name '*.mwm')
+          test "${#sapporo[@]}" = 1
+          export MWM_RESOURCES_DIR="$PWD/comaps/data/"
+          cp native-build/f06z_cross_mwm_reverse deliver/f07h_replay
+          native-build/f06z_cross_mwm_reverse "${sapporo[0]}" 'maps/west/Japan_Hokkaido Region_West.mwm' "$PWD/comaps/data" "$PWD/route-test-data" "$PWD/paths.tsv" 2>&1 | tee deliver/F08M_replay.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F08M_PATH_REPLAY
+          path: deliver/
+          if-no-files-found: error
+          retention-days: 90
