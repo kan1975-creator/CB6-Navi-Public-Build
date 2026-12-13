@@ -1,0 +1,17 @@
+candidate,region,entry_key,exit_key,steps,replay,source_run,artifact,rejection,full_history,tariff_27_30,authorization
+0,Japan_Hokkaido Region_Sapporo,3484:14:1,15419:0:1,14,prefix_limited_replay,49100135482,16670846453,,unproven,unresolved,none
+1,Japan_Hokkaido Region_Sapporo,15492:0:1,3534:2:1,4,prefix_limited_replay,49100135482,16670846453,,unproven,unresolved,none
+2,Japan_Hokkaido Region_Sapporo,3533:0:1,15491:0:1,3,prefix_limited_replay,49100135482,16670846453,,unproven,unresolved,none
+3,Japan_Hokkaido Region_Sapporo,3561:27:0,3559:3:1,15,prefix_limited_replay,49100135482,16670846453,,unproven,unresolved,none
+4,Japan_Hokkaido Region_Sapporo,3561:26:1,3559:3:1,15,prefix_limited_replay,49100135482,16670846453,,unproven,unresolved,none
+5,Japan_Hokkaido Region_Sapporo,3740:0:0,15682:0:1,14,prefix_limited_replay,49100135482,16670846453,,unproven,unresolved,none
+6,Japan_Hokkaido Region_Sapporo,3740:0:0,3746:0:0,20,prefix_limited_replay,49100135482,16670846453,,unproven,unresolved,none
+7,Japan_Hokkaido Region_Sapporo,3740:0:0,3750:0:1,22,prefix_limited_replay,49102952798,16671867162,,unproven,unresolved,none
+8,Japan_Hokkaido Region_Sapporo,3747:2:1,308239:0:1,19,prefix_limited_replay,49100135482,16670846453,,unproven,unresolved,none
+9,Japan_Hokkaido Region_Sapporo,3747:2:1,308241:0:1,20,prefix_limited_replay,49100135482,16670846453,,unproven,unresolved,none
+10,Japan_Hokkaido Region_Sapporo,3747:2:1,3751:14:1,26,prefix_limited_replay,49100135482,16670846453,,unproven,unresolved,none
+11,Japan_Hokkaido Region_Sapporo,3747:2:1,3751:13:0,26,prefix_limited_replay,49100135482,16670846453,,unproven,unresolved,none
+12,Japan_Hokkaido Region_Sapporo,3747:2:1,15681:0:1,42,prefix_limited_replay,49100135482,16670846453,,unproven,unresolved,none
+13,Japan_Hokkaido Region_Sapporo,3747:2:1,3741:0:1,45,prefix_limited_replay,49100135482,16670846453,,unproven,unresolved,none
+14,Japan_Hokkaido Region_Sapporo,3747:2:1,3744:2:0,45,rejected,49112889709,16675648523,adjacency 3741:0:0,unproven,unresolved,none
+15,Japan_Hokkaido Region_Sapporo,3792:1:1,15734:0:1,15,prefix_limited_replay,49100135482,16670846453,,unproven,unresolved,none
