@@ -1,0 +1,134 @@
+name: F07T5 certified history ranking
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f07t5-mwm.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  cross-mwm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore F07A verified source and existing maps
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16651948016/zip' -o f06y.zip
+          echo 'a5b00ed9c079bc34e906d18e5965b995506f2ed7e9215a7a74af49f1e8a2cd59  f06y.zip' | sha256sum -c -
+          unzip -q f06y.zip -d deliver
+          (cd deliver && sha256sum -c SHA256SUMS)
+          (cd deliver/overlay && sha256sum -c ../SOURCE_SHA256SUMS)
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16598466539/zip' -o sapporo.zip
+          echo '541e474e835de7d541564c0087d75fc8af54c79ba7b0b5e14eae9ff1a77ab6d4  sapporo.zip' | sha256sum -c -
+          mkdir -p maps/sapporo
+          unzip -q sapporo.zip -d maps/sapporo
+      - name: Reuse saved F06Z West MWM
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p maps/west
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16618870555/zip' -o west.zip
+          echo 'f140b6d6becfbbd6f8d1c2072bf4f6b6e0d2b792b225e18d42ab5fe79c9abe0e  west.zip' | sha256sum -c -
+          unzip -q west.zip -d maps/west
+          (cd maps/west && sha256sum -c SHA256SUMS)
+      - name: Fixed dependencies
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps checkout --detach FETCH_HEAD
+          git -C comaps submodule update --init --recursive --depth=1 --jobs 4
+      - name: Unify candidate and final toll policy and compile ARM64
+        run: |
+          set -euo pipefail
+          cp -a deliver/overlay/libs/routing/. comaps/libs/routing/
+          cp deliver/compile-support/{cb6_free_candidates.hpp,routing_options.hpp} comaps/libs/routing/
+          cp deliver/F06Z_reverse_cross_mwm.cpp F06Z_reverse_cross_mwm.cpp
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('comaps/libs/routing/index_router.cpp')
+          s=p.read_text()
+          def edit(a,b):
+              global s
+              assert s.count(a)==1,a
+              s=s.replace(a,b)
+          edit('template <class Emitter>\nauto Cb6FindHistoryPaths','template <class Emitter, class Member>\nauto Cb6FindHistoryPaths')
+          edit('std::vector<Segment> const & seedPath, Emitter && emitter)','std::vector<Segment> const & seedPath, Member && member, Emitter && emitter)')
+          edit('  using Key = std::tuple<Segment, std::optional<Segment>, std::vector<uint32_t>, bool, int8_t>;','  using Key = std::tuple<Segment, std::optional<Segment>, std::vector<uint32_t>, bool, int8_t, bool>;')
+          edit('struct Cb6HistoryState\n{','struct Cb6HistoryState\n{\n  bool certified = false;')
+          edit('  using Key = std::tuple','  initial.certified = member(start);\n  using Key = std::tuple')
+          edit('          Key key{next,','          nextHistory.certified = history.certified || member(next);\n          Key key{next,')
+          edit('nextWeight.GetNumPassThroughChanges()};','nextWeight.GetNumPassThroughChanges(), nextHistory.certified};')
+          edit('auto const score = guide.Rank(nextHistory.guide, (nextWeight + heuristic).GetIntegratedWeight());','auto const score = cb6::CertifiedRank(guide.Rank(nextHistory.guide, (nextWeight + heuristic).GetIntegratedWeight()), nextHistory.certified);')
+          edit('seed.m_path, [&](RoutingResult<Vertex, Weight> && candidate)','seed.m_path, [&](Segment seg) {\n      if (!starter.ConvertToReal(seg) || !seg.IsRealSegment()) return false;\n      auto const types = starter.GetRoutingOptions(seg);\n      auto const & handle = m_dataSource.GetHandle(seg.GetMwmId());\n      return types.Has(RoutingOptions::Option::Motorway) && handle.IsAlive() && handle.GetInfo()->GetVersion() == 261101 && Cb6IsOfficialFreeMember(seg, handle.GetInfo()->GetCountryName());\n    }, [&](RoutingResult<Vertex, Weight> && candidate)')
+          p.write_text(s)
+          h=p.with_name('cb6_history_search.hpp')
+          t=h.read_text()
+          marker='enum class LabelStop'
+          assert t.count(marker)==1
+          h.write_text(t.replace(marker,'// Ranking only: never grants permission or bypasses history validation.\ninline double CertifiedRank(double rank, bool certified)\n{\n  if (!std::isfinite(rank)) return rank;\n  return std::clamp(rank, -1e14, 1e14) - (certified ? 3e14 : 0.0);\n}\n\n'+marker))
+          PY
+          cat > /tmp/f07t5.cpp <<'CPP'
+          #include "cb6_history_search.hpp"
+          #include <cassert>
+          int main() {
+            using routing::cb6::CertifiedRank;
+            assert(CertifiedRank(10000,true)<CertifiedRank(-1e12,false));
+            assert(CertifiedRank(10,true)<CertifiedRank(20,true));
+            assert(CertifiedRank(10,false)<CertifiedRank(20,false));
+          }
+          CPP
+          c++ -std=c++17 -Icomaps/libs/routing /tmp/f07t5.cpp -o /tmp/f07t5
+          /tmp/f07t5
+          echo 'F07T5 ranking assertions PASS' | tee deliver/F07T5_rank.log
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
+          cp deliver/compile-support/compile-arm.sh compile-arm.sh
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          bash compile-arm.sh libs/routing/index_router.cpp
+          readelf -h deliver/objects/index_router.o | grep AArch64
+          cp comaps/libs/routing/{index_router.cpp,cb6_history_search.hpp} deliver/overlay/libs/routing/
+          (cd deliver/overlay && sha256sum libs/routing/* > ../SOURCE_SHA256SUMS)
+          (cd deliver && sha256sum objects/*.o > SHA256SUMS)
+      - name: Existing host build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          python3 -m venv "$RUNNER_TEMP/cb6-python"
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3
+          echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
+      - name: Compile new isolated host cross-MWM route harness
+        run: |
+          set -euo pipefail
+          (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          (cd comaps && ./tools/unix/generate_desktop_ui_strings.sh)
+          cat >> comaps/libs/routing/CMakeLists.txt <<EOF
+          target_compile_definitions(routing PRIVATE CB6_F06Y_ISOLATED_ROUTE_TEST=1)
+          add_executable(f06z_cross_mwm_reverse "$PWD/F06Z_reverse_cross_mwm.cpp")
+          target_link_libraries(f06z_cross_mwm_reverse PRIVATE routing storage)
+          EOF
+          cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
+          cmake --build native-build --target f06z_cross_mwm_reverse --parallel 3
+      - name: Measure F07R on actual Sapporo and West MWMs
+        run: |
+          set -euo pipefail
+          (cd comaps && SKIP_PYTHON_VENV=1 ./tools/unix/generate_drules.sh)
+          mapfile -t sapporo < <(find maps/sapporo -type f -name '*.mwm')
+          test "${#sapporo[@]}" = 1
+          export MWM_RESOURCES_DIR="$PWD/comaps/data/"
+          cp native-build/f06z_cross_mwm_reverse deliver/f07t_cross_mwm_reverse
+          native-build/f06z_cross_mwm_reverse "${sapporo[0]}" 'maps/west/Japan_Hokkaido Region_West.mwm' "$PWD/comaps/data" "$PWD/route-test-data" 2>&1 | tee deliver/F07T5_reverse_route.log
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: CB6_F07T5_ARM64_REAL_MWM
+          path: deliver/
+          if-no-files-found: error
+          retention-days: 90
