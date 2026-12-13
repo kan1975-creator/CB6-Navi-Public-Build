@@ -1,0 +1,17 @@
+candidate,entry_key,exit_key,direct_census,indirect_census,old_tariff_version,target_version,full_history,boundary_27_30,authorization,reason
+0,3484:14:1,15419:0:1,,01302330290,260830,261101,unproven,unresolved,none,indirect_overlap_not_directed_tariff_proof
+1,15492:0:1,3534:2:1,,01302330230,260830,261101,unproven,unresolved,none,indirect_overlap_not_directed_tariff_proof
+2,3533:0:1,15491:0:1,,01302330230,260830,261101,unproven,unresolved,none,indirect_overlap_not_directed_tariff_proof
+3,3561:27:0,3559:3:1,,01302330260,260830,261101,unproven,unresolved,none,indirect_overlap_not_directed_tariff_proof
+4,3561:26:1,3559:3:1,,01302330260,260830,261101,unproven,unresolved,none,indirect_overlap_not_directed_tariff_proof
+5,3740:0:0,15682:0:1,,01302330290,260830,261101,unproven,unresolved,none,indirect_overlap_not_directed_tariff_proof
+6,3740:0:0,3746:0:0,,01302330290,260830,261101,unproven,unresolved,none,indirect_overlap_not_directed_tariff_proof
+7,3740:0:0,3750:0:1,,01302330290,260830,261101,unproven,unresolved,none,indirect_overlap_not_directed_tariff_proof
+8,3747:2:1,308239:0:1,,01302330300,260830,261101,unproven,unresolved,none,indirect_overlap_not_directed_tariff_proof
+9,3747:2:1,308241:0:1,,01302330300,260830,261101,unproven,unresolved,none,indirect_overlap_not_directed_tariff_proof
+10,3747:2:1,3751:14:1,,01302330300,260830,261101,unproven,unresolved,none,indirect_overlap_not_directed_tariff_proof
+11,3747:2:1,3751:13:0,,01302330300,260830,261101,unproven,unresolved,none,indirect_overlap_not_directed_tariff_proof
+12,3747:2:1,15681:0:1,,01302330300,260830,261101,unproven,unresolved,none,indirect_overlap_not_directed_tariff_proof
+13,3747:2:1,3741:0:1,,01302330300,260830,261101,unproven,unresolved,none,indirect_overlap_not_directed_tariff_proof
+14,3747:2:1,3744:2:0,,01302330300,260830,261101,unproven,unresolved,none,rejected_adjacency_3741:0:0
+15,3792:1:1,15734:0:1,,01302330300,260830,261101,unproven,unresolved,none,indirect_overlap_not_directed_tariff_proof
