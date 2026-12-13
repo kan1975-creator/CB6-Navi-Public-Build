@@ -1,0 +1,63 @@
+name: F07R official free membership ARM64
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f07r-arm64.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  cross-mwm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore F07A verified source and existing maps
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16646336782/zip' -o f06y.zip
+          echo 'bd33ba2955e9ddee4e7c7424d04910e4fc546c44160362d5d70fc62752e030e7  f06y.zip' | sha256sum -c -
+          unzip -q f06y.zip -d deliver
+          (cd deliver && sha256sum -c SHA256SUMS)
+          (cd deliver/overlay && sha256sum -c ../SOURCE_SHA256SUMS)
+      - name: Fixed dependencies
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps checkout --detach FETCH_HEAD
+          git -C comaps submodule update --init --recursive --depth=1 --jobs 4
+      - name: Register 42 official directional keys and compile ARM64
+        run: |
+          set -euo pipefail
+          cp -a deliver/overlay/libs/routing/. comaps/libs/routing/
+          cp deliver/compile-support/{cb6_free_candidates.hpp,routing_options.hpp} comaps/libs/routing/
+          cp deliver/F06Z_reverse_cross_mwm.cpp F06Z_reverse_cross_mwm.cpp
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('comaps/libs/routing/index_router.cpp')
+          s=p.read_text()
+          old='static constexpr std::array<Cb6OfficialKey, 0> kCb6OfficialFreeKeys{};'
+          assert s.count(old)==1
+          new='static constexpr std::array<Cb6OfficialKey, 42> kCb6OfficialFreeKeys{{'+ '{"Japan_Hokkaido Region_Sapporo",3528,0,true},{"Japan_Hokkaido Region_Sapporo",3528,1,true},{"Japan_Hokkaido Region_Sapporo",3529,0,true},{"Japan_Hokkaido Region_Sapporo",3554,0,true},{"Japan_Hokkaido Region_Sapporo",3554,1,true},{"Japan_Hokkaido Region_Sapporo",3554,2,true},{"Japan_Hokkaido Region_Sapporo",3555,0,true},{"Japan_Hokkaido Region_Sapporo",3555,1,true},{"Japan_Hokkaido Region_Sapporo",3555,2,true},{"Japan_Hokkaido Region_Sapporo",3555,3,true},{"Japan_Hokkaido Region_Sapporo",3737,0,false},{"Japan_Hokkaido Region_Sapporo",3737,0,true},{"Japan_Hokkaido Region_Sapporo",3737,1,false},{"Japan_Hokkaido Region_Sapporo",3737,1,true},{"Japan_Hokkaido Region_Sapporo",3737,2,false},{"Japan_Hokkaido Region_Sapporo",3737,2,true},{"Japan_Hokkaido Region_Sapporo",3737,3,false},{"Japan_Hokkaido Region_Sapporo",3737,3,true},{"Japan_Hokkaido Region_Sapporo",3737,4,false},{"Japan_Hokkaido Region_Sapporo",3737,4,true},{"Japan_Hokkaido Region_Sapporo",3749,0,false},{"Japan_Hokkaido Region_Sapporo",3749,0,true},{"Japan_Hokkaido Region_Sapporo",3749,1,false},{"Japan_Hokkaido Region_Sapporo",3749,1,true},{"Japan_Hokkaido Region_Sapporo",3749,2,false},{"Japan_Hokkaido Region_Sapporo",3749,2,true},{"Japan_Hokkaido Region_Sapporo",3749,3,false},{"Japan_Hokkaido Region_Sapporo",3749,3,true},{"Japan_Hokkaido Region_Sapporo",3752,0,false},{"Japan_Hokkaido Region_Sapporo",3752,0,true},{"Japan_Hokkaido Region_Sapporo",3752,1,false},{"Japan_Hokkaido Region_Sapporo",3752,1,true},{"Japan_Hokkaido Region_Sapporo",3752,2,false},{"Japan_Hokkaido Region_Sapporo",3752,2,true},{"Japan_Hokkaido Region_Sapporo",3752,3,false},{"Japan_Hokkaido Region_Sapporo",3752,3,true},{"Japan_Hokkaido Region_Sapporo",3752,4,false},{"Japan_Hokkaido Region_Sapporo",3752,4,true},{"Japan_Hokkaido Region_Sapporo",3752,5,false},{"Japan_Hokkaido Region_Sapporo",3752,5,true},{"Japan_Hokkaido Region_Sapporo",3752,6,false},{"Japan_Hokkaido Region_Sapporo",3752,6,true}' +'}};'
+          p.write_text(s.replace(old,new))
+          Path('deliver/F07R_membership.txt').write_text(new+'\n')
+          PY
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
+          cp deliver/compile-support/compile-arm.sh compile-arm.sh
+          bash compile-arm.sh libs/routing/index_router.cpp
+          readelf -h deliver/objects/index_router.o | grep AArch64
+          cp comaps/libs/routing/index_router.cpp deliver/overlay/libs/routing/
+          (cd deliver/overlay && sha256sum libs/routing/* > ../SOURCE_SHA256SUMS)
+          (cd deliver && sha256sum objects/*.o > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_F07R_ARM64
+          path: deliver/
+          if-no-files-found: error
+          retention-days: 90
