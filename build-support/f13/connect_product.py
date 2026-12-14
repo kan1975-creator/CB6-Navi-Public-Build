@@ -44,13 +44,16 @@ def snapshot(name):
             rows.append({"path":rel,"sha256":sha(data),"bytes":len(data)})
         z.writestr("F13_SOURCE_MANIFEST.json",json.dumps({"base":fixed,"files":rows},indent=2))
     print("F13 SOURCE SNAPSHOT",name,len(rows),flush=True)
-snapshot("F13_R3N_BASELINE_SOURCES.zip")
+if not (out/"F13_R3N_BASELINE_SOURCES.zip").is_file():
+    snapshot("F13_R3N_BASELINE_SOURCES.zip")
+else:
+    print("F13 baseline snapshot inherited without regeneration",flush=True)
 if args.snapshot_only: sys.exit(0)
 assert (root/"android/app/src/main/java").is_dir()
 assert (root/"libs/map").is_dir()
 result=json.loads((f12/"F12_PREPARATION_RESULT.json").read_text())
 assert result["source_files"]==15 and result["product_mode1_enabled"] is False
-assert result["F11_original_untouched"] is True if "F11_original_untouched" in result else result["f11_original_untouched"] is True
+assert result["f11_original_untouched"] is True
 # This is the actual full-product gate. The F12 script refuses any unexpected
 # original hashes or references to retired legacy API. No sparse bypass here.
 subprocess.run([sys.executable,str(f12/"candidate/apply_product.py"),str(root),"--apply"],check=True)
