@@ -1,0 +1,104 @@
+name: F09Y scoped restoration and source budget audit
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f09y-mwm.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  cross-mwm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore F07A verified source and existing maps
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16739897189/zip' -o f06y.zip
+          echo 'ba327f5663acd25a0f122db48c31731e35af6f4de8457097f7333d3739471921  f06y.zip' | sha256sum -c -
+          unzip -q f06y.zip -d deliver
+          (cd deliver && sha256sum -c SHA256SUMS)
+          (cd deliver/overlay && sha256sum -c ../SOURCE_SHA256SUMS)
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16598466539/zip' -o sapporo.zip
+          echo '541e474e835de7d541564c0087d75fc8af54c79ba7b0b5e14eae9ff1a77ab6d4  sapporo.zip' | sha256sum -c -
+          mkdir -p maps/sapporo
+          unzip -q sapporo.zip -d maps/sapporo
+      - name: Reuse saved F06Z West MWM
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p maps/west
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16618870555/zip' -o west.zip
+          echo 'f140b6d6becfbbd6f8d1c2072bf4f6b6e0d2b792b225e18d42ab5fe79c9abe0e  west.zip' | sha256sum -c -
+          unzip -q west.zip -d maps/west
+          (cd maps/west && sha256sum -c SHA256SUMS)
+      - name: Fixed dependencies
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps checkout --detach FETCH_HEAD
+          git -C comaps submodule update --init --recursive --depth=1 --jobs 4
+      - name: Unify candidate and final toll policy and compile ARM64
+        run: |
+          set -euo pipefail
+          cp -a deliver/overlay/libs/routing/. comaps/libs/routing/
+          cp deliver/compile-support/{cb6_free_candidates.hpp,routing_options.hpp} comaps/libs/routing/
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('comaps/libs/routing/index_router.cpp')
+          s=p.read_text()
+          def replace(old,new):
+              global s
+              assert s.count(old)==1, old
+              s=s.replace(old,new)
+          import re
+          pattern=r'(?m)^(\s*)for \(auto id : ordinaryRegions\)\s*\n\s*starter.GetGraph\(\).GetIndexGraph\(id\).SetCb6OfficialFreeEnabled\(false\);\s*\n\s*auto const ordinarySeedStatus = Algo\(\).FindPathBidirectional\(params, ordinarySeed\);\s*\n\s*for \(auto id : ordinaryRegions\)\s*\n\s*starter.GetGraph\(\).GetIndexGraph\(id\).SetCb6OfficialFreeEnabled\(true\);'
+          matches=list(re.finditer(pattern,s))
+          assert len(matches)==1, 'ordinary seed scope'
+          s=re.sub(pattern,lambda m: '\n    auto const ordinarySeedStatus = [&]() {\n      auto restore = [&]() {\n        for (auto id : ordinaryRegions)\n          starter.GetGraph().GetIndexGraph(id).SetCb6OfficialFreeEnabled(true);\n      };\n      struct RestoreGuard { decltype(restore) & fn; ~RestoreGuard() { fn(); } };\n      RestoreGuard guard{restore};\n      for (auto id : ordinaryRegions)\n        starter.GetGraph().GetIndexGraph(id).SetCb6OfficialFreeEnabled(false);\n      return Algo().FindPathBidirectional(params, ordinarySeed);\n    }();',s)
+          Path('deliver/F09Y_source_audit.txt').write_text('\n'.join(f'{i}: {line}' for i,line in enumerate(s.splitlines(),1) if any(k in line for k in ('FindPathBidirectional','AStarParams','searchStart','40000','deadline','IsCancelled','RestoreGuard','ordinarySeedStatus'))))
+          p.write_text(s)
+          PY
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
+          cp deliver/compile-support/compile-arm.sh compile-arm.sh
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          bash compile-arm.sh libs/routing/index_router.cpp
+          readelf -h deliver/objects/index_router.o | grep AArch64
+          cp comaps/libs/routing/index_router.cpp deliver/overlay/libs/routing/
+          (cd deliver/overlay && sha256sum libs/routing/* > ../SOURCE_SHA256SUMS)
+          (cd deliver && sha256sum objects/*.o > SHA256SUMS)
+          cat deliver/F09Y_source_audit.txt
+          cat > /tmp/f09y_guard.cpp <<'CPP'
+          #include <cassert>
+          #include <stdexcept>
+          int main() {
+            for(int mode=0;mode<3;++mode) {
+              bool enabled=true;
+              try {
+                auto restore=[&](){enabled=true;};
+                struct RestoreGuard { decltype(restore)& fn; ~RestoreGuard(){fn();} };
+                auto run=[&](){RestoreGuard guard{restore};enabled=false;if(mode==2)throw std::runtime_error("test");return mode;};
+                assert(run()==mode);
+              } catch(std::runtime_error const&) { assert(mode==2); }
+              assert(enabled);
+            }
+          }
+          CPP
+          c++ -std=c++17 /tmp/f09y_guard.cpp -o /tmp/f09y_guard
+          /tmp/f09y_guard
+          echo 'F09Y scope guard normal/early return/exception model PASS' | tee deliver/F09Y_guard.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F09Y_ARM64
+          path: deliver/
+          if-no-files-found: error
+          retention-days: 90
