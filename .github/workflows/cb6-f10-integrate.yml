@@ -1,0 +1,58 @@
+name: F10 regional tariff integration
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f10-integrate.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  cross-mwm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore F07A verified source and existing maps
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16741000382/zip' -o f06y.zip
+          echo '032dc514c84dd1620744e0877bd4d0f087b89a065c66005acbeda0f11760c6e4  f06y.zip' | sha256sum -c -
+          unzip -q f06y.zip -d deliver
+          (cd deliver && sha256sum -c SHA256SUMS)
+          (cd deliver/overlay && sha256sum -c ../SOURCE_SHA256SUMS)
+      - name: Fixed dependencies
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps checkout --detach FETCH_HEAD
+          git -C comaps submodule update --init --recursive --depth=1 --jobs 4
+      - name: Unify candidate and final toll policy and compile ARM64
+        run: |
+          set -euo pipefail
+          cp -a deliver/overlay/libs/routing/. comaps/libs/routing/
+          cp deliver/compile-support/{cb6_free_candidates.hpp,routing_options.hpp} comaps/libs/routing/
+          cp build-support/f10/cb6_f10_fare.hpp comaps/libs/routing/
+          python3 build-support/f10/integrate.py
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
+          cp deliver/compile-support/compile-arm.sh compile-arm.sh
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          for unit in index_router index_graph index_graph_loader single_vehicle_world_graph; do
+            bash compile-arm.sh libs/routing/$unit.cpp
+            readelf -h deliver/objects/$unit.o | grep AArch64
+          done
+          cp comaps/libs/routing/{index_router.cpp,index_graph.cpp,index_graph.hpp,index_graph_loader.cpp,cb6_f10_fare.hpp} deliver/overlay/libs/routing/
+          (cd deliver/overlay && sha256sum libs/routing/* > ../SOURCE_SHA256SUMS)
+          (cd deliver && sha256sum objects/*.o > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F10_ARM64
+          path: deliver/
+          if-no-files-found: error
+          retention-days: 90
