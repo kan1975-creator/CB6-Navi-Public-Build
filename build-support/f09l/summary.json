@@ -1,0 +1,11 @@
+{
+  "keys": 111,
+  "features": 15,
+  "candidate_rows": 16,
+  "proximity_supported": 111,
+  "new_authorized": 0,
+  "unresolved": 111,
+  "history_note": "F08Y 13 target candidates compacted; F09A candidate15 target ramp traversed; 7 and14 bypass; compaction at end does not prove full history",
+  "source_sha256": "6024a750bcc177576995db65b237bd049483d8c8b8f675948436cb415591a803",
+  "archive_sha256": "dd3f8f3b1aab1e651d63a868722e48c0592e908bd8dc83a96d9fdc790d5167ad"
+}
