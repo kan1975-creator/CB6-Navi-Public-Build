@@ -1,4 +1,4 @@
-name: F12 source-only product integration preparation
+name: F12 coherent product routing source preparation
 on:
   push:
     branches: [cb6-f07a-arm64-isolated]
