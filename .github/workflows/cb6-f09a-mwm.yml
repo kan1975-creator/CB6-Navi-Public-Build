@@ -1,0 +1,173 @@
+name: F09A remaining three bounded history search
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f09a-mwm.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  cross-mwm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore F07A verified source and existing maps
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16665966190/zip' -o f06y.zip
+          echo 'a3849f551cdced1e2d6c179a62ab502d3993743a0200d3c762546a0d68925d89  f06y.zip' | sha256sum -c -
+          unzip -q f06y.zip -d deliver
+          (cd deliver && sha256sum -c SHA256SUMS)
+          (cd deliver/overlay && sha256sum -c ../SOURCE_SHA256SUMS)
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16598466539/zip' -o sapporo.zip
+          echo '541e474e835de7d541564c0087d75fc8af54c79ba7b0b5e14eae9ff1a77ab6d4  sapporo.zip' | sha256sum -c -
+          mkdir -p maps/sapporo
+          unzip -q sapporo.zip -d maps/sapporo
+      - name: Reuse saved F06Z West MWM
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p maps/west
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16618870555/zip' -o west.zip
+          echo 'f140b6d6becfbbd6f8d1c2072bf4f6b6e0d2b792b225e18d42ab5fe79c9abe0e  west.zip' | sha256sum -c -
+          unzip -q west.zip -d maps/west
+          (cd maps/west && sha256sum -c SHA256SUMS)
+      - name: Prepare remaining three candidates only
+        run: |
+          set -euo pipefail
+          printf '7 3740 0 0 3750 0 1\n14 3747 2 1 3744 2 0\n15 3792 1 1 15734 0 1\n' > paths.tsv
+          cp paths.tsv deliver/F09A_targets.tsv
+      - name: Fixed dependencies
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps checkout --detach FETCH_HEAD
+          git -C comaps submodule update --init --recursive --depth=1 --jobs 4
+      - name: Restore original F07G input and integrate isolated replay
+        run: |
+          set -euo pipefail
+          cp -a deliver/overlay/libs/routing/. comaps/libs/routing/
+          cp deliver/compile-support/{cb6_free_candidates.hpp,routing_options.hpp} comaps/libs/routing/
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('build-support/f07g/F07G_member.inc')
+          s=r'''int IndexRouter::Cb6F07GReplay(NumMwmId id, char const * path)
+          {
+            auto graph=MakeWorldGraph();
+            auto & index=graph->GetIndexGraph(id);
+            std::ifstream in(path);
+            unsigned cid, f,n,d,ef,en,ed;
+            unsigned count=0;
+            while(in>>cid>>f>>n>>d>>ef>>en>>ed)
+            {
+              Segment start(id,f,n,d!=0), goal(id,ef,en,ed!=0);
+              struct State { std::vector<Segment> path; std::vector<uint32_t> history; bool unknown=true; double elapsed=0; };
+              auto edges=[&](Segment const & k,bool out,double elapsed) {
+                IndexGraph::SegmentEdgeListT e;
+                index.GetEdgeList(astar::VertexData<Segment,RouteWeight>{k,RouteWeight(elapsed)},out,true,e);
+                return e;
+              };
+              std::vector<std::vector<Segment>> prefixes{{start}};
+              for(unsigned depth=0;depth<4;++depth)
+              {
+                std::vector<std::vector<Segment>> next;
+                for(auto const & p:prefixes)
+                  for(auto const & e:edges(p.front(),false,0))
+                  {
+                    auto k=e.GetTarget();
+                    if(k.GetFeatureId()==3472 || k.GetFeatureId()==15497 || std::find(p.begin(),p.end(),k)!=p.end()) continue;
+                    auto q=p; q.insert(q.begin(),k); if(next.size()<128) next.push_back(q);
+                  }
+                if(next.empty()) break;
+                prefixes=std::move(next);
+              }
+              std::vector<State> queue;
+              for(auto const & p:prefixes)
+              {
+                State st; bool ok=true;
+                for(auto const & k:p)
+                {
+                  auto f=k.GetFeatureId();
+                  if(index.Cb6IsAccessProhibited(f,RouteWeight(st.elapsed)) || index.Cb6IsRestrictedByHistory(st.history,f,st.unknown)){ok=false;break;}
+                  if(!st.path.empty()){
+                    auto e=edges(st.path.back(),true,st.elapsed);
+                    auto it=std::find_if(e.begin(),e.end(),[&](auto const & x){return x.GetTarget()==k;});
+                    if(it==e.end()){ok=false;break;}
+                    st.elapsed+=it->GetWeight().GetWeight();
+                  } else st.elapsed+=graph->CalcSegmentWeight(k,EdgeEstimator::Purpose::Weight).GetWeight();
+                  cb6::AppendHistoryFeature(st.history,f); index.Cb6CompactHistory(st.history,st.unknown); st.path.push_back(k);
+                }
+                if(ok) queue.push_back(std::move(st));
+              }
+              bool found=false, unknownFound=false; unsigned expanded=0;
+              for(size_t i=0;i<queue.size() && i<30000;++i)
+              {
+                auto st=queue[i]; ++expanded;
+                if(st.path.back()==goal){
+                  if(st.unknown){unknownFound=true;continue;}
+                  std::cout<<"F09A FOUND "<<cid<<" "<<st.path.size()<<" history_compacted"<<std::endl;
+                  for(auto const & k:st.path) std::cout<<"F09A PATH "<<cid<<" "<<k.GetFeatureId()<<" "<<k.GetSegmentIdx()<<" "<<k.IsForward()<<std::endl;
+                  found=true;break;
+                }
+                if(st.path.size()>=80) continue;
+                for(auto const & e:edges(st.path.back(),true,st.elapsed)){
+                  auto k=e.GetTarget(); auto f=k.GetFeatureId();
+                  if(f==3472 || f==15497 || std::find(st.path.begin(),st.path.end(),k)!=st.path.end()) continue;
+                  if(cid==14 && st.path.back().GetFeatureId()==3741 && st.path.back().GetSegmentIdx()==0 && st.path.back().IsForward() && f==3741 && k.GetSegmentIdx()==0 && !k.IsForward()) continue;
+                  if(index.Cb6IsAccessProhibited(f,RouteWeight(st.elapsed)) || index.Cb6IsRestrictedByHistory(st.history,f,st.unknown)) continue;
+                  auto q=st; q.elapsed+=e.GetWeight().GetWeight(); if(!std::isfinite(q.elapsed)||q.elapsed<0)continue;
+                  cb6::AppendHistoryFeature(q.history,f); index.Cb6CompactHistory(q.history,q.unknown); q.path.push_back(k);
+                  if(queue.size()<30000) queue.push_back(std::move(q));
+                }
+              }
+              std::cout<<"F09A RESULT "<<cid<<" "<<expanded<<" "<<(found?"history_compacted":unknownFound?"prefix_still_unknown":"bounded_no_witness")<<std::endl;
+              ++count;
+            }
+            return in.eof() && count==3 ? 0:8;
+          }
+          '''
+          p.write_text(s)
+          PY
+          python3 build-support/f07g/prepare.py comaps
+          cp build-support/f07g/F07G_host.cpp F06Z_reverse_cross_mwm.cpp
+      - name: Existing host build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          python3 -m venv "$RUNNER_TEMP/cb6-python"
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3
+          echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
+      - name: Compile new isolated host cross-MWM route harness
+        run: |
+          set -euo pipefail
+          (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          (cd comaps && ./tools/unix/generate_desktop_ui_strings.sh)
+          cat >> comaps/libs/routing/CMakeLists.txt <<EOF
+          target_compile_definitions(routing PRIVATE CB6_F06Y_ISOLATED_ROUTE_TEST=1)
+          add_executable(f06z_cross_mwm_reverse "$PWD/F06Z_reverse_cross_mwm.cpp")
+          target_link_libraries(f06z_cross_mwm_reverse PRIVATE routing storage)
+          EOF
+          cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
+          cmake --build native-build --target f06z_cross_mwm_reverse --parallel 3
+      - name: Replay F07G paths on actual MWMs
+        run: |
+          set -euo pipefail
+          (cd comaps && SKIP_PYTHON_VENV=1 ./tools/unix/generate_drules.sh)
+          mapfile -t sapporo < <(find maps/sapporo -type f -name '*.mwm')
+          test "${#sapporo[@]}" = 1
+          export MWM_RESOURCES_DIR="$PWD/comaps/data/"
+          cp native-build/f06z_cross_mwm_reverse deliver/f07h_replay
+          native-build/f06z_cross_mwm_reverse "${sapporo[0]}" 'maps/west/Japan_Hokkaido Region_West.mwm' "$PWD/comaps/data" "$PWD/route-test-data" "$PWD/paths.tsv" 2>&1 | tee deliver/F09A_replay.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F09A_UPSTREAM_HISTORY
+          path: deliver/
+          if-no-files-found: error
+          retention-days: 90
