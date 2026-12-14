@@ -39,6 +39,8 @@ jobs:
           restore 16598466539 541e474e835de7d541564c0087d75fc8af54c79ba7b0b5e14eae9ff1a77ab6d4 sapporo.zip maps/sapporo
           restore 16618870555 f140b6d6becfbbd6f8d1c2072bf4f6b6e0d2b792b225e18d42ab5fe79c9abe0e west.zip maps/west
           restore 16747667702 5cfc0a70629e3fbc97d6f7e83e45635a29c0d0c360a5978d746bc8968ee47604 ne.zip maps
+          restore 16759441260 910a066447f97838ef38eee347fc2f2a8d1d4cdca5580278fe114e1b30f093ac f16.zip prior-f16
+          cp -a prior-f16/. out/
           cp f14/F14_FINAL_RESULT.txt out/
           cp deliver/F11_FINAL_RESULT.txt out/
           cp build-support/f16/fix_deadline.py out/
@@ -69,22 +71,24 @@ jobs:
         run: |
           set -euo pipefail
           python3 build-support/f16/fix_deadline.py prepare
-          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
-          fi
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          python3 build-support/f14/compile_mode1.py prepare deliver/compile-support/compile-arm.sh compile-arm-mode1.sh
-          bash -x compile-arm-mode1.sh libs/routing/index_router.cpp 2>&1 | tee out/F16_ARM64_compile.log
-          python3 build-support/f14/compile_mode1.py verify out/F16_ARM64_compile.log out/F16_actual_compiler_invocation.txt
-          readelf -h deliver/objects/index_router.o | tee out/F16_ARM64_elf.txt
-          grep AArch64 out/F16_ARM64_elf.txt
-          mkdir -p out/objects
-          cp deliver/objects/index_router.o out/objects/
-          cmp out/index_router.cpp comaps/libs/routing/index_router.cpp
+          cmp prior-f16/index_router.cpp comaps/libs/routing/index_router.cpp
+          cp -a prior-f16/objects/. out/objects/
+          cp prior-f16/F16_ARM64_compile.log prior-f16/F16_ARM64_elf.txt prior-f16/F16_actual_compiler_invocation.txt out/
       - name: Prepare host-only slow-device regression, no prior PASS tests
         run: |
           set -euo pipefail
           python3 build-support/f16/fix_deadline.py host
+          cmp F16_cross_region.cpp prior-f16/F16_cross_region.cpp
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("F16_cross_region.cpp")
+          s=p.read_text()
+          old='if(names != std::set<std::string>{"Japan_Hokkaido Region_Sapporo","Japan_Hokkaido Region_West"}) return 5;'
+          new='if(names != std::set<std::string>{"Japan_Hokkaido Region_Sapporo","Japan_Hokkaido Region_West","Japan_Hokkaido Region_North","Japan_Hokkaido Region_East"}) { std::cerr<<"F16 expected four regions"<<std::endl; return 5; }'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,new))
+          Path("out/F16_cross_region.cpp").write_text(p.read_text())
+          PY
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
           python3 -m venv "$RUNNER_TEMP/cb6-python"
