@@ -1,0 +1,68 @@
+name: F12 source-only product integration preparation
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f12-product-prep.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  prepare:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: handoff
+          sparse-checkout: build-support/f12
+          persist-credentials: false
+      - name: Get only immutable prior product routing source, no asset databases
+        uses: actions/checkout@v4
+        with:
+          ref: 619e2ba9dec577a2f745a8af07f7039c5d745b7b
+          path: product-ref
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /build-support/r2s-actions/manifest.json
+            /build-support/r2s-actions/overlay/libs/routing/
+            /build-support/r3l/routing.patch
+            /build-support/r3l/cb6_c_tariff.hpp
+            /build-support/r3l/cb6_c_assets.hpp
+      - name: Restore original successful F11 ZIP unchanged
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p f12-out f11
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16749049432/zip' -o f11.zip
+          test "$(stat -c %s f11.zip)" = 19311169
+          echo '01a641e3ac54c38be6c0025aa5d3f2407fe81abb215f581741c6e01433d7c4a6  f11.zip' | sha256sum -c -
+          unzip -q f11.zip -d f11
+      - name: Get only fixed CoMaps routing subtree, no submodules or maps
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps config remote.origin.promisor true
+          git -C comaps config remote.origin.partialclonefilter blob:none
+          git -C comaps config core.sparseCheckout true
+          printf '/libs/routing/\n' > comaps/.git/info/sparse-checkout
+          git -C comaps fetch --filter=blob:none --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = 7113ccb5f086183f8884b2aa4e58c987466b6704
+      - name: Assemble and apply routing-only integration candidate in disposable tree
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/f12/prepare_product.py 2>&1 | tee f12-out/F12_product_preparation.log
+          test -s f12-out/F12_PREPARATION_RESULT.json
+          test -s f12-out/candidate/manifest.json
+          test -s f12-out/candidate/apply_product.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F12_PRODUCT_PREPARATION
+          path: f12-out/
+          if-no-files-found: error
+          retention-days: 90
