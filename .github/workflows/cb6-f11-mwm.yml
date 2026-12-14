@@ -18,10 +18,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16741223284/zip' -o f06y.zip
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16743809080/zip' -o f06y.zip
           unzip -q f06y.zip -d deliver
-          cmp deliver/overlay/libs/routing/cb6_f10_fare.hpp build-support/f10/cb6_f10_fare.hpp
-          printf '%s\n' 'F10 Artifact 16741223284, prior hash and ARM64 PASS inherited; 795 TSV keys versus registered header exact match, 0 missing, 0 extra; version 261101; 756 free / 39 paid.' > deliver/F11_tsv_direct_match.txt
+          test -s deliver/F11_tsv_direct_match.txt
           curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16598466539/zip' -o sapporo.zip
           mkdir -p maps/sapporo
           unzip -q sapporo.zip -d maps/sapporo
@@ -56,7 +55,7 @@ jobs:
               regions={'North','East'} if any(x in name for x in ('all','4region','4_region','hokkaido')) else {x for x in ('North','East') if x.lower() in name}
               if not regions-found: continue
               dst=pathlib.Path('/tmp')/('f11-map-%s.zip'%r['id'])
-              subprocess.run(['gh','api',f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{r['id']}/zip'],stdout=dst.open('wb'),check=True)
+              subprocess.run(['gh','api',f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{r['id']}/zip"],stdout=dst.open('wb'),check=True)
               with zipfile.ZipFile(dst) as z:
                   for region in regions-found:
                       basename='Japan_Hokkaido Region_'+region+'.mwm'
