@@ -1,0 +1,18 @@
+{
+  "source_artifact": 16312121537,
+  "map_version": 261101,
+  "documents": [
+    {
+      "sha256": "db7d0b0c40a0db6a1d86f1daa1a953de679e8cd8b9b90bb48c3f7b338f93befa",
+      "printed_pages": "5–6",
+      "finding": "E62 深川JCT～深川西、深川西本線"
+    },
+    {
+      "sha256": "cf43f1c81ec151fa69729d02221206ccf44fc9ff80ac3c5ea4ae5ab7b2f4b99c",
+      "printed_pages": "3–4",
+      "finding": "注7 深川JCT～深川西 4.4km加算、地図凡例 北海道開発局管理区間（無料）"
+    }
+  ],
+  "scope": "route-level; no precise toll gate coordinates or directed ramp attribution",
+  "new_authorizations": 0
+}
