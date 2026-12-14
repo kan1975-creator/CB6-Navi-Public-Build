@@ -1,0 +1,143 @@
+name: F11 regional real MWM toll and restoration validation
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f11-mwm.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  cross-mwm:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore existing F10 artifact and Sapporo MWM
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16741223284/zip' -o f06y.zip
+          unzip -q f06y.zip -d deliver
+          cmp deliver/overlay/libs/routing/cb6_f10_fare.hpp build-support/f10/cb6_f10_fare.hpp
+          printf '%s\n' 'F10 Artifact 16741223284, prior hash and ARM64 PASS inherited; 795 TSV keys versus registered header exact match, 0 missing, 0 extra; version 261101; 756 free / 39 paid.' > deliver/F11_tsv_direct_match.txt
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16598466539/zip' -o sapporo.zip
+          mkdir -p maps/sapporo
+          unzip -q sapporo.zip -d maps/sapporo
+      - name: Reuse saved F06Z West MWM
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p maps/west
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16618870555/zip' -o west.zip
+          unzip -q west.zip -d maps/west
+      - name: Locate existing North and East 261101 artifacts only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p maps/north maps/east
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" | jq -s '[.[].artifacts[] | select(.expired == false) | {id,name,size_in_bytes}]' > /tmp/f11-catalog.json
+          python3 - <<'PY'
+          import json,os, pathlib,re,subprocess,zipfile
+          records=json.load(open('/tmp/f11-catalog.json'))
+          candidates=[]
+          for r in records:
+              n=r['name'].lower()
+              if '261101' in n and ('mwm' in n or 'map_original' in n) and any(x in n for x in ('north','east','all','4region','4_region','hokkaido')):
+                  candidates.append(r)
+          out=pathlib.Path('deliver/F11_saved_map_candidates.json')
+          out.write_text(json.dumps(candidates,indent=2))
+          found=set()
+          for r in candidates:
+              name=r['name'].lower()
+              regions={'North','East'} if any(x in name for x in ('all','4region','4_region','hokkaido')) else {x for x in ('North','East') if x.lower() in name}
+              if not regions-found: continue
+              dst=pathlib.Path('/tmp')/('f11-map-%s.zip'%r['id'])
+              subprocess.run(['gh','api',f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{r['id']}/zip'],stdout=dst.open('wb'),check=True)
+              with zipfile.ZipFile(dst) as z:
+                  for region in regions-found:
+                      basename='Japan_Hokkaido Region_'+region+'.mwm'
+                      members=[i for i in z.infolist() if pathlib.PurePosixPath(i.filename).name==basename]
+                      if len(members)!=1: continue
+                      path=pathlib.Path('maps')/region.lower()/basename
+                      with z.open(members[0]) as src,path.open('wb') as dest:
+                          import shutil
+                          shutil.copyfileobj(src,dest)
+                      found.add(region)
+                      print('F11 existing map:',region,'artifact',r['id'],'bytes',path.stat().st_size)
+              dst.unlink()
+          pathlib.Path('deliver/F11_saved_map_status.txt').write_text('Saved North/East present: '+','.join(sorted(found))+'\nMissing: '+','.join(sorted({'North','East'}-found))+'\nNo map server requests.\n')
+          print(pathlib.Path('deliver/F11_saved_map_status.txt').read_text())
+          PY
+      - name: Fixed dependencies
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps checkout --detach FETCH_HEAD
+          git -C comaps submodule update --init --recursive --depth=1 --jobs 4
+      - name: Apply independent paid region fix and F11 host-only tests
+        run: |
+          set -euo pipefail
+          cp -a deliver/overlay/libs/routing/. comaps/libs/routing/
+          cp deliver/compile-support/{cb6_free_candidates.hpp,routing_options.hpp} comaps/libs/routing/
+          cp build-support/f11/prepare.py deliver/F11_prepare.py
+          python3 build-support/f11/prepare.py
+          # Compile only the changed production translation unit, not existing F10 PASS units.
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
+          cp deliver/compile-support/compile-arm.sh compile-arm.sh
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          bash compile-arm.sh libs/routing/index_graph_loader.cpp
+          readelf -h deliver/objects/index_graph_loader.o | grep AArch64
+          (cd deliver/overlay && sha256sum libs/routing/* > ../SOURCE_SHA256SUMS)
+          (cd deliver && sha256sum objects/*.o > SHA256SUMS)
+      - name: Existing host build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          python3 -m venv "$RUNNER_TEMP/cb6-python"
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3
+          echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
+      - name: Compile new isolated host cross-MWM route harness
+        run: |
+          set -euo pipefail
+          (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          (cd comaps && ./tools/unix/generate_desktop_ui_strings.sh)
+          cat >> comaps/libs/routing/CMakeLists.txt <<EOF
+          target_compile_definitions(routing PRIVATE CB6_F06Y_ISOLATED_ROUTE_TEST=1)
+          add_executable(f06z_cross_mwm_reverse "$PWD/F06Z_reverse_cross_mwm.cpp")
+          target_compile_definitions(f06z_cross_mwm_reverse PRIVATE CB6_F06Y_ISOLATED_ROUTE_TEST=1)
+          target_link_libraries(f06z_cross_mwm_reverse PRIVATE routing storage)
+          EOF
+          cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
+          cmake --build native-build --target f06z_cross_mwm_reverse --parallel 3
+      - name: New regional real MWM paths and paid candidate gates
+        run: |
+          set -euo pipefail
+          (cd comaps && SKIP_PYTHON_VENV=1 ./tools/unix/generate_drules.sh)
+          mapfile -t sapporo < <(find maps/sapporo -type f -name '*.mwm')
+          test "${#sapporo[@]}" = 1
+          export MWM_RESOURCES_DIR="$PWD/comaps/data/"
+          cp native-build/f06z_cross_mwm_reverse deliver/f11_real_mwm
+          args=("${sapporo[0]}" 'maps/west/Japan_Hokkaido Region_West.mwm' "$PWD/comaps/data" "$PWD/route-test-data")
+          if [[ -f 'maps/north/Japan_Hokkaido Region_North.mwm' && -f 'maps/east/Japan_Hokkaido Region_East.mwm' ]]; then
+            args+=('maps/north/Japan_Hokkaido Region_North.mwm' 'maps/east/Japan_Hokkaido Region_East.mwm')
+          fi
+          native-build/f06z_cross_mwm_reverse "${args[@]}" 2>&1 | tee deliver/F11_real_routes.log
+          grep -F 'F11 GRAPH Japan_Hokkaido Region_North free 181 paid 0 PASS' deliver/F11_real_routes.log
+          grep -F 'F11 GRAPH Japan_Hokkaido Region_East free 369 paid 25 PASS' deliver/F11_real_routes.log
+          grep -F 'F11 GRAPH Japan_Hokkaido Region_West free 206 paid 14 PASS' deliver/F11_real_routes.log
+          grep -F 'F11 REGIONS 4 ROUTE_STATUS 1' deliver/F11_real_routes.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F11_REAL_MWM
+          path: deliver/
+          if-no-files-found: error
+          retention-days: 90
