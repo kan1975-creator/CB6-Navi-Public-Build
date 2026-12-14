@@ -138,7 +138,7 @@ replace(product_router,"  vector<platform::CountryFile> speedCamProhibited;",'''
       auto const & cb6Segment = cb6RouteSegment.GetSegment();
       if (!cb6Segment.IsRealSegment() || !m_numMwmIds->ContainsFileForMwm(cb6Segment.GetMwmId()))
         continue;
-      auto const & cb6Region = m_numMwmIds->GetFile(cb6Segment.GetMwmId()).GetName();
+      auto const cb6Region = m_numMwmIds->GetFile(cb6Segment.GetMwmId()).GetName();
       if (cb6Region != "Japan_Hokkaido Region_Sapporo" &&
           cb6Region != "Japan_Hokkaido Region_North" &&
           cb6Region != "Japan_Hokkaido Region_East" &&
