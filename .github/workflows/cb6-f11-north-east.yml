@@ -1,0 +1,104 @@
+name: F11 remaining North East real MWM fare validation
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f11-north-east.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  north-east:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore proven F11 host binary and prior PASS receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16746822203/zip' -o f11-west.zip
+          unzip -q f11-west.zip -d deliver
+          test -s deliver/F11_tsv_direct_match.txt
+          test -s deliver/F11_west_partial_result.txt
+          test -s deliver/f11_real_mwm
+          chmod +x deliver/f11_real_mwm
+          printf '%s\n' 'Inherited F10 exact 795-key match, ARM64 compilation and F11 West correction, Artifact 16746822203; Sapporo Run 49274368675 and West Run 49276903573 PASS not rerun.' > deliver/F11_NORTH_EAST_INHERITANCE.txt
+      - name: Fetch authorized exact North and East MWM originals only
+        run: |
+          set -euo pipefail
+          mkdir -p maps/north maps/east
+          : > maps/SHA256SUMS
+          : > maps/PROVENANCE.tsv
+          for region in North East; do
+            file="maps/${region,,}/Japan_Hokkaido Region_${region}.mwm"
+            url="https://mapgen-fi-1.comaps.app/maps/2026.06.28/261101/Japan_Hokkaido%20Region_${region}.mwm"
+            curl --fail --location --retry 2 --max-time 600 "$url" -o "$file.part"
+            test -s "$file.part"
+            mv "$file.part" "$file"
+            (cd maps && sha256sum "${file#maps/}") >> maps/SHA256SUMS
+            printf '%s\t%s\t%s\t%s\n' "$region" 261101 "$(stat -c %s "$file")" "$url" >> maps/PROVENANCE.tsv
+          done
+          cat maps/PROVENANCE.tsv
+          cat maps/SHA256SUMS
+          cp maps/{SHA256SUMS,PROVENANCE.tsv} deliver/
+      - name: Preserve new originals for future reuse without redownload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CB6_F11_NORTH_EAST_MWM_261101
+          path: |
+            maps/**/*.mwm
+            maps/SHA256SUMS
+            maps/PROVENANCE.tsv
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 90
+      - name: Restore fixed classifier resources without native rebuild
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C comaps submodule update --init --recursive --depth=1 -- tools/kothic
+          python3 -m venv "$RUNNER_TEMP/cb6-python"
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3
+          export PATH="$RUNNER_TEMP/cb6-python/bin:$PATH"
+          (cd comaps && SKIP_PYTHON_VENV=1 ./tools/unix/generate_drules.sh)
+          ldd deliver/f11_real_mwm | tee deliver/F11_NORTH_EAST_LDD.txt
+          if grep -q 'not found' deliver/F11_NORTH_EAST_LDD.txt; then
+            sudo apt-get update
+            sudo apt-get install -y zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+            ldd deliver/f11_real_mwm | tee deliver/F11_NORTH_EAST_LDD.txt
+            if grep -q 'not found' deliver/F11_NORTH_EAST_LDD.txt; then exit 1; fi
+          fi
+      - name: Test just new North and East regions using proven binary
+        run: |
+          set -euo pipefail
+          export MWM_RESOURCES_DIR="$PWD/comaps/data/"
+          set +e
+          deliver/f11_real_mwm 'maps/north/Japan_Hokkaido Region_North.mwm' 'maps/east/Japan_Hokkaido Region_East.mwm' "$PWD/comaps/data" "$PWD/route-test-data" 2>&1 | tee deliver/F11_NORTH_EAST_real_routes.log
+          status=${PIPESTATUS[0]}
+          set -e
+          # The preserved harness returns 8 for two maps even when their route status is true.
+          # Require both explicit per-map and combined route gates in addition to that exit status.
+          grep -F 'F06Z MWM registered Japan_Hokkaido Region_North version 261101' deliver/F11_NORTH_EAST_real_routes.log
+          grep -F 'F06Z MWM registered Japan_Hokkaido Region_East version 261101' deliver/F11_NORTH_EAST_real_routes.log
+          grep -F 'F11 GRAPH Japan_Hokkaido Region_North free 181 paid 0 PASS' deliver/F11_NORTH_EAST_real_routes.log
+          grep -F 'F11 GRAPH Japan_Hokkaido Region_East free 369 paid 25 PASS' deliver/F11_NORTH_EAST_real_routes.log
+          grep -E 'F11 FREE Japan_Hokkaido Region_North .* pass 1$' deliver/F11_NORTH_EAST_real_routes.log
+          grep -E 'F11 FREE Japan_Hokkaido Region_East .* pass 1$' deliver/F11_NORTH_EAST_real_routes.log
+          grep -F 'F11 REGIONS 2 ROUTE_STATUS 1' deliver/F11_NORTH_EAST_real_routes.log
+          test "$status" = 8
+          if grep -E 'F11 ROUTE .*forbidden 1' deliver/F11_NORTH_EAST_real_routes.log; then exit 1; fi
+          printf '%s\n' 'F11: Sapporo 42 free PASS inherited; West 206 free / 14 paid PASS inherited; North 181 free / 0 paid PASS; East 369 free / 25 paid PASS; total 798 free, 39 paid. Four-region fare and representative real-route harness gate PASS. Existing source and ARM64 objects unchanged. No APK.' | tee deliver/F11_FINAL_RESULT.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F11_NORTH_EAST_REAL_MWM
+          path: deliver/
+          if-no-files-found: error
+          retention-days: 90
