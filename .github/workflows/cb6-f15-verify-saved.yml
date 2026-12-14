@@ -1,0 +1,56 @@
+name: F15 verify saved signed ARM64 APK Unity build
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f15-verify-saved.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: build-support/f15
+          persist-credentials: false
+      - name: Restore exact previously linked F15 APK and immutable verification evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p verified prior-apk f14
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16755690371/zip' -o f15-original.zip
+          echo 'dca00dbf40e5c40a70dea2442f2ae75bb9ca4e9c42a2a96630442f755bdcd4fe  f15-original.zip' | sha256sum -c -
+          test "$(stat -c %s f15-original.zip)" = 118239606
+          unzip -q f15-original.zip -d verified
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16752542197/zip' -o f14.zip
+          echo '0c677b225b9e8b3ffb0e8db2248c6a7a1277cb02ba27a19c7591f6e285f7ba8b  f14.zip' | sha256sum -c -
+          unzip -q f14.zip -d f14
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16307812209/zip' -o prior-apk.zip
+          echo '2369d18ba784c040c2503fe3fab3462a2d792e2ffa5710bd38e16a0e9fddec7a  prior-apk.zip' | sha256sum -c -
+          unzip -q prior-apk.zip -d prior-apk
+          cp build-support/f15/recover_verify_product_apk.py verified/
+          cp verified/F15_verify.log verified/F15_original_verify_failure.log
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;35.0.0'
+      - name: Verify already-linked signed APK only (no APK generation or route tests)
+        run: |
+          set -euo pipefail
+          python3 build-support/f15/recover_verify_product_apk.py verified prior-apk f14 2>&1 | tee verified/F15_corrected_verify.log
+          test -s verified/CB6_Navi_F15_ARM64_signed.apk
+          test -s verified/APK_RESULT.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F15_ARM64_SIGNED_APK_VERIFIED
+          path: verified/
+          if-no-files-found: error
+          retention-days: 90
