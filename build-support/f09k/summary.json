@@ -1,0 +1,11 @@
+{
+  "candidates": 16,
+  "ramp_features": 15,
+  "samples": 1620,
+  "free_within25m": 1620,
+  "paid_within25m": 0,
+  "max_free_distance_m": 12.915,
+  "authorization": 0,
+  "limitation": "proximity only; directed legal ramp attribution unresolved",
+  "archive_sha256": "6024a750bcc177576995db65b237bd049483d8c8b8f675948436cb415591a803"
+}
