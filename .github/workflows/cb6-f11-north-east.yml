@@ -24,7 +24,9 @@ jobs:
           test -s deliver/F11_west_partial_result.txt
           test -s deliver/f11_real_mwm
           mv deliver/F11_NORTH_EAST_real_routes.log deliver/F11_NORTH_EAST_previous_real_routes.log
-          grep -E 'F11 FREE Japan_Hokkaido Region_(North|East) .* pass 1
+          grep -E 'F11 FREE Japan_Hokkaido Region_(North|East) .* pass 1$' deliver/F11_NORTH_EAST_previous_real_routes.log
+          grep -F 'F11 ROUTE Japan_Hokkaido Region_East paid ordinary mode 0 adjust 0 status 0 valid 1 free 0 paid 1 forbidden 1 ETA 0' deliver/F11_NORTH_EAST_previous_real_routes.log
+          echo 'Run 49279830563 North and East free, graph and all other paid routes inherited; only the fifth East ordinary paid case failed.' >> deliver/F11_NORTH_EAST_INHERITANCE.txt
       - name: Restore only the newly saved North and East originals
         env:
           GH_TOKEN: ${{ github.token }}
@@ -98,85 +100,6 @@ jobs:
         if: always()
         with:
           name: CB6_F11_FINAL_ARM64_REAL_MWM
-          path: deliver/
-          if-no-files-found: error
-          retention-days: 90
- deliver/F11_NORTH_EAST_previous_real_routes.log
-          grep -F 'F11 ROUTE Japan_Hokkaido Region_East paid ordinary mode 0 adjust 0 status 0 valid 1 free 0 paid 1 forbidden 1 ETA 0' deliver/F11_NORTH_EAST_previous_real_routes.log
-          echo 'Run 49279830563 North and East free, graph and all other paid routes inherited; only the fifth East ordinary paid case failed.' >> deliver/F11_NORTH_EAST_INHERITANCE.txt
-      - name: Restore only the newly saved North and East originals
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16747667702/zip' -o f11-north-east-maps.zip
-          mkdir -p maps
-          unzip -q f11-north-east-maps.zip -d maps
-          test -s 'maps/north/Japan_Hokkaido Region_North.mwm'
-          test -s 'maps/east/Japan_Hokkaido Region_East.mwm'
-          echo 'Both internal versions 261101 were observed on Run 49279210265; no distributor requests or original rechecks repeated.' | tee deliver/F11_NORTH_EAST_original_reuse.txt
-      - name: Fixed source dependencies for host-only harness correction
-        run: |
-          set -euo pipefail
-          git init comaps
-          git -C comaps remote add origin https://github.com/comaps/comaps.git
-          git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
-          git -C comaps checkout --detach FETCH_HEAD
-          test "$(git -C comaps rev-parse HEAD)" = 7113ccb5f086183f8884b2aa4e58c987466b6704
-          git -C comaps submodule update --init --recursive --depth=1 --jobs 4
-      - name: Prepare host-only North East acceptance fix
-        run: |
-          set -euo pipefail
-          cp -a deliver/overlay/libs/routing/. comaps/libs/routing/
-          cp deliver/compile-support/{cb6_free_candidates.hpp,routing_options.hpp} comaps/libs/routing/
-          cp build-support/f11/prepare_north_east.py deliver/F11_NORTH_EAST_prepare.py
-          python3 build-support/f11/prepare_north_east.py
-          # No production source is written back to deliver; no ARM64 compilation.
-      - name: Existing host prerequisites
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
-          python3 -m venv "$RUNNER_TEMP/cb6-python"
-          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3
-          echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
-      - name: Compile corrected isolated North East test executable only
-        run: |
-          set -euo pipefail
-          (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
-          (cd comaps && ./tools/unix/generate_desktop_ui_strings.sh)
-          cat >> comaps/libs/routing/CMakeLists.txt <<EOF
-          target_compile_definitions(routing PRIVATE CB6_F06Y_ISOLATED_ROUTE_TEST=1)
-          add_executable(f06z_cross_mwm_reverse "$PWD/F11_north_east_mwm.cpp")
-          target_compile_definitions(f06z_cross_mwm_reverse PRIVATE CB6_F06Y_ISOLATED_ROUTE_TEST=1)
-          target_link_libraries(f06z_cross_mwm_reverse PRIVATE routing storage)
-          EOF
-          cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
-          cmake --build native-build --target f06z_cross_mwm_reverse --parallel 3
-          cp native-build/f06z_cross_mwm_reverse deliver/f11_north_east_mwm
-          (cd comaps && SKIP_PYTHON_VENV=1 ./tools/unix/generate_drules.sh)
-      - name: Test just new North and East regions using corrected host harness
-        run: |
-          set -euo pipefail
-          export MWM_RESOURCES_DIR="$PWD/comaps/data/"
-          set +e
-          deliver/f11_north_east_mwm 'maps/north/Japan_Hokkaido Region_North.mwm' 'maps/east/Japan_Hokkaido Region_East.mwm' "$PWD/comaps/data" "$PWD/route-test-data" 2>&1 | tee deliver/F11_NORTH_EAST_real_routes.log
-          status=${PIPESTATUS[0]}
-          set -e
-          # The corrected harness succeeds for exactly this newly tested pair.
-          grep -F 'F06Z MWM registered Japan_Hokkaido Region_North version 261101' deliver/F11_NORTH_EAST_real_routes.log
-          grep -F 'F06Z MWM registered Japan_Hokkaido Region_East version 261101' deliver/F11_NORTH_EAST_real_routes.log
-          grep -F 'F11 GRAPH Japan_Hokkaido Region_North free 181 paid 0 PASS' deliver/F11_NORTH_EAST_real_routes.log
-          grep -F 'F11 GRAPH Japan_Hokkaido Region_East free 369 paid 25 PASS' deliver/F11_NORTH_EAST_real_routes.log
-          grep -E 'F11 FREE Japan_Hokkaido Region_North .* pass 1$' deliver/F11_NORTH_EAST_real_routes.log
-          grep -E 'F11 FREE Japan_Hokkaido Region_East .* pass 1$' deliver/F11_NORTH_EAST_real_routes.log
-          grep -F 'F11 REGIONS 2 ROUTE_STATUS 1' deliver/F11_NORTH_EAST_real_routes.log
-          test "$status" = 0
-          if grep -E 'F11 ROUTE .*forbidden 1' deliver/F11_NORTH_EAST_real_routes.log; then exit 1; fi
-          printf '%s\n' 'F11: Sapporo 42 free PASS inherited; West 206 free / 14 paid PASS inherited; North 181 free / 0 paid PASS; East 369 free / 25 paid PASS; total 798 free, 39 paid. Four-region fare and representative real-route harness gate PASS. Existing source and ARM64 objects unchanged. No APK.' | tee deliver/F11_FINAL_RESULT.txt
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: CB6_F11_NORTH_EAST_REAL_MWM
           path: deliver/
           if-no-files-found: error
           retention-days: 90
