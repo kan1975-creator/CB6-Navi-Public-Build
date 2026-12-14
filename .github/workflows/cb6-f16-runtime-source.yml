@@ -1,0 +1,54 @@
+name: F16 actual device failed-candidate source diagnostics
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f16-runtime-source.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnose:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Restore exact F14 product routing and F11 existing harness only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p f14 f11 out
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16752542197/zip' -o f14.zip
+          echo '0c677b225b9e8b3ffb0e8db2248c6a7a1277cb02ba27a19c7591f6e285f7ba8b  f14.zip' | sha256sum -c -
+          unzip -q f14.zip -d f14
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16749049432/zip' -o f11.zip
+          echo '01a641e3ac54c38be6c0025aa5d3f2407fe81abb215f581741c6e01433d7c4a6  f11.zip' | sha256sum -c -
+          unzip -q f11.zip -d f11
+          python3 - <<'PY' | tee out/F16_SOURCE_DIAGNOSTIC.txt
+          from pathlib import Path
+          import zipfile,re,json
+          with zipfile.ZipFile('f14/F14_PRODUCT_MODE1_SOURCE_CANDIDATE.zip') as z:
+              for n in z.namelist():
+                  if 'libs/routing/' in n and (n.endswith('.hpp') or n.endswith('.cpp')): print('ROUTING_SOURCE',n)
+              for n in z.namelist():
+                  if not n.startswith('libs/routing/'): continue
+                  if n.endswith(('index_router.cpp','cb6_free_candidates.hpp','routing_options.hpp')) or ('cb6' in n and n.endswith('.hpp') and 'f10_fare' not in n):
+                      s=z.read(n).decode()
+                      print('SOURCE_BEGIN',n)
+                      if n.endswith('index_router.cpp'):
+                          a=s.splitlines()
+                          for i,line in enumerate(a,1):
+                              if i <= 570 or 1110 <= i <= 1375 or 1650 <= i <= 1705:
+                                  print(f'{i}: {line}')
+                      else:
+                          for i,line in enumerate(s.splitlines(),1): print(f'{i}: {line}')
+                      print('SOURCE_END',n)
+          for p in Path('f11').rglob('*'):
+              if p.is_file() and (p.suffix in ('.cpp','.py','.sh','.txt') or 'manifest' in p.name):
+                  print('F11_HARNESS',p,p.stat().st_size)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_F16_SOURCE_DIAGNOSTIC
+          path: out/
+          retention-days: 90
