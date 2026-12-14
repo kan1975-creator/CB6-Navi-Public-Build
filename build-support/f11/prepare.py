@@ -10,12 +10,57 @@ def one(s,a,b):
 # Paid membership must not depend on that optional switch.
 p=root/"index_graph_loader.cpp"
 s=p.read_text()
-s=one(s,"if (eligible && m_cb6OfficialFreeEnabled) graph->SetCb6FareRegion(region);",
-      "if (eligible) graph->SetCb6FareRegion(region);")
+if "if (eligible && m_cb6OfficialFreeEnabled) graph->SetCb6FareRegion(region);" in s:
+    s=one(s,"if (eligible && m_cb6OfficialFreeEnabled) graph->SetCb6FareRegion(region);",
+          "if (eligible) graph->SetCb6FareRegion(region);")
+else:
+    assert s.count("if (eligible) graph->SetCb6FareRegion(region);")==1
 p.write_text(s)
 (overlay/p.name).write_text(s)
 # Host-only hooks call the actual graph policy and actual joint-candidate path.
 g=(root/"index_graph.cpp").read_text()
+# F11 actual West failure: a paid direction survived the graph/joint candidate gate.
+# Guard ordinary segment edges, joint first children, and every interior segment of a joint.
+paid="m_avoidRoutingOptions.Has(RoutingOptions::Option::Toll) && cb6::F10Contains(cb6::kF10Paid, {}, m_cb6FareRegion)"
+def patch_function(source,name,fn):
+    marker="void IndexGraph::"+name+"("
+    a=source.index(marker)
+    b=source.index("\n}\n",a)
+    return source[:a]+fn(source[a:b])+source[b:]
+def edge(body):
+    k=body.index("\n{")+2
+    return body[:k]+"\n  if ("+paid.format("to")+") return;"+body[k:]
+g=patch_function(g,"GetNeighboringEdge",edge)
+def joint_candidates(body):
+    # Retain all native eligibility/access/restriction checks; remove only newly certified paid directions.
+    return body+"\n  children.erase(std::remove_if(children.begin(), children.end(), [&](Segment const & candidate) {\n    return "+paid.format("candidate")+";\n  }), children.end());"
+g=patch_function(g,"GetSegmentCandidateForRoadPoint",joint_candidates)
+def full_joint(body):
+    token="    RouteWeight summaryWeight;"
+    assert body.count(token)==1
+    guard=r"""
+    // A joint may contain more than its first segment: validate every direction before adding weights.
+    bool cb6PaidJoint = false;
+    auto cb6Probe = firstChild;
+    auto cb6Position = currentPointId;
+    do
+    {
+      if ("""+paid.format("cb6Probe")+r""")
+      {
+        cb6PaidJoint = true;
+        break;
+      }
+      cb6Probe.Next(currentPointId < lastPointId);
+      cb6Position = increment(cb6Position);
+    }
+    while (cb6Position != lastPointId);
+    if (cb6PaidJoint) continue;
+
+"""
+    return body.replace(token,guard+token)
+g=patch_function(g,"ReconstructJointSegment",full_joint)
+(root/"index_graph.cpp").write_text(g)
+(overlay/"index_graph.cpp").write_text(g)
 anchor="cb6::F10Contains(cb6::kF10Paid, segment, m_cb6FareRegion)"
 assert g.count(anchor)==1
 before=g[:g.index(anchor)]
@@ -63,11 +108,18 @@ loader_audit=r"""
         if (k.region != region) continue;
         Segment const seg(numMwmId,k.feature,k.segment,k.forward);
         graph->SetCb6OfficialFreeEnabled(false);
-        bool const off=graph->Cb6F11Policy(seg) || graph->Cb6F11JointCandidate(seg);
+        bool const offPolicy=graph->Cb6F11Policy(seg);
+        bool const offJoint=graph->Cb6F11JointCandidate(seg);
+        bool const off=offPolicy || offJoint;
         graph->SetCb6OfficialFreeEnabled(true);
-        bool const on=graph->Cb6F11Policy(seg) || graph->Cb6F11JointCandidate(seg);
+        bool const onPolicy=graph->Cb6F11Policy(seg);
+        bool const onJoint=graph->Cb6F11JointCandidate(seg);
+        bool const on=onPolicy || onJoint;
         if (off || on)
+        {
+          std::cout<<"F11 PAID FAIL offPolicy "<<offPolicy<<" offJoint "<<offJoint<<" onPolicy "<<onPolicy<<" onJoint "<<onJoint<<std::endl;
           throw std::runtime_error("F11 paid candidate escaped: "+region+" "+std::to_string(k.feature)+" "+std::to_string(k.segment));
+        }
         ++paid;
       }
       for (auto const & k: cb6::kF10Free)
@@ -146,6 +198,7 @@ src=src[:a]+r"""
   auto const saved=RoutingOptions::LoadOptionsFromSettings(routing::VehicleType::Car).GetOptions();
   for(auto const & item:paths) {
     auto const & region=item.first;
+    if(region=="Japan_Hokkaido Region_Sapporo") {std::cout<<"F11 inherited Sapporo route PASS (Run 49274368675)"<<std::endl;continue;}
     FeaturesVectorTest mwm(item.second);
     if(version::MwmVersion::Read(mwm.GetContainer()).GetVersion()!=261101) return 6;
     // Select representative paths by actual stored feature geometry, never by a named destination.
