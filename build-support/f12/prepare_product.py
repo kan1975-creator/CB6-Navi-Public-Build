@@ -79,10 +79,23 @@ for name in ("cb6_free_candidates.hpp","routing_options.hpp"):
     # implementation is deliberately not replaced.
     if dst not in entries: entries[dst]=src
 print("F12 F11_FILE_LIST", json.dumps(sorted(entries)),flush=True)
-required={"index_router.cpp","index_router.hpp","index_graph.cpp","index_graph.hpp","index_graph_loader.cpp",
+required={"index_router.cpp","index_graph.cpp","index_graph.hpp","index_graph_loader.cpp",
           "index_graph_loader.hpp","single_vehicle_world_graph.cpp","cb6_f10_fare.hpp"}
 missing=required-{Path(x).name for x in entries}
 assert not missing,missing
+# F11 did not override these fixed-upstream companions. They must travel
+# together with F11, rather than mixing F11 .cpp files with obsolete R2S ABI.
+# Save exact CoMaps bytes, not newly generated route logic.
+reset_names=("index_router.hpp","fake_graph.hpp","index_graph_starter.cpp","index_graph_starter.hpp")
+for name in reset_names:
+    key=str(ROUTING/name)
+    if key in entries:
+        continue
+    src=OUT/"fixed-companions"/name
+    src.parent.mkdir(exist_ok=True)
+    src.write_bytes(subprocess.check_output(["git","-C",str(BASE),"show","HEAD:"+key]))
+    entries[key]=src
+print("F12 FIXED_COMPANIONS",json.dumps(reset_names),flush=True)
 # Do not replace warning and product persistent configuration classes silently.
 preserve=("routing_options.cpp","route.hpp","routing_session.hpp")
 for name in preserve:
@@ -108,7 +121,41 @@ assert "if (eligible) graph->SetCb6FareRegion(region);" in loader
 api=("SetCb6StrictTollPolicy","SetCb6VersionedTollPolicy","SetCb6VersionedTollIndex",
      "SetCb6EdgeFilter","SetCb6RouteValidator")
 api_missing=[name for name in api if name not in header or name not in source]
-print("F12 PRODUCT_API_MISSING",json.dumps(api_missing),flush=True)
+print("F12 RETIRED_LEGACY_API",json.dumps(api_missing),flush=True)
+# Existing R3L warning API stays in Route / RoutingSession / JNI. F11 is
+# independent of obsolete 260830 asset provider. Preserve warning on an actual
+# covered-map version mismatch, never enable or consume the obsolete index.
+product_router=OUT/"product-adaptations"/"index_router.cpp"
+product_router.parent.mkdir(exist_ok=True)
+product_router.write_text(source)
+replace(product_router,"  vector<platform::CountryFile> speedCamProhibited;",'''  // F12: retain the R3N product warning interface without the old 260830 index.
+  bool cb6UnknownFare = false;
+  if (m_vehicleType == VehicleType::Car &&
+      RoutingOptions::LoadOptionsFromSettings(m_vehicleType).Has(RoutingOptions::Option::Toll))
+  {
+    for (auto const & cb6RouteSegment : route.GetRouteSegments())
+    {
+      auto const & cb6Segment = cb6RouteSegment.GetSegment();
+      if (!cb6Segment.IsRealSegment() || !m_numMwmIds->ContainsFileForMwm(cb6Segment.GetMwmId()))
+        continue;
+      auto const & cb6Region = m_numMwmIds->GetFile(cb6Segment.GetMwmId()).GetName();
+      if (cb6Region != "Japan_Hokkaido Region_Sapporo" &&
+          cb6Region != "Japan_Hokkaido Region_North" &&
+          cb6Region != "Japan_Hokkaido Region_East" &&
+          cb6Region != "Japan_Hokkaido Region_West")
+        continue;
+      auto const & cb6Handle = m_dataSource.GetHandle(cb6Segment.GetMwmId());
+      if (!cb6Handle.IsAlive() || !cb6Handle.GetInfo() || cb6Handle.GetInfo()->GetVersion() != 261101)
+        cb6UnknownFare = true;
+    }
+  }
+  route.SetCb6UnknownFare(cb6UnknownFare);
+
+  vector<platform::CountryFile> speedCamProhibited;''')
+original_router_sha=digest(entries[str(ROUTING/"index_router.cpp")])
+entries[str(ROUTING/"index_router.cpp")]=product_router
+print("F12 PRODUCT_WARNING_ADAPTER",original_router_sha,digest(product_router),flush=True)
+
 # A mode gate is not enabled in this preparation. Never compile harness macro or
 # modify the actual production build entrypoint. Save evidence and exact source.
 out_overlay=OUT/"candidate"/"overlay"
@@ -131,18 +178,18 @@ for name,src in sorted(entries.items()):
 (OUT/"F12_R3N_to_F11_source_candidate.diff").write_text("".join(patch_lines))
 write_json(OUT/"candidate"/"manifest.json",{"comaps":FIXED,"F11_run":49282510741,
     "F11_artifact":16749049432,"F11_sha256":F11_SHA,"product_reference":"619e2ba9dec577a2f745a8af07f7039c5d745b7b",
-    "mode_activation":False,"product_preserve":protected_before,"files":records})
-write_json(OUT/"F12_static_compatibility.json",{"api_missing":api_missing,"files":len(records),
+    "mode_activation":False,"product_preserve":protected_before,"retired_legacy_api":api_missing,"files":records})
+write_json(OUT/"F12_static_compatibility.json",{"retired_legacy_api":api_missing,"files":len(records),
     "previous_results_inherited":True,"mode_enabled":False,"actual_product_applied":False})
 shutil.copyfile(F11/"F11_FINAL_RESULT.txt",OUT/"F11_FINAL_RESULT_INHERITED.txt")
-assert not api_missing,("external product APIs missing; reconcile before install",api_missing)
+assert set(api_missing)==set(api),("partially retained obsolete interfaces; reconcile before install",api_missing)
 # Create the actual reusable integration script: require exact original product
 # hashes for all files before any write. Only use on a disposable product tree.
 shutil.copyfile("handoff/build-support/f12/apply_product.py",OUT/"candidate"/"apply_product.py")
-subprocess.run([sys.executable,str(OUT/"candidate"/"apply_product.py"),str(BASE),"--apply"],check=True)
+subprocess.run([sys.executable,str(OUT/"candidate"/"apply_product.py"),str(BASE),"--apply","--routing-preparation"],check=True)
 report={"fixed_comaps":FIXED,"product_reference":"619e2ba9dec577a2f745a8af07f7039c5d745b7b",
-        "source_files":len(records),"f11_bytes_preserved":True,"product_owned_files_unchanged":True,
+        "source_files":len(records),"f11_original_untouched":True,"product_router_warning_adapter":True,"product_owned_files_unchanged":True,
         "product_mode1_enabled":False,"apk_generated":False,"indexes_regenerated":False,"mwm_downloaded":False,
-        "previous_pass_retested":False,"scope":"routing-only product source preparation, not a complete application build"}
+        "previous_pass_retested":False,"legacy_provider_retired_from_candidate":True,"external_calls_full_product_gate":"deferred until complete product tree application","scope":"routing-only source-preparation, not a complete application build or compilation"}
 write_json(OUT/"F12_PREPARATION_RESULT.json",report)
 print("F12 PREPARED",json.dumps(report),flush=True)
