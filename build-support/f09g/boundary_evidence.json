@@ -1,0 +1,13 @@
+{
+  "artifact": 16312121537,
+  "verified_source_hashes": 11,
+  "route_sources": [
+    "b3cece764218e13311c119b5a513aefcbcb5540c6d7c75ddee7079ef80a25e41",
+    "200cf1f63b38707c68050e9188be2f3f07543ee986035eb97ad5a6234e621de5"
+  ],
+  "boundary": "深川西以降 E62 無料区間",
+  "scope": "route-level only",
+  "ramp_authorizations": 0,
+  "pdf_text_unavailable": 2,
+  "archive_sha256": "a08941822ebba4960184259b1ec4c20b46cbdf8318b4cea27d3db87eb363bf73"
+}
