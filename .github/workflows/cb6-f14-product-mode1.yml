@@ -1,0 +1,105 @@
+name: F14 explicit Android product mode1 activation and ARM64 connection
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f14-product-mode1.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  activate:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      COMAPS_SHA: 7113ccb5f086183f8884b2aa4e58c987466b6704
+      SKIP_MAP_DOWNLOAD: '1'
+      SKIP_GENERATE_DRULES: '1'
+      SKIP_GENERATE_JSON_STRINGS: '1'
+      SKIP_GENERATE_STRINGS: '1'
+      SKIP_GENERATE_SERBIAN_LATIN_STRINGS: '1'
+      SKIP_PYTHON_VENV: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: handoff
+          sparse-checkout: build-support/f14
+          persist-credentials: false
+      - name: Restore successful F13 source and inherited F11 compiler helper unchanged
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p f14-out f13 deliver
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16752120885/zip' -o f13.zip
+          echo 'c939eb4a2ae843e546743dc5e6706dd9c2ba358e1bfb15da35307638ff3c4305  f13.zip' | sha256sum -c -
+          test "$(stat -c %s f13.zip)" = 1720980
+          unzip -q f13.zip -d f13
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16749049432/zip' -o f11.zip
+          echo '01a641e3ac54c38be6c0025aa5d3f2407fe81abb215f581741c6e01433d7c4a6  f11.zip' | sha256sum -c -
+          test "$(stat -c %s f11.zip)" = 19311169
+          unzip -q f11.zip -d deliver
+          cp f13/F13_FINAL_RESULT.txt f14-out/F13_FINAL_RESULT_INHERITED.txt
+          cp f13/F13_CONNECTION_RESULT.json f14-out/
+          cp deliver/F11_FINAL_RESULT.txt f14-out/F11_FINAL_RESULT_INHERITED.txt
+          cp handoff/build-support/f14/*.py f14-out/
+      - name: Fixed CoMaps source only, exclude all MWM content
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps config remote.origin.promisor true
+          git -C comaps config remote.origin.partialclonefilter blob:none
+          git -C comaps config core.sparseCheckout true
+          printf '/*\n!*.mwm\n' > comaps/.git/info/sparse-checkout
+          git -C comaps fetch --filter=blob:none --depth=1 origin "$COMAPS_SHA"
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = "$COMAPS_SHA"
+      - name: Apply exact F13 source snapshot and explicit Android product opt-in only
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/f14/activate_product.py comaps f13 f14-out 2>&1 | tee f14-out/F14_source_activation.log
+          test -s f14-out/F14_PRODUCT_MODE1_SOURCE_CANDIDATE.zip
+          test -s f14-out/F14_ACTIVATION_RESULT.json
+      - name: Fixed NDK and source build dependencies, no map or index operation
+        run: |
+          set -euo pipefail
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
+          git -C comaps submodule sync --recursive
+          git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C comaps submodule update --init --recursive --depth=1 --jobs=4
+          git -C comaps submodule status --recursive > f14-out/submodules.txt
+          if grep -E '^[+U-]' f14-out/submodules.txt; then exit 1; fi
+          if [ ! -d comaps/3party/boost/boost ]; then
+            (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          fi
+      - name: Compile only newly activated index_router ARM64 with actual mode1 definition
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          python3 handoff/build-support/f14/compile_mode1.py prepare deliver/compile-support/compile-arm.sh compile-arm-mode1.sh
+          cp compile-arm-mode1.sh f14-out/
+          before="$(sha256sum comaps/libs/routing/index_router.cpp | cut -d' ' -f1)"
+          bash -x compile-arm-mode1.sh libs/routing/index_router.cpp 2>&1 | tee f14-out/F14_ARM64_mode1.compile.log
+          python3 handoff/build-support/f14/compile_mode1.py verify f14-out/F14_ARM64_mode1.compile.log f14-out/F14_actual_compiler_invocation.txt
+          test "$before" = "$(sha256sum comaps/libs/routing/index_router.cpp | cut -d' ' -f1)"
+          mkdir -p f14-out/objects
+          cp deliver/objects/index_router.o f14-out/objects/index_router_mode1.o
+          readelf -h f14-out/objects/index_router_mode1.o | tee f14-out/F14_mode1.elf.txt
+          grep AArch64 f14-out/F14_mode1.elf.txt
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -C f14-out/objects/index_router_mode1.o > f14-out/F14_mode1.symbols.txt
+          grep 'cb6ProductModeMutex' f14-out/F14_mode1.symbols.txt | tee f14-out/F14_mode1.active_symbol.txt
+          (cd f14-out && sha256sum objects/*.o > SHA256SUMS)
+          echo 'F14 explicit Android SDK CMake opt-in ON; inherited F13 activation conditions, source integrity and active ARM64 router compile PASS. Generic CMake default OFF and route-scoped mode initialization 0 retained. F11/F13 prior PASS inherited. No APK or route retest.' | tee f14-out/F14_FINAL_RESULT.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F14_PRODUCT_MODE1_ARM64
+          path: f14-out/
+          if-no-files-found: error
+          retention-days: 90
