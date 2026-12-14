@@ -18,9 +18,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16743809080/zip' -o f06y.zip
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16745046695/zip' -o f06y.zip
           unzip -q f06y.zip -d deliver
           test -s deliver/F11_tsv_direct_match.txt
+          test -s deliver/F11_saved_map_status.txt
+          mv deliver/F11_real_routes.log deliver/F11_first_route_failure.log
           curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16598466539/zip' -o sapporo.zip
           mkdir -p maps/sapporo
           unzip -q sapporo.zip -d maps/sapporo
@@ -32,45 +34,10 @@ jobs:
           mkdir -p maps/west
           curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16618870555/zip' -o west.zip
           unzip -q west.zip -d maps/west
-      - name: Locate existing North and East 261101 artifacts only
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Inherit known missing North/East resource result
         run: |
-          set -euo pipefail
-          mkdir -p maps/north maps/east
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" | jq -s '[.[].artifacts[] | select(.expired == false) | {id,name,size_in_bytes}]' > /tmp/f11-catalog.json
-          python3 - <<'PY'
-          import json,os, pathlib,re,subprocess,zipfile
-          records=json.load(open('/tmp/f11-catalog.json'))
-          candidates=[]
-          for r in records:
-              n=r['name'].lower()
-              if '261101' in n and ('mwm' in n or 'map_original' in n) and any(x in n for x in ('north','east','all','4region','4_region','hokkaido')):
-                  candidates.append(r)
-          out=pathlib.Path('deliver/F11_saved_map_candidates.json')
-          out.write_text(json.dumps(candidates,indent=2))
-          found=set()
-          for r in candidates:
-              name=r['name'].lower()
-              regions={'North','East'} if any(x in name for x in ('all','4region','4_region','hokkaido')) else {x for x in ('North','East') if x.lower() in name}
-              if not regions-found: continue
-              dst=pathlib.Path('/tmp')/('f11-map-%s.zip'%r['id'])
-              subprocess.run(['gh','api',f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{r['id']}/zip"],stdout=dst.open('wb'),check=True)
-              with zipfile.ZipFile(dst) as z:
-                  for region in regions-found:
-                      basename='Japan_Hokkaido Region_'+region+'.mwm'
-                      members=[i for i in z.infolist() if pathlib.PurePosixPath(i.filename).name==basename]
-                      if len(members)!=1: continue
-                      path=pathlib.Path('maps')/region.lower()/basename
-                      with z.open(members[0]) as src,path.open('wb') as dest:
-                          import shutil
-                          shutil.copyfileobj(src,dest)
-                      found.add(region)
-                      print('F11 existing map:',region,'artifact',r['id'],'bytes',path.stat().st_size)
-              dst.unlink()
-          pathlib.Path('deliver/F11_saved_map_status.txt').write_text('Saved North/East present: '+','.join(sorted(found))+'\nMissing: '+','.join(sorted({'North','East'}-found))+'\nNo map server requests.\n')
-          print(pathlib.Path('deliver/F11_saved_map_status.txt').read_text())
-          PY
+          cat deliver/F11_saved_map_status.txt
+          echo 'Run 49274368675 passed Sapporo real route, reroute, cancellation and restoration; West paid key escaped; only West failure is retested.'
       - name: Fixed dependencies
         run: |
           set -euo pipefail
@@ -79,7 +46,7 @@ jobs:
           git -C comaps fetch --depth=1 origin 7113ccb5f086183f8884b2aa4e58c987466b6704
           git -C comaps checkout --detach FETCH_HEAD
           git -C comaps submodule update --init --recursive --depth=1 --jobs 4
-      - name: Apply independent paid region fix and F11 host-only tests
+      - name: Apply paid segment and whole joint candidate fix
         run: |
           set -euo pipefail
           cp -a deliver/overlay/libs/routing/. comaps/libs/routing/
@@ -92,8 +59,8 @@ jobs:
           fi
           cp deliver/compile-support/compile-arm.sh compile-arm.sh
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          bash compile-arm.sh libs/routing/index_graph_loader.cpp
-          readelf -h deliver/objects/index_graph_loader.o | grep AArch64
+          bash compile-arm.sh libs/routing/index_graph.cpp
+          readelf -h deliver/objects/index_graph.o | grep AArch64
           (cd deliver/overlay && sha256sum libs/routing/* > ../SOURCE_SHA256SUMS)
           (cd deliver && sha256sum objects/*.o > SHA256SUMS)
       - name: Existing host build prerequisites
@@ -128,15 +95,22 @@ jobs:
           if [[ -f 'maps/north/Japan_Hokkaido Region_North.mwm' && -f 'maps/east/Japan_Hokkaido Region_East.mwm' ]]; then
             args+=('maps/north/Japan_Hokkaido Region_North.mwm' 'maps/east/Japan_Hokkaido Region_East.mwm')
           fi
+          set +e
           native-build/f06z_cross_mwm_reverse "${args[@]}" 2>&1 | tee deliver/F11_real_routes.log
-          grep -F 'F11 GRAPH Japan_Hokkaido Region_North free 181 paid 0 PASS' deliver/F11_real_routes.log
-          grep -F 'F11 GRAPH Japan_Hokkaido Region_East free 369 paid 25 PASS' deliver/F11_real_routes.log
+          status=${PIPESTATUS[0]}
+          set -e
           grep -F 'F11 GRAPH Japan_Hokkaido Region_West free 206 paid 14 PASS' deliver/F11_real_routes.log
-          grep -F 'F11 REGIONS 4 ROUTE_STATUS 1' deliver/F11_real_routes.log
+          grep -F 'F11 REGIONS 2 ROUTE_STATUS 1' deliver/F11_real_routes.log
+          test "$status" = 8
+          echo 'F11 West correction PASS; full F11 NOT COMPLETE because exact North/East originals are missing.' | tee deliver/F11_west_partial_result.txt
+      - name: Full F11 completion gate
+        run: |
+          echo 'Full F11 requires exact saved 261101 North and East MWMs; no map-server retrieval allowed.'
+          exit 8
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: CB6_F11_REAL_MWM
+          name: CB6_F11_WEST_CORRECTION
           path: deliver/
           if-no-files-found: error
           retention-days: 90
