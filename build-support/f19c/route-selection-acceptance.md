@@ -12,3 +12,11 @@ Required before product APK completion:
 - No paid Actions, map reacquisition, index regeneration or APK generation in current F19C stage.
 
 Status: requirements recorded; product UI implementation and verification not yet established. F19C run 49454711036 remains the active native optimization run.
+
+## Mandatory simultaneous alternative display
+- Generate three distinct actual route geometries where valid alternatives exist, not merely three mode buttons.
+- Display all available alternatives simultaneously on the map with distinct colors, distance, ETA, toll status and applicable ICs before guidance.
+- Select by tapping map route or list; start guidance with selected route and retain its policy on rerouting.
+- Deduplicate identical directed paths; seek a valid alternative if recommended duplicates another route. Never fabricate or force unsafe detours; show fewer routes explicitly if three valid distinct alternatives cannot be obtained.
+- Reuse computed candidates and bound additional search to protect low-spec CB6.
+- UI implementation and product verification remain pending.
