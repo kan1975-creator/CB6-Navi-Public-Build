@@ -1,0 +1,14 @@
+# F19D actual device route regression — PASS
+- Product source base: F19C Artifact 16840978964 (14 source files, SHA-256 edac1ce0a4ae59b7fd769639886e1766141b59547eca1a00a2dce60c58999440).
+- Inherited signed APK Artifact 16844176454; not rebuilt.
+- Fixed CoMaps: 7113ccb5f086183f8884b2aa4e58c987466b6704.
+- Tested commit: 6d19aa0e96a1e9ac8a975a07369009e58654b2ab.
+- Run 49468198548, Job 152281716447, SUCCESS.
+- Artifact 16846912706, CB6_F19D_DEVICE_ROUTE_CANDIDATE, 1168875 bytes, SHA-256 03665c65095619efc491a773a909422579e6968e36e83e370bf7ade2fa1af779.
+- ARM64 index_router.cpp compile PASS. Product-mode host build PASS. Same device-log start/destination/avoidance settings; uninstalled Abkhazia catalog entry reproduced.
+- Candidate 0 mask 5: 136268 m, 10583.1 s, 2234 segments, ordinary.
+- Candidate 1 mask 2: 139084 m, 11207.7 s, 1808 segments, certified free highway. First motorway junction 43.7992,141.895.
+- Candidate 2 mask 8: 135632 m, 10887.9 s, 1829 segments, ordinary.
+- Three distinct actual routes; mask 15. Ordinary shared 2476.65 m of 136263 and 135627 m (~1.83% shorter route). Ordinary alternate reroute policy retained PASS.
+- Certified candidate search 798 loaded targets, 5 attempted features, accepted 1. Bounded heuristic comparison, not proof of mathematically global optimum.
+- Test limits: new host regression using four saved 261101 MWMs; no previous PASS retest, no original MWM download, no index regeneration, no APK generation. Android runtime, exact road reference strings and named IC verification remain pending. Actual test initial host route search ~43 s; device timing remains unverified.
