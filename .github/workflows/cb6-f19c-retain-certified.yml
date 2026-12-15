@@ -1,0 +1,39 @@
+name: F19C certified candidate source correction
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f19c-retain-certified.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: build-support/f19c
+          persist-credentials: false
+      - name: Apply correction to saved F19C native source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p original out
+          gh api repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16840388017/zip > original.zip
+          echo '24471177e4e0a3777625d9fddbf25ff7b43340e5712f149ef4ba67dddb91ec90  original.zip' | sha256sum -c -
+          unzip -q original.zip F19C_index_router.cpp -d original
+          cp original/F19C_index_router.cpp out/index_router.cpp
+          python3 build-support/f19c/retain_certified.py out/index_router.cpp
+          diff -u original/F19C_index_router.cpp out/index_router.cpp > out/retain_certified.patch || test "$?" = 1
+          grep -F 'F19C certified route retained in explicit mode 1' out/index_router.cpp
+          sha256sum out/index_router.cpp > out/SHA256SUMS
+          echo 'Source correction only; compile, runtime and product UI pending.' > out/STATUS.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F19C_CERTIFIED_SOURCE
+          path: out/
+          retention-days: 90
