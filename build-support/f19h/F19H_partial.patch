@@ -1,0 +1,78 @@
+--- a/libs/routing/index_router.cpp
++++ b/libs/routing/index_router.cpp
+@@ -1481,10 +1481,12 @@
+       if (cb6MembershipCache.size() < 8192) cb6MembershipCache.emplace(seg, value);
+       return value;
+     };
++    double bestContinuous = 0.0;
+     auto const emit = [&](RoutingResult<Vertex, Weight> && candidate)
+     {
+       bool certified = false;
+       bool toll = false;
++      double continuous = 0.0, longest = 0.0;
+       for (auto seg : candidate.m_path)
+       {
+         if (!starter.ConvertToReal(seg))
+@@ -1499,6 +1501,8 @@
+         }
+         toll |= Cb6F10Paid(seg, m_dataSource) || (types.Has(RoutingOptions::Option::Toll) && !member);
+         certified |= member;
++        continuous = member ? continuous + Cb6RoadMetres(starter, seg) : 0.0;
++        longest = std::max(longest, continuous);
+       }
+       if (!toll && (certified || !fallbackAvailable || candidate.m_distance < fallback.m_distance))
+       {
+@@ -1531,9 +1535,12 @@
+           if (retainedCertified.size() > 2) retainedCertified.resize(2);
+         }
+       }
+-      if (certified && !toll && (!accepted || candidate.m_distance < routingResult.m_distance))
++      if (certified && !toll && (!accepted || (m_cb6PreferCertified ?
++          (longest > bestContinuous || (longest == bestContinuous && candidate.m_distance < routingResult.m_distance)) :
++          candidate.m_distance < routingResult.m_distance)))
+       {
+         LOG(LINFO, ("F08D improved certified route weight:", candidate.m_distance));
++        bestContinuous = longest;
+         routingResult = std::move(candidate);
+         accepted = true;
+       }
+@@ -1613,15 +1620,15 @@
+     }
+     LOG(LINFO, ("F19D scoped certified regions", certifiedRegions.size(), "loaded targets", targets.size()));
+     std::sort(targets.begin(), targets.end());
+-    std::set<std::pair<NumMwmId, uint32_t>> tried;
+-    std::set<std::pair<NumMwmId, uint32_t>> covered;
++    std::set<Segment> tried;
++    std::set<Segment> covered;
+     for (auto const & item : targets)
+     {
+       if (tried.size() >= 8 || std::chrono::steady_clock::now() >= phaseDeadline ||
+           delegate.GetCancellable().IsCancelled()) break;
+       auto const & v = item.second;
+-      if (covered.count({v.GetMwmId(), v.GetFeatureId()})) continue;
+-    if (!tried.emplace(v.GetMwmId(), v.GetFeatureId()).second) continue;
++      if (covered.count(v)) continue;
++    if (!tried.emplace(v).second) continue;
+       typename Algo::template Params<> left(starter, starter.GetStartSegment(), v, delegate.GetCancellable());
+       typename Algo::template Params<> right(starter, v, starter.GetFinishSegment(), delegate.GetCancellable());
+       RoutingResult<Vertex, Weight> first, second;
+@@ -1636,12 +1643,14 @@
+       first.m_distance += second.m_distance;
+       if (!starter.CheckLength(first.m_distance)) continue;
+       LOG(LINFO, ("F19B joined candidate", v.GetMwmId(), v.GetFeatureId(), v.GetSegmentIdx(), v.IsForward(), first.m_distance));
+-                std::set<std::pair<NumMwmId, uint32_t>> joined;
+-      for (auto seg : first.m_path)
+-        if (starter.ConvertToReal(seg) && member(seg))
+-          joined.emplace(seg.GetMwmId(), seg.GetFeatureId());
+       emit(std::move(first));
+-      if (accepted) covered.insert(joined.begin(), joined.end());
++      // Only the retained route may suppress already explored directed segments.
++      if (accepted && routingResult.m_path.size())
++      {
++        covered.clear();
++        for (auto seg : routingResult.m_path)
++          if (starter.ConvertToReal(seg) && member(seg)) covered.insert(seg);
++      }
+       LOG(LINFO, ("F19C covered features", covered.size()));
+       if (historyCancelled) return RouterResultCode::Cancelled;
+     }
