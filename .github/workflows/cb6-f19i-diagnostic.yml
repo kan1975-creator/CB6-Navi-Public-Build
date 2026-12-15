@@ -100,8 +100,9 @@ jobs:
           fi
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           cp f14/compile-arm-mode1.sh .
-          bash -x compile-arm-mode1.sh libs/routing/geometry.cpp libs/routing/edge_estimator.cpp 2>&1 | tee arm64/compile.log
+          bash -x compile-arm-mode1.sh libs/routing/geometry.cpp 2>&1 | tee arm64/compile.log
           cp deliver/objects/geometry.o arm64/F19H_geometry_arm64.o
+          bash -x compile-arm-mode1.sh libs/routing/edge_estimator.cpp 2>&1 | tee arm64/edge-compile.log
           cp deliver/objects/edge_estimator.o arm64/F19I_edge_estimator_arm64.o
           cp comaps/libs/routing/{geometry,edge_estimator}.cpp arm64/
           readelf -h arm64/F19I_edge_estimator_arm64.o | grep AArch64
@@ -111,7 +112,7 @@ jobs:
           grep -E 'Cb6MotorwaySpeedCap\(|Cb6RoadSpeed\(|RoadGeometry::Load\(' symbols.txt > arm64/symbols.txt
           grep -q 'Cb6MotorwaySpeedCap(' arm64/symbols.txt
           grep -q 'Cb6RoadSpeed(' arm64/symbols.txt
-          (cd arm64 && sha256sum F19H_geometry_arm64.o F19H_geometry.cpp F19H_motorway_ref_speed.patch > SHA256SUMS)
+          (cd arm64 && sha256sum F19H_geometry_arm64.o F19I_edge_estimator_arm64.o geometry.cpp edge_estimator.cpp F19H_motorway_ref_speed.patch > SHA256SUMS)
           echo 'PASS: diagnostic geometry and edge estimator Android ARM64, no APK or existing-test repeats.' | tee arm64/RESULT.txt
       - uses: actions/upload-artifact@v4
         if: always()
