@@ -1,0 +1,127 @@
+name: F19C Java retry with pinned existing LiteRT AARs
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f19c-java-compile-retry.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  integration:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      COMAPS_SHA: 7113ccb5f086183f8884b2aa4e58c987466b6704
+      SKIP_MAP_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            build-support/f19c
+            build-support/f14
+          persist-credentials: false
+      - name: Direct restore authoritative F14 and F19C tested source archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p f14 tested out
+          restore() {
+            curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/$1/zip" -o "$3"
+            echo "$2  $3" | sha256sum -c -
+            unzip -q "$3" -d "$4"
+            rm "$3"
+          }
+          restore 16752542197 0c677b225b9e8b3ffb0e8db2248c6a7a1277cb02ba27a19c7591f6e285f7ba8b f14.zip f14
+          restore 16840978964 7a249202ffa59b8c406714e4d1a54665b8356542432ca4cf0593fe3c7eeb8312 tested.zip tested
+          echo "edac1ce0a4ae59b7fd769639886e1766141b59547eca1a00a2dce60c58999440  tested/F19C_PRODUCT_CHANGED_SOURCE.zip" | sha256sum -c -
+          cp tested/F19C_PRODUCT_STATUS.txt out/
+      - name: Restore fixed source, without MWM or unused native submodules
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps config remote.origin.promisor true
+          git -C comaps config remote.origin.partialclonefilter blob:none
+          git -C comaps config core.sparseCheckout true
+          printf '/*\n!*.mwm\n' > comaps/.git/info/sparse-checkout
+          git -C comaps fetch --filter=blob:none --depth=1 origin "$COMAPS_SHA"
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = "$COMAPS_SHA"
+          python3 - <<'PY'
+          import json, hashlib, zipfile
+          from pathlib import Path
+          root=Path("comaps")
+          with zipfile.ZipFile("f14/F14_PRODUCT_MODE1_SOURCE_CANDIDATE.zip") as z:
+            m=json.loads(z.read("F14_SOURCE_MANIFEST.json"))
+            assert m["base"]=="7113ccb5f086183f8884b2aa4e58c987466b6704"
+            for row in m["files"]:
+              rel=row["path"]
+              p=root/rel
+              assert p.resolve().is_relative_to(root.resolve()) and not rel.endswith(".mwm")
+              if row.get("delete"):
+                if p.exists(): p.unlink()
+                continue
+              b=z.read(rel)
+              assert hashlib.sha256(b).hexdigest()==row["sha256"],rel
+              p.parent.mkdir(parents=True,exist_ok=True)
+              p.write_bytes(b)
+          with zipfile.ZipFile("tested/F19C_PRODUCT_CHANGED_SOURCE.zip") as z:
+            assert len(z.namelist())==14
+            for rel in z.namelist():
+              p=root/rel
+              assert p.resolve().is_relative_to(root.resolve()) and not rel.endswith(".mwm")
+              p.parent.mkdir(parents=True,exist_ok=True)
+              p.write_bytes(z.read(rel))
+          PY
+          cp tested/F19C_PRODUCT_CHANGED_SOURCE.zip out/
+      - name: Supply only missing pinned AARs from Google Maven
+        run: |
+          set -euo pipefail
+          mkdir -p comaps/android/app/libs
+          for component in litert litert-api; do
+            archive="$component-1.4.2.aar"
+            url="https://dl.google.com/dl/android/maven2/com/google/ai/edge/litert/$component/1.4.2/$archive"
+            curl -fL --retry 2 "$url" -o "comaps/android/app/libs/$archive"
+            unzip -tq "comaps/android/app/libs/$archive"
+            sha256sum "comaps/android/app/libs/$archive" | tee -a out/litert_sha256.txt
+          done
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify no APK tasks; compile only Android Java and resources
+        run: |
+          set -euo pipefail
+          export SKIP_MAP_DOWNLOAD=1
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          if [ ! -d "$ANDROID_HOME/platforms/android-36" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-36'
+          fi
+          cat > "$PWD/no-apk.gradle" <<'GRADLE'
+          gradle.taskGraph.whenReady { graph ->
+            def forbidden = graph.allTasks.findAll { t ->
+              def n = t.name.toLowerCase()
+              (t.project.path == ':app' && (n.startsWith('assemble') ||
+                 n.startsWith('install') || n.startsWith('bundle') ||
+                 (n.startsWith('package') && !n.endsWith('resources') && !n.endsWith('assets')))) ||
+                 n.contains('externalnativebuild') || n.contains('buildcmake') ||
+                 n.contains('configurecmake')
+            }
+            if (!forbidden.empty) throw new GradleException('Disallowed APK/native task graph: ' + forbidden*.path)
+          }
+          GRADLE
+          ROOT="$PWD"
+          cd comaps/android
+          chmod +x gradlew
+          ./gradlew --no-daemon -Parm64 -I "$ROOT/no-apk.gradle" :app:compileWebDebugJavaWithJavac 2>&1 | tee "$ROOT/out/java_compile.log"
+          cd "$ROOT"
+          test -z "$(find comaps/android/app/build -type f -name '*.apk' -print -quit)"
+          echo 'Android Java compile PASS; guarded graph contains no APK creation or native build' > out/F19C_JAVA_STATUS.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F19C_ANDROID_JAVA_RETRY
+          path: out/
+          retention-days: 90
