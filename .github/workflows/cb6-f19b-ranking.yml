@@ -82,12 +82,12 @@ jobs:
           p=Path("comaps/libs/routing/index_router.cpp")
           old=Path("prior-f19/F19_index_router.cpp").read_text()
           s=old
-          anchor="                targets.emplace_back(score, v);"
+          anchor="targets.emplace_back(score, v);"
           assert s.count(anchor)==1
           s=s.replace(anchor,'''                auto const reverseCost = (starter.HeuristicCostEstimate(starter.GetStartSegment(), v.GetReversed()) +
                                            starter.HeuristicCostEstimate(v.GetReversed(), starter.GetFinishSegment())).GetIntegratedWeight();
                 targets.emplace_back(score + std::max(0.0, score - reverseCost), v);''')
-          s=s.replace("                emit(std::move(first));","                LOG(LINFO, (\"F19B joined candidate\", v.GetMwmId(), v.GetFeatureId(), v.GetSegmentIdx(), v.IsForward(), first.m_distance));\n                emit(std::move(first));")
+          s=s.replace("emit(std::move(first));","LOG(LINFO, (\"F19B joined candidate\", v.GetMwmId(), v.GetFeatureId(), v.GetSegmentIdx(), v.IsForward(), first.m_distance));\n                emit(std::move(first));")
           p.write_text(s)
           Path("out/F19B_index_router.cpp").write_text(s)
           Path("out/F19B.patch").write_text("".join(difflib.unified_diff(old.splitlines(True),s.splitlines(True))))
