@@ -1,0 +1,103 @@
+--- a/libs/routing/geometry.cpp
++++ b/libs/routing/geometry.cpp
+@@ -24,6 +24,7 @@
+ 
+ #include <algorithm>
+ #include <string>
++#include <string_view>
+ 
+ namespace routing
+ {
+@@ -74,6 +75,7 @@
+   Maxspeeds m_maxSpeeds;
+   CityRoads m_cityRoads;
+   bool m_cb6HokkaidoSpeedFallback = false;
++  std::string m_cb6MotorwayEvidenceRegion;
+ };
+ 
+ namespace
+@@ -113,18 +115,53 @@
+   }
+ }
+ 
++// F19H: version-pinned, aggregated reference evidence from the four saved
++// 261101 Hokkaido MWM maxspeed/feature sections. Only exact full references
++// with >=5 explicit features and unanimous numeric forward/backward speeds
++// qualify. This is an estimation ceiling, not legal speed data or a key index.
++struct Cb6MotorwaySpeedEvidence
++{
++  std::string_view m_region;
++  std::string_view m_ref;
++  MaxspeedType m_capKmPH;
++};
++constexpr Cb6MotorwaySpeedEvidence kCb6MotorwaySpeedEvidence[] = {
++    {"Japan_Hokkaido Region_East", "E38;38;JP:E/E38;E44", 70}, // 6 agreeing explicit motorway features; 28 missing.
++    {"Japan_Hokkaido Region_North", "E5;40;JP:national/40", 100}, // 22 agreeing explicit motorway features; 27 missing.
++    {"Japan_Hokkaido Region_North", "E61;39", 70}, // 25 agreeing explicit motorway features; 1 missing.
++    {"Japan_Hokkaido Region_North", "E61;39;E61", 70}, // 45 agreeing explicit motorway features; 4 missing.
++    {"Japan_Hokkaido Region_Sapporo", "E38", 80}, // 7 agreeing explicit motorway features; 150 missing.
++    {"Japan_Hokkaido Region_Sapporo", "E62;233;JP:E/E62", 70}, // 60 agreeing explicit motorway features; 132 missing.
++    {"Japan_Hokkaido Region_West", "E59;228;JP:E/E59", 70}, // 94 agreeing explicit motorway features; 1 missing.
++    {"Japan_Hokkaido Region_West", "E5;5;JP:E/E5", 80}, // 41 agreeing explicit motorway features; 10 missing.
++};
++
++MaxspeedType Cb6MotorwaySpeedCap(std::string_view region, std::string_view ref)
++{
++  if (region.empty() || ref.empty())
++    return kInvalidSpeed;
++  for (auto const & item : kCb6MotorwaySpeedEvidence)
++    if (region == item.m_region && ref == item.m_ref)
++      return item.m_capKmPH;
++  return kInvalidSpeed;
++}
++
+ SpeedKMpH Cb6RoadSpeed(VehicleModelInterface const & model, feature::TypesHolder const & types,
+-                      SpeedParams const & params, std::optional<HighwayType> highwayType, bool hokkaido)
++                      SpeedParams const & params, std::optional<HighwayType> highwayType, bool hokkaido,
++                      MaxspeedType motorwayCap)
+ {
+   auto const original = model.GetSpeed(types, params);
+-  if (!hokkaido || params.m_maxspeed.IsValid() || !Cb6OrdinarySpeedFallback(highwayType) ||
+-      params.m_defSpeedKmPH <= kCb6UnspecifiedSurfaceSpeedCapKmPH)
++  if (!hokkaido || params.m_maxspeed.IsValid())
++    return original;
++  auto const cap = Cb6OrdinarySpeedFallback(highwayType) ? kCb6UnspecifiedSurfaceSpeedCapKmPH
++                  : highwayType == HighwayType::HighwayMotorway ? motorwayCap : kInvalidSpeed;
++  if (cap == kInvalidSpeed || params.m_defSpeedKmPH <= cap)
+     return original;
+ 
+   // Keep original surface factors and class/urban policies. Treat the cap
+   // as a fallback estimate only: never create/modify a saved maximum speed.
+   auto conservative = params;
+-  conservative.m_defSpeedKmPH = kCb6UnspecifiedSurfaceSpeedCapKmPH;
++  conservative.m_defSpeedKmPH = cap;
+   auto const bounded = model.GetSpeed(types, conservative);
+   // The second model evaluation must never accelerate a slower road. Bicycle
+   // and pedestrian models ignore m_defSpeedKmPH, so they remain unchanged.
+@@ -141,6 +178,8 @@
+     , m_loadAltitudes(loadAltitudes)
+   {
+     m_attrsGetter.m_cb6HokkaidoSpeedFallback = Cb6HokkaidoSpeedRegion(handle.GetInfo()->GetCountryName());
++    if (m_attrsGetter.m_cb6HokkaidoSpeedFallback && handle.GetInfo()->GetVersion() == 261101)
++      m_attrsGetter.m_cb6MotorwayEvidenceRegion = handle.GetInfo()->GetCountryName();
+     m_attrsGetter.Load(handle.GetValue()->m_cont);
+   }
+ 
+@@ -241,10 +280,15 @@
+   SpeedParams params(attrs.m_maxSpeeds.GetMaxspeed(fID),
+                      m_highwayType ? attrs.m_maxSpeeds.GetDefaultSpeed(m_inCity, *m_highwayType) : kInvalidSpeed,
+                      m_inCity);
++  auto const motorwayCap = m_highwayType == HighwayType::HighwayMotorway && !params.m_maxspeed.IsValid()
++                               ? Cb6MotorwaySpeedCap(attrs.m_cb6MotorwayEvidenceRegion, feature.GetRef())
++                               : kInvalidSpeed;
+   params.m_forward = true;
+-  m_forwardSpeed = Cb6RoadSpeed(vehicleModel, types, params, m_highwayType, attrs.m_cb6HokkaidoSpeedFallback);
++  m_forwardSpeed = Cb6RoadSpeed(vehicleModel, types, params, m_highwayType, attrs.m_cb6HokkaidoSpeedFallback,
++                               motorwayCap);
+   params.m_forward = false;
+-  m_backwardSpeed = Cb6RoadSpeed(vehicleModel, types, params, m_highwayType, attrs.m_cb6HokkaidoSpeedFallback);
++  m_backwardSpeed = Cb6RoadSpeed(vehicleModel, types, params, m_highwayType, attrs.m_cb6HokkaidoSpeedFallback,
++                                motorwayCap);
+ 
+   auto const & optionsClassfier = RoutingOptionsClassifier::Instance();
+   for (uint32_t type : types)
