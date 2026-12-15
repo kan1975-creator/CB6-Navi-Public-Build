@@ -1,0 +1,41 @@
+name: F19F-2 archived ARM64 bitcode validation
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f19f2-bitcode.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify archived object without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p result
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16853815198/zip" > original.zip
+          echo '8cabc4837f2f1186ce745c75ea3f70c4d583c1cd0a14b4f528a81bdd1e4634a7  original.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import zipfile, hashlib, pathlib
+          with zipfile.ZipFile('original.zip') as z:
+              names=[n for n in z.namelist() if n.rsplit('/',1)[-1]=='F19F_warning.o']
+              assert len(names)==1, names
+              b=z.read(names[0])
+          assert len(b)==38547308
+          assert hashlib.sha256(b).hexdigest()=='a0972218366ff145e5e05bfbbd033302583f462ddd4096d23c5a39f9fd635135'
+          assert b[:4] in (b'BC\xc0\xde',b'\xde\xc0\x17\x0b')
+          assert b'aarch64-none-linux-android21' in b
+          assert b'CollectRoadWarnings' in b
+          pathlib.Path('result/F19F_warning.o').write_bytes(b)
+          pathlib.Path('result/F19F_RESULT.txt').write_text('F19F-2 PASS: archived SHA256, LLVM bitcode magic, ARM64 target string and CollectRoadWarnings symbol string verified. No rebuild or APK.\n')
+          PY
+          cat result/F19F_RESULT.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_F19F2_VERIFIED
+          path: result/
+          retention-days: 90
