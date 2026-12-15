@@ -1,4 +1,4 @@
-name: F19F ARM64 warning object validation
+name: F19F-1 ARM64 warning object validation
 on:
   push:
     branches: [cb6-f07a-arm64-isolated]
