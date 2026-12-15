@@ -1,0 +1,104 @@
+name: F19H unspecified Hokkaido speed fallback ARM64 only
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f19h-speed-fallback-arm64.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  speed-compile:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      COMAPS_SHA: 7113ccb5f086183f8884b2aa4e58c987466b6704
+      SKIP_MAP_DOWNLOAD: '1'
+      SKIP_GENERATE_SYMBOLS: '1'
+      SKIP_GENERATE_DRULES: '1'
+      SKIP_GENERATE_JSON_STRINGS: '1'
+      SKIP_GENERATE_STRINGS: '1'
+      SKIP_GENERATE_SERBIAN_LATIN_STRINGS: '1'
+      SKIP_PYTHON_VENV: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: handoff
+          sparse-checkout: build-support/f19h
+          persist-credentials: false
+      - name: Inherit the saved compiler invocation, no older test or artifact download
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cat > compile-arm-mode1.sh <<'SAVED_HELPER'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$(dirname "$0")"
+          base="$PWD"
+          cd comaps
+          mkdir -p "$base/deliver/objects"
+          incs=()
+          for d in 3party/boost/libs/*/include; do [[ ! -d "$d" ]] || incs+=("-I$d"); done
+          "${ANDROID_NDK_HOME:-$base/android-ndk-r28c}/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" --target=aarch64-linux-android24 -std=c++20 -DRELEASE -DNDEBUG -O0 -g0 -fPIC -ffunction-sections -fdata-sections -I. -Ilibs -Iandroid/sdk/src/main/cpp -I3party/glm -I3party/utfcpp/source -I3party/protobuf/protobuf/src -I3party/pugixml/pugixml/src -I3party/Vulkan-Headers/include -I3party/fast_double_parser/include -I3party/glaze/include -I3party/jansson -I3party/jansson/jansson/src -I3party/icu/icu/icu4c/source/common "${incs[@]}" -DCB6_F13_PRODUCT_ROUTE_READY=1 -c "$1" -o "$base/deliver/objects/$(basename "$1" .cpp).o"
+          SAVED_HELPER
+          printf '%s\n' 'Inherited Joint fare ARM64 PASS: Run49505909515 Artifact16862301600 Commit2c1f337fe16214cb7e478d12e501b6c360642a4c; not retested.' > out/F19H_INHERITED.txt
+      - name: Fixed CoMaps source only, exclude all MWM content
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps config remote.origin.promisor true
+          git -C comaps config remote.origin.partialclonefilter blob:none
+          git -C comaps config core.sparseCheckout true
+          printf '/*\n!*.mwm\n' > comaps/.git/info/sparse-checkout
+          git -C comaps fetch --filter=blob:none --depth=1 origin "$COMAPS_SHA"
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = "$COMAPS_SHA"
+      - name: Apply only the new speed fallback source delta
+        run: |
+          set -euo pipefail
+          echo 'e4bf40977db06e8f9cfe0af23a0180ceba5cdd0fbc88e01a69ba96d9d299b5fd  comaps/libs/routing/geometry.cpp' | sha256sum -c -
+          echo 'b58c0ce79ecc36ef6da7b73905feb607b7251dd40c84ba2b7d0089315a0b6f2c  handoff/build-support/f19h/F19H_speed_fallback.patch' | sha256sum -c -
+          git -C comaps apply --check ../handoff/build-support/f19h/F19H_speed_fallback.patch
+          git -C comaps apply ../handoff/build-support/f19h/F19H_speed_fallback.patch
+          echo '69b32851f4dabb8899a453e2ddc95364a21228de3ed96f23de0204d9d7209e27  comaps/libs/routing/geometry.cpp' | sha256sum -c -
+          cp comaps/libs/routing/geometry.cpp out/F19H_geometry.cpp
+          cp handoff/build-support/f19h/F19H_speed_fallback.patch out/
+      - name: Fixed NDK and source build dependencies, no map or index operation
+        run: |
+          set -euo pipefail
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
+          git -C comaps submodule sync --recursive
+          git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C comaps submodule update --init --recursive --depth=1 --jobs=4
+          git -C comaps submodule status --recursive > out/submodules.txt
+          if grep -E '^[+U-]' out/submodules.txt; then exit 1; fi
+          if [ ! -d comaps/3party/boost/boost ]; then
+            (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          fi
+      - name: Compile only changed geometry.cpp for ARM64 Android
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          bash -x compile-arm-mode1.sh libs/routing/geometry.cpp 2>&1 | tee out/F19H_speed_fallback.compile.log
+          cp deliver/objects/geometry.o out/F19H_geometry_arm64.o
+          readelf -h out/F19H_geometry_arm64.o | tee out/F19H_speed_fallback.elf.txt
+          grep -q 'AArch64' out/F19H_speed_fallback.elf.txt
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -C out/F19H_geometry_arm64.o > symbols.txt
+          grep -E 'RoadGeometry::Load\(|Cb6RoadSpeed\(|Cb6HokkaidoSpeedRegion\(' symbols.txt > out/F19H_speed_fallback.symbols.txt
+          grep -q 'RoadGeometry::Load(' out/F19H_speed_fallback.symbols.txt
+          grep -q 'Cb6RoadSpeed(' out/F19H_speed_fallback.symbols.txt
+          (cd out && sha256sum F19H_geometry_arm64.o F19H_geometry.cpp F19H_speed_fallback.patch > SHA256SUMS)
+          echo 'PASS: changed geometry.cpp ARM64 compile only; model fallback cap for missing speed metadata, no fare/road-class/route-algorithm changes. No APK, map download, index regeneration, or prior PASS retest. End-to-end route and ETA require separate live replay.' | tee out/F19H_FINAL_RESULT.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F19H_SPEED_FALLBACK_ARM64
+          path: out/
+          if-no-files-found: error
+          retention-days: 90
