@@ -92,7 +92,11 @@ jobs:
           echo '1cab0f39f2fedc6c5cd495688a447874d5cf5b949565ccd170529bd7b40f70c0  comaps/libs/routing/cb6_f10_fare.hpp' | sha256sum -c -
           sudo apt-get update -q
           sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          python3 -m venv "$RUNNER_TEMP/cb6-python"
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3
+          echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
           (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          printf '%s\n' 'Saved source & four MWM identities restored; no prior PASS route reexecution.' > out/restore.txt
       - name: Build isolated host diagnostic (unchanged incident router)
         run: |
           set -euo pipefail
@@ -194,6 +198,8 @@ jobs:
           EOF
           cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
           cmake --build native-build --target f19h_exit_trace --parallel 3
+          # Use the same proven host-only drawing rules provisioning as F07B.
+          (cd comaps && SKIP_PYTHON_VENV=1 ./tools/unix/generate_drules.sh)
           mkdir -p out/portable/lib
           cp native-build/f19h_exit_trace out/portable/
           # Bundle actual runtime dependencies, NOT MWM or index files.
