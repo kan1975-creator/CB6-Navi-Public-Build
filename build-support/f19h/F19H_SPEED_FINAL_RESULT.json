@@ -1,0 +1,72 @@
+{
+  "scope": "post-correction host replay on pre-existing four 261101 MWM files; ARM64 native changed translation unit only, no APK",
+  "run": 49608055632,
+  "job": 152769399798,
+  "conclusion": "success",
+  "arm_artifact": 16912716806,
+  "arm_persist_commit": "504421985cc3bdaaaad7c57732e48d88b0ad40b7",
+  "host_artifact": 16913326621,
+  "host_archive_bytes": 25448963,
+  "host_archive_sha256": "ff47c1d565b9aa4e82b7ff3209aa22ad2fbf7ee6dd4d03f80a3ffc3647574d40",
+  "host_executable_sha256": "8d6d964546cf4fa64a67259a1c738581b9e7aac907e5c498d947e58cb41d50dd",
+  "speed_policy": {
+    "corridor_missing_direction_keys_resolved_for_estimation": 444,
+    "eligible_missing_motorway_features": 353,
+    "unqualified_missing_motorway_features_unchanged": 1113,
+    "explicit_speeds_preserved": true
+  },
+  "three_distinct_routes_pass": true,
+  "official_F10_paid_39_hits": 0,
+  "free_certified_route_fastest": true,
+  "explicit_free_matches_primary": true,
+  "native_three_route_summary": [
+    {
+      "policy": "0",
+      "policy_mask": "3",
+      "metres": 135193.078929,
+      "seconds": 11350.8143115,
+      "certified_free": true,
+      "paid_39_hits": 0
+    },
+    {
+      "policy": "2",
+      "policy_mask": "4",
+      "metres": 136266.662636,
+      "seconds": 11463.5990143,
+      "certified_free": false,
+      "paid_39_hits": 0
+    },
+    {
+      "policy": "3",
+      "policy_mask": "8",
+      "metres": 135630.687582,
+      "seconds": 11511.9985127,
+      "certified_free": false,
+      "paid_39_hits": 0
+    }
+  ],
+  "local_comparison": {
+    "owada_direct": {
+      "metres": 4871.92622409,
+      "seconds": 393.21741902
+    },
+    "terminal_via": {
+      "metres": 5292.11036929,
+      "seconds": 445.312005014
+    },
+    "native_selected_route": "Owada IC",
+    "terminal_accessible": true,
+    "post_owada_mainline_traversed": 43,
+    "post_owada_mainline_total": 43,
+    "mainline_metres_from_local_start": 3876.82612774,
+    "mainline_seconds": 215.818891404,
+    "mainline_effective_kmh": 64.66799068918453,
+    "after_mainline_metres": 1415.2842415499995,
+    "after_mainline_seconds": 229.49311361000002,
+    "exit_comparison_seconds_difference": 52.094585994,
+    "caveat": "Terminal route includes one forced waypoint; not exhaustive free-running optimal-exit proof. Mainline speed and access confirmed."
+  },
+  "acceptance": "PASS speed fallback and three distinct routes; terminal access PASS; continuing to terminal is not selected by natural search (no claim of forced terminal or globally optimal IC).",
+  "runtime_data": "Detailed logs and ordered segment arrays remain private; no original user coordinates published.",
+  "restrictions": "No prior PASS re-test, no APK, no MWM download, no index regeneration, no paid runner, no Rumoi-only code."
+}
