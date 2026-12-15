@@ -1,0 +1,55 @@
+--- a/libs/routing/index_router.cpp
++++ b/libs/routing/index_router.cpp
+@@ -1654,6 +1654,52 @@
+       };
+       if (!connected(in) || !connected(out)) boundaries.push_back(item);
+     }
++    // Evaluate a directed corridor with both ends constrained. Only native
++    // connected paths entirely inside the existing certified set are accepted.
++    size_t pairAttempts = 0;
++    for (auto const & entry : boundaries)
++    {
++      if (pairAttempts >= 4 || std::chrono::steady_clock::now() >= phaseDeadline) break;
++      std::set<Segment> visited{entry.second};
++      std::vector<Segment> queue{entry.second};
++      for (size_t q = 0; q < queue.size() && q < 4096; ++q)
++      {
++        if (delegate.GetCancellable().IsCancelled()) return RouterResultCode::Cancelled;
++        if (std::chrono::steady_clock::now() >= phaseDeadline) break;
++        IndexGraphStarter::EdgeListT edges;
++        starter.GetOutgoingEdgesList({queue[q], Weight(0.0)}, edges);
++        for (auto const & edge : edges)
++          if (eligible.count(edge.GetTarget()) && visited.insert(edge.GetTarget()).second)
++            queue.push_back(edge.GetTarget());
++      }
++      for (auto const & exit : boundaries)
++      {
++        if (pairAttempts >= 4 || std::chrono::steady_clock::now() >= phaseDeadline) break;
++        if (entry.second == exit.second || !visited.count(exit.second)) continue;
++        ++pairAttempts;
++        RoutingResult<Vertex, Weight> joined, middle, tail;
++        auto leg = [&](Segment const & from, Segment const & to, auto & route) {
++          typename Algo::template Params<> p(starter, from, to, delegate.GetCancellable());
++          auto const status = Algo().FindPathBidirectional(p, route);
++          starter.DropAStarParents();
++          return status == Algo::Result::OK && !route.m_path.empty() &&
++                 route.m_path.front() == from && route.m_path.back() == to;
++        };
++        if (!leg(entry.second, exit.second, middle) ||
++            !std::all_of(middle.m_path.begin(), middle.m_path.end(), [&](auto seg) {
++              return starter.ConvertToReal(seg) && eligible.count(seg) && !Cb6F10Paid(seg, m_dataSource);
++            })) continue;
++        if (!leg(starter.GetStartSegment(), entry.second, joined) ||
++            !leg(exit.second, starter.GetFinishSegment(), tail)) continue;
++        for (auto const * part : {&middle, &tail})
++        {
++          joined.m_path.insert(joined.m_path.end(), std::next(part->m_path.begin()), part->m_path.end());
++          joined.m_distance += part->m_distance;
++        }
++        if (starter.CheckLength(joined.m_distance)) emit(std::move(joined));
++      }
++    }
++    LOG(LINFO, ("F19H corridor pair attempts", pairAttempts));
+     boundaries.insert(boundaries.end(), targets.begin(), targets.end());
+     targets.swap(boundaries);
+     std::set<Segment> tried;
