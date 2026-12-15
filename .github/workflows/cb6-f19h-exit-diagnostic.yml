@@ -1,0 +1,218 @@
+name: F19H isolated saved-MWM exit diagnostic
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f19h-exit-diagnostic.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    env:
+      COMAPS_SHA: 7113ccb5f086183f8884b2aa4e58c987466b6704
+      SKIP_MAP_DOWNLOAD: '1'
+      SKIP_GENERATE_SYMBOLS: '1'
+      SKIP_GENERATE_DRULES: '1'
+      SKIP_GENERATE_JSON_STRINGS: '1'
+      SKIP_GENERATE_STRINGS: '1'
+      SKIP_GENERATE_SERBIAN_LATIN_STRINGS: '1'
+      SKIP_PYTHON_VENV: '1'
+    steps:
+      - name: Restore only existing saved source and four exact 261101 MWM artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out maps f14 f19e
+          fetch() { curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 16752542197 f14.zip
+          echo '0c677b225b9e8b3ffb0e8db2248c6a7a1277cb02ba27a19c7591f6e285f7ba8b  f14.zip' | sha256sum -c -
+          unzip -q f14.zip -d f14
+          fetch 16859631756 prior.zip
+          echo 'bb98aecd47b2e0c91e6e260a46870f2655955f751ebd458b18e9c9d9cc38153c  prior.zip' | sha256sum -c -
+          unzip -p prior.zip F19E_PRODUCT_CHANGED_SOURCE.zip > f19e.zip
+          echo 'fc78ff87df95fae577971d504765662819ef3bdfff5dde5069e65d8c57c0eee1  f19e.zip' | sha256sum -c -
+          fetch 16598466539 sapporo.zip
+          echo '541e474e835de7d541564c0087d75fc8af54c79ba7b0b5e14eae9ff1a77ab6d4  sapporo.zip' | sha256sum -c -
+          fetch 16618870555 west.zip
+          echo 'f140b6d6becfbbd6f8d1c2072bf4f6b6e0d2b792b225e18d42ab5fe79c9abe0e  west.zip' | sha256sum -c -
+          fetch 16747667702 north-east.zip
+          unzip -q sapporo.zip -d maps/sapporo
+          unzip -q west.zip -d maps/west
+          unzip -q north-east.zip -d maps/northeast
+          python3 - <<'PY'
+          import hashlib,pathlib
+          expected={
+            'Japan_Hokkaido Region_Sapporo.mwm':(76435111,'3fd6e8e9dc78ae120f3a2ebce64864ff4e954963'),
+            'Japan_Hokkaido Region_West.mwm':(36546843,'15fad70d7a12811acc741586e91c464ffa605ed0'),
+            'Japan_Hokkaido Region_North.mwm':(53294712,'8daa87aae6aa67886fbc11bb404948e88d9f85fa'),
+            'Japan_Hokkaido Region_East.mwm':(40435132,'5cb9fa4ceffe85be935e21a8ebe9fa2aacd4617c')}
+          actual=list(pathlib.Path('maps').rglob('*.mwm'))
+          assert len(actual)==4 and {p.name for p in actual}==set(expected)
+          for p in actual:
+            size,sha=expected[p.name]
+            assert p.stat().st_size==size
+            with p.open('rb') as f: assert hashlib.file_digest(f,'sha1').hexdigest()==sha
+            print(p.name,size,sha)
+          PY
+      - name: Fixed source and dependencies (no map distributor or index generation)
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps config remote.origin.promisor true
+          git -C comaps config remote.origin.partialclonefilter blob:none
+          git -C comaps config core.sparseCheckout true
+          printf '/*\n!*.mwm\n' > comaps/.git/info/sparse-checkout
+          git -C comaps fetch --filter=blob:none --depth=1 origin "$COMAPS_SHA"
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = "$COMAPS_SHA"
+          git -C comaps submodule sync --recursive
+          git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C comaps submodule update --init --recursive --depth=1 --jobs=4
+          python3 - <<'PY'
+          import pathlib,zipfile
+          for archive in ['f14/F14_PRODUCT_MODE1_SOURCE_CANDIDATE.zip','f19e.zip']:
+            with zipfile.ZipFile(archive) as z:
+              for n in z.namelist():
+                if n.startswith('libs/routing/') and not n.endswith('/'):
+                  p=pathlib.Path('comaps')/n
+                  p.parent.mkdir(parents=True,exist_ok=True)
+                  p.write_bytes(z.read(n))
+          PY
+          echo '2e073000cda52dd4012084592e1c53d0907d7ce4d7e0ee8ee4d7c39735ceae88  comaps/libs/routing/index_router.cpp' | sha256sum -c -
+          echo 'aba87a1c9139c0015ac94901908aa1f37b5e5ffd5e003c5fa29eaff5372648fd  comaps/libs/routing/index_graph.cpp' | sha256sum -c -
+          echo '1cab0f39f2fedc6c5cd495688a447874d5cf5b949565ccd170529bd7b40f70c0  comaps/libs/routing/cb6_f10_fare.hpp' | sha256sum -c -
+          sudo apt-get update -q
+          sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+      - name: Build isolated host diagnostic (unchanged incident router)
+        run: |
+          set -euo pipefail
+          cat > replay.cpp <<'CPP'
+          #include "routing/index_router.hpp"
+          #include "routing/checkpoints.hpp"
+          #include "routing/router_delegate.hpp"
+          #include "routing/route.hpp"
+          #include "routing/routing_options.hpp"
+          #include "indexer/data_source.hpp"
+          #include "indexer/classificator_loader.hpp"
+          #include "platform/platform.hpp"
+          #include "platform/local_country_file.hpp"
+          #include "storage/country_info_getter.hpp"
+          #include "traffic/traffic_cache.hpp"
+          #include "geometry/mercator.hpp"
+          #include <filesystem>
+          #include <iostream>
+          #include <string>
+          #include <vector>
+          #include <set>
+          #include <iomanip>
+          #include <fstream>
+          
+          int main(int argc, char **argv) {
+            // map-directory, resource-directory, private-settings/output-directory,
+            // policy (-1 initial alternatives or explicit 1), pairs of lat/lon checkpoints.
+            if(argc<9 || (argc-5)%2) { std::cerr<<"usage: trace maps resources output policy lat lon [lat lon ...]\n";return 2; }
+            namespace fs=std::filesystem;
+            auto dir=fs::absolute(argv[3]);fs::create_directories(dir);
+            GetPlatform().SetResourceDir(fs::absolute(argv[2]).string()+"/");
+            GetPlatform().SetWritableDirForTests(dir.string()+"/");
+            GetPlatform().SetSettingsDir(dir.string()+"/");
+            classificator::Load();
+            auto info=storage::CountryInfoReader::CreateCountryInfoGetter(GetPlatform());
+            if(!info) return 3;
+            FrozenDataSource ds;
+            auto ids=std::make_shared<routing::NumMwmIds>();
+            auto tree=std::make_unique<m4::Tree<routing::NumMwmId>>();
+            std::set<std::string> names;
+            for(auto const & entry:fs::recursive_directory_iterator(argv[1])) {
+              auto path=entry.path();
+              if(path.extension()!=".mwm") continue;
+              auto name=path.stem().string();
+              platform::CountryFile country(name);
+              platform::LocalCountryFile file(path.parent_path().string(),country,261101);
+              file.SyncWithDisk();
+              auto id=ds.RegisterMap(file).first;
+              if(!id.IsAlive() || id.GetInfo()->m_version.GetVersion()!=261101) return 4;
+              ids->RegisterFile(country);tree->Add(ids->GetId(country),info->GetLimitRectForLeaf(name));
+              names.insert(name);std::cerr<<"registered "<<name<<" 261101\n";
+            }
+            if(names!=std::set<std::string>{"Japan_Hokkaido Region_Sapporo","Japan_Hokkaido Region_West","Japan_Hokkaido Region_North","Japan_Hokkaido Region_East"})return 5;
+            routing::RoutingOptions options;
+            options.Add(routing::RoutingOptions::Toll);options.Add(routing::RoutingOptions::Ferry);
+            options.Add(routing::RoutingOptions::Dirty);options.Remove(routing::RoutingOptions::Motorway);
+            routing::RoutingOptions::SaveOptionsToSettings(options);
+            traffic::TrafficCache traffic;
+            routing::IndexRouter router(routing::VehicleType::Car,false,
+              [](std::string const & n) {return n=="Japan"?std::string():std::string("Japan");},
+              [&](m2::PointD const & p) {return info->GetRegionCountryId(p);},
+              [&](std::string const & n) {return info->GetLimitRectForLeaf(n);},
+              ids,std::move(tree),traffic,ds);
+            std::vector<m2::PointD> points;
+            for(int i=5;i<argc;i+=2)points.push_back(mercator::FromLatLon(std::stod(argv[i]),std::stod(argv[i+1])));
+            routing::RouterDelegate delegate; routing::Route route("f19h-diagnostic",0);
+            route.SetCb6Policy(std::stoi(argv[4]));
+            auto code=router.CalculateRoute(routing::Checkpoints(std::move(points)),m2::PointD::Zero(),false,delegate,route);
+            std::ofstream result(dir/"route_summary.tsv"),segments(dir/"route_segments.tsv");
+            result<<"route\tstatus\tvalid\tpolicy\tmask\tcertified\tmetres\tseconds\tsegments\n";
+            segments<<"route\tordinal\tregion\tfeature\tsegment\tforward\troad_options\n";
+            auto record=[&](std::string const & label, routing::Route const & current) {
+              result<<label<<'\t'<<static_cast<int>(code)<<'\t'<<current.IsValid()<<'\t'<<current.GetCb6Policy()<<'\t'
+                <<current.GetCb6PolicyMask()<<'\t'<<current.HasCb6CertifiedFree()<<'\t'
+                <<std::setprecision(12)<<current.GetTotalDistanceMeters()<<'\t'<<current.GetTotalTimeSec()<<'\t'
+                <<current.GetRouteSegments().size()<<'\n';
+              unsigned ordinal=0;
+              for(auto const & r:current.GetRouteSegments()) {
+                auto const & s=r.GetSegment(); ++ordinal;
+                if(!s.IsRealSegment()||!ids->ContainsFileForMwm(s.GetMwmId()))continue;
+                segments<<label<<'\t'<<ordinal<<'\t'<<ids->GetFile(s.GetMwmId()).GetName()<<'\t'
+                  <<s.GetFeatureId()<<'\t'<<s.GetSegmentIdx()<<'\t'<<s.IsForward()<<'\t'
+                  <<unsigned(r.GetRoadTypes().GetOptions())<<'\n';
+              }
+            };
+            record("primary",route);
+            auto alternatives=route.TakeCb6Alternatives();
+            for(size_t i=0;i<alternatives.size();++i) record("alternative"+std::to_string(i),*alternatives[i]);
+            std::cout<<"diagnostic result "<<static_cast<int>(code)<<" valid "<<route.IsValid()<<" alternatives "<<alternatives.size()<<std::endl;
+            // RouteNotFound is meaningful diagnostic data and must not be concealed.
+            return 0;
+          }
+          CPP
+          cat >> comaps/libs/routing/CMakeLists.txt <<EOF
+          # This compile definition is limited to the local diagnostic process.
+          target_compile_definitions(routing PRIVATE CB6_F13_PRODUCT_ROUTE_READY=1)
+          add_executable(f19h_exit_trace "$PWD/replay.cpp")
+          target_link_libraries(f19h_exit_trace PRIVATE routing storage)
+          EOF
+          cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
+          cmake --build native-build --target f19h_exit_trace --parallel 3
+          mkdir -p out/portable/lib
+          cp native-build/f19h_exit_trace out/portable/
+          # Bundle actual runtime dependencies, NOT MWM or index files.
+          ldd native-build/f19h_exit_trace | tee out/ldd.txt
+          while read -r f; do cp -L "$f" out/portable/lib/; done < <(ldd native-build/f19h_exit_trace | grep -oE '/[^ ]+\.so[^ ]*' | sort -u)
+          tar -czf out/portable/resources.tar.gz -C comaps --exclude='*.mwm' --exclude='*.mwm.*' --exclude='*.otf' --exclude='*.ttf' --exclude='*.png' --exclude='*.svg' --exclude='*.pdf' data
+          cp replay.cpp out/
+      - name: New public-road junction diagnostic only
+        run: |
+          set -euo pipefail
+          export MWM_RESOURCES_DIR="$PWD/comaps/data/"
+          # Public road geometry control points, not private incident endpoints.
+          native-build/f19h_exit_trace maps comaps/data out/public_direct -1 43.859989286985844 141.7495332788641 43.9299220513375 141.6698341196018 2>&1 | tee out/public_direct.log
+          native-build/f19h_exit_trace maps comaps/data out/public_via_terminal 1 43.859989286985844 141.7495332788641 43.909982629521906 141.69082642861326 43.93862950441092 141.66992129139544 43.9299220513375 141.6698341196018 2>&1 | tee out/public_via_terminal.log
+          cat out/public_direct/route_summary.tsv out/public_via_terminal/route_summary.tsv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F19H_EXIT_DIAGNOSTIC
+          path: out/
+          if-no-files-found: error
+          retention-days: 90
