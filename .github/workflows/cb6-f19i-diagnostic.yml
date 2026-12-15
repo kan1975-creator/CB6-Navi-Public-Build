@@ -1,4 +1,4 @@
-name: F19I native diagnostic build
+name: F19J bounded host diagnostic
 on:
   push:
     branches: [cb6-f07a-arm64-isolated]
@@ -91,7 +91,14 @@ jobs:
       - name: Apply diagnostic instrumentation only
         run: |
           python3 handoff/build-support/f19i/instrument_native.py comaps
-          sed -i '1i #define CB6_F19I_DIAGNOSTIC 1' comaps/libs/routing/geometry.cpp comaps/libs/routing/edge_estimator.cpp
+          python3 - <<'PY'
+          from pathlib import Path
+          for name in ('geometry.cpp','edge_estimator.cpp'):
+            p=Path('comaps/libs/routing')/name
+            s=p.read_text()
+            s=s.replace('std::fprintf(stderr, "F19I_', 'if ([](){ static thread_local unsigned count=0; if(count>=256) return false; ++count; return true; }()) std::fprintf(stderr, "F19I_')
+            p.write_text('#define CB6_F19I_DIAGNOSTIC 1\n'+s)
+          PY
       - name: Host-only compiler dependencies for corrected route replay
         run: |
           set -euo pipefail
@@ -177,19 +184,23 @@ jobs:
             auto code=router.CalculateRoute(routing::Checkpoints(std::move(points)),m2::PointD::Zero(),false,delegate,route);
             std::ofstream result(dir/"route_summary.tsv"),segments(dir/"route_segments.tsv");
             result<<"route\tstatus\tvalid\tpolicy\tmask\tcertified\tmetres\tseconds\tsegments\n";
-            segments<<"route\tordinal\tregion\tfeature\tsegment\tforward\troad_options\tcumulative_metres\tcumulative_seconds\n";
+            segments<<"route\tordinal\tregion\tfeature\tsegment\tforward\troad_options\tcumulative_metres\tcumulative_seconds\tinterval_metres\tinterval_seconds\n";
             auto record=[&](std::string const & label, routing::Route const & current) {
               result<<label<<'\t'<<static_cast<int>(code)<<'\t'<<current.IsValid()<<'\t'<<current.GetCb6Policy()<<'\t'
                 <<current.GetCb6PolicyMask()<<'\t'<<current.HasCb6CertifiedFree()<<'\t'
                 <<std::setprecision(12)<<current.GetTotalDistanceMeters()<<'\t'<<current.GetTotalTimeSec()<<'\t'
                 <<current.GetRouteSegments().size()<<'\n';
               unsigned ordinal=0;
+              double prevMetres=0, prevSeconds=0;
               for(auto const & r:current.GetRouteSegments()) {
                 auto const & s=r.GetSegment(); ++ordinal;
+                double const dm=r.GetDistFromBeginningMeters()-prevMetres;
+                double const dt=r.GetTimeFromBeginningSec()-prevSeconds;
+                prevMetres=r.GetDistFromBeginningMeters(); prevSeconds=r.GetTimeFromBeginningSec();
                 if(!s.IsRealSegment()||!ids->ContainsFileForMwm(s.GetMwmId()))continue;
                 segments<<label<<'\t'<<ordinal<<'\t'<<ids->GetFile(s.GetMwmId()).GetName()<<'\t'
                   <<s.GetFeatureId()<<'\t'<<s.GetSegmentIdx()<<'\t'<<s.IsForward()<<'\t'
-                  <<unsigned(r.GetRoadTypes().GetOptions())<<'\t'<<std::setprecision(12)<<r.GetDistFromBeginningMeters()<<'\t'<<r.GetTimeFromBeginningSec()<<'\n';
+                  <<unsigned(r.GetRoadTypes().GetOptions())<<'\t'<<std::setprecision(12)<<r.GetDistFromBeginningMeters()<<'\t'<<r.GetTimeFromBeginningSec()<<'\t'<<dm<<'\t'<<dt<<'\n';
               }
             };
             record("primary",route);
@@ -220,7 +231,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: CB6_F19I_TYPES_ONLY_HOST
+          name: CB6_F19J_BOUNDED_HOST
           path: out/
           if-no-files-found: error
           retention-days: 90
