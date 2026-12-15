@@ -1,0 +1,266 @@
+--- a/libs/routing/index_router.cpp
++++ b/libs/routing/index_router.cpp
+@@ -779,6 +779,11 @@
+         if (delegate.GetCancellable().IsCancelled()) return;
+         auto candidate = std::make_shared<Route>(route.GetRouterId(), route.GetCb6RouteId());
+         candidate->SetCb6Policy(policy);
++        // Only the added initial candidate needs enforced divergence.
++        // The selected policy 3 itself retains general-road avoidance on reroute.
++        bool const previousDiverse = m_cb6DiverseOrdinary;
++        SCOPE_GUARD(cb6DiverseRestore, [&] { m_cb6DiverseOrdinary = previousDiverse; });
++        m_cb6DiverseOrdinary = policy == 3;
+         auto const result = CalculateRoute(checkpoints, startDirection, false, delegate, *candidate);
+         if (result != RouterResultCode::NoError || !candidate->IsValid()) return;
+         auto retained = candidate->TakeCb6Alternatives();
+@@ -790,11 +795,11 @@
+       tryPolicy(0);
+       if (!hasPolicy(1)) tryPolicy(1);
+       tryPolicy(2);
+-      // Prefer already-computed, fully reconstructed native candidates to
+-      // another search. Only then use the bounded ordinary alternate search.
++      // A separate general-road corridor is preferred over a second
++      // certified variant. Never fill a slot with the same directed path.
++      if (candidates.size() < 3) tryPolicy(3);
+       for (auto & choice : extras)
+         if (candidates.size() < 3) promote(std::move(choice), 3);
+-      if (candidates.size() < 3 && !hasPolicy(3)) tryPolicy(3);
+       if (delegate.GetCancellable().IsCancelled()) return RouterResultCode::Cancelled;
+       if (candidates.empty()) return RouterResultCode::RouteNotFound;
+       route = std::move(*candidates.front());
+@@ -805,7 +810,7 @@
+     int const policy = route.GetCb6Policy();
+     if (!cb6Eligible && policy >= 0)
+       return RouterResultCode::RouteNotFound;  // do not silently change a selected policy.
+-    g_cb6RouteMode.store(cb6Eligible ? (policy == 2 ? 2 : policy == 3 ? 0 : 1) : 0);
++    g_cb6RouteMode.store(cb6Eligible ? ((policy == 2 || policy == 3) ? 2 : 1) : 0);
+   }
+ #endif
+ 
+@@ -858,9 +863,11 @@
+       if (route.GetCb6Policy() == 1 && !hasCertified)
+         return RouterResultCode::RouteNotFound;
+     }
+-    if (code == RouterResultCode::NoError && route.GetCb6Policy() == 2)
++    if (code == RouterResultCode::NoError && (route.GetCb6Policy() == 2 || route.GetCb6Policy() == 3))
+       for (auto const & s : route.GetRouteSegments())
+-        if (s.GetRoadTypes().Has(RoutingOptions::Option::Motorway))
++        if (s.GetRoadTypes().Has(RoutingOptions::Option::Motorway) ||
++            s.GetRoadTypes().Has(RoutingOptions::Option::Toll) ||
++            Cb6F10Paid(s.GetSegment(), m_dataSource))
+           return RouterResultCode::RouteNotFound;
+     return code;
+   }
+@@ -1299,6 +1306,129 @@
+   subroute = ProcessJoints(routingResult.m_path, jointStarter);
+   return result;
+ }
++
++namespace
++{
++Segment Cb6PhysicalRoad(Segment segment)
++{
++  return segment.IsForward() ? segment : segment.GetReversed();
++}
++
++class Cb6DiverseOrdinaryGraph final : public AStarGraph<Segment, IndexGraphStarter::Edge, RouteWeight>
++{
++public:
++  Cb6DiverseOrdinaryGraph(IndexGraphStarter & starter, std::set<Segment> const & blocked)
++    : m_starter(starter), m_blocked(blocked) {}
++  Weight HeuristicCostEstimate(Vertex const & a, Vertex const & b) override
++  { return m_starter.HeuristicCostEstimate(a, b); }
++  void GetOutgoingEdgesList(astar::VertexData<Vertex, Weight> const & v, EdgeListT & edges) override
++  { m_starter.GetOutgoingEdgesList(v, edges); Filter(edges); }
++  void GetIngoingEdgesList(astar::VertexData<Vertex, Weight> const & v, EdgeListT & edges) override
++  { m_starter.GetIngoingEdgesList(v, edges); Filter(edges); }
++  void SetAStarParents(bool forward, Parents & parents) override
++  { m_starter.SetAStarParents(forward, parents); }
++  void DropAStarParents() override { m_starter.DropAStarParents(); }
++  bool AreWavesConnectible(Parents & a, Vertex const & v, Parents & b) override
++  { return m_starter.AreWavesConnectible(a, v, b); }
++  Weight GetAStarWeightEpsilon() override { return m_starter.GetAStarWeightEpsilon(); }
++private:
++  void Filter(EdgeListT & edges)
++  {
++    EdgeListT filtered;
++    for (auto const & edge : edges)
++    {
++      auto segment = edge.GetTarget();
++      if (m_starter.ConvertToReal(segment) && segment.IsRealSegment() &&
++          m_blocked.count(Cb6PhysicalRoad(segment))) continue;
++      filtered.push_back(edge);
++    }
++    edges = std::move(filtered);
++  }
++  IndexGraphStarter & m_starter;
++  std::set<Segment> const & m_blocked;
++};
++
++double Cb6RoadMetres(IndexGraphStarter & starter, Segment const & segment)
++{
++  return mercator::DistanceOnEarth(mercator::FromLatLon(starter.GetPoint(segment, false)),
++                                   mercator::FromLatLon(starter.GetPoint(segment, true)));
++}
++
++// Find a different through-corridor, not a local side-street variation.
++// The retained candidate has native weights (no synthetic ETA or waypoint).
++RouterResultCode Cb6FindDiverseOrdinary(IndexGraphStarter & starter, RouterDelegate const & delegate,
++                                       RoutingResult<Segment, RouteWeight> const & seed,
++                                       RoutingResult<Segment, RouteWeight> & output)
++{
++  using Algo = AStarAlgorithm<Segment, IndexGraphStarter::Edge, RouteWeight>;
++  std::vector<std::pair<Segment, double>> roads;
++  std::map<Segment, double> original;
++  double total = 0.0;
++  for (auto raw : seed.m_path)
++  {
++    if (!starter.ConvertToReal(raw) || !raw.IsRealSegment()) continue;
++    auto const length = Cb6RoadMetres(starter, raw);
++    auto const key = Cb6PhysicalRoad(raw);
++    roads.emplace_back(key, length);
++    original.emplace(key, length);
++    total += length;
++  }
++  if (total <= 0.0) return RouterResultCode::RouteNotFound;
++  auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
++  bool found = false;
++  for (auto const & interval : std::array<std::pair<double, double>, 3>{{{0.15,0.85},{0.25,0.75},{0.35,0.65}}})
++  {
++    if (delegate.GetCancellable().IsCancelled()) return RouterResultCode::Cancelled;
++    if (std::chrono::steady_clock::now() >= deadline) break;
++    std::set<Segment> blocked;
++    double travelled = 0.0;
++    for (auto const & road : roads)
++    {
++      auto const midpoint = travelled + 0.5 * road.second;
++      if (midpoint >= interval.first * total && midpoint <= interval.second * total)
++        blocked.insert(road.first);
++      travelled += road.second;
++    }
++    if (blocked.empty()) continue;
++    Cb6DiverseOrdinaryGraph graph(starter, blocked);
++    Algo::Params<astar::DefaultVisitor, AStarLengthChecker> params(
++        graph, starter.GetStartSegment(), starter.GetFinishSegment(), delegate.GetCancellable(),
++        astar::DefaultVisitor(), AStarLengthChecker(starter));
++    RoutingResult<Segment, RouteWeight> candidate;
++    auto const status = Algo().FindPathBidirectional(params, candidate);
++    starter.DropAStarParents();
++    if (status == Algo::Result::Cancelled) return RouterResultCode::Cancelled;
++    if (status != Algo::Result::OK || candidate.m_path.empty()) continue;
++    if (!starter.CheckLength(candidate.m_distance) ||
++        candidate.m_distance.GetWeight() > 1.8 * seed.m_distance.GetWeight()) continue;
++    double metres = 0.0, shared = 0.0;
++    bool forbidden = false;
++    std::set<Segment> seen;
++    for (auto raw : candidate.m_path)
++    {
++      if (!starter.ConvertToReal(raw) || !raw.IsRealSegment()) continue;
++      auto const options = starter.GetRoutingOptions(raw);
++      forbidden |= options.Has(RoutingOptions::Motorway) || options.Has(RoutingOptions::Toll);
++      auto const key = Cb6PhysicalRoad(raw);
++      if (!seen.insert(key).second) continue;
++      auto const length = Cb6RoadMetres(starter, raw);
++      metres += length;
++      if (original.count(key)) shared += length;
++    }
++    if (forbidden || metres <= 0.0 || shared > 0.75 * std::min(total, metres)) continue;
++    auto const validity = Cb6ValidateRouteHistory(candidate.m_path, starter, delegate.GetCancellable());
++    if (validity == RouterResultCode::Cancelled) return validity;
++    if (validity != RouterResultCode::NoError) continue;
++    LOG(LINFO, ("F19D independent general corridor", total, metres, "shared metres", shared));
++    if (!found || candidate.m_distance < output.m_distance)
++    {
++      output = std::move(candidate);
++      found = true;
++    }
++  }
++  return found ? RouterResultCode::NoError : RouterResultCode::RouteNotFound;
++}
++}  // namespace
+ 
+ RouterResultCode IndexRouter::CalculateSubrouteNoLeapsMode(IndexGraphStarter & starter, RouterDelegate const & delegate,
+                                                            shared_ptr<AStarProgress> const & progress,
+@@ -1451,15 +1581,23 @@
+     auto const ordinaryStatus = fallbackAvailable ? Algo::Result::OK :
+         Cb6FindHistoryPaths(starter, delegate.GetCancellable(), ordinarySeed.m_path, member, emit, false, phaseDeadline);
+     if (historyCancelled || ordinaryStatus == Algo::Result::Cancelled || delegate.GetCancellable().IsCancelled()) return RouterResultCode::Cancelled;
+-    phaseDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+-    LOG(LINFO, ("F16 certified candidate phase: fresh 3000ms budget"));
++    phaseDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(15000);
++    LOG(LINFO, ("F19D certified candidate phase: fresh 15000ms budget"));
+ 
+     // F19: bounded native connections through certified directed segments.
+     std::vector<std::pair<double, Segment>> targets;
+-    m_numMwmIds->ForEachId([&](NumMwmId id) {
+-      auto const & handle = m_dataSource.GetHandle(id);
+-      if (!handle.IsAlive() || handle.GetInfo()->GetVersion() != 261101) return;
+-      auto const region = handle.GetInfo()->GetCountryName();
++    // NumMwmIds contains the global catalog, not merely installed maps.
++    // Enumerate certified regions, never dereference an uninstalled catalog MWM.
++    std::set<std::string> certifiedRegions;
++    for (auto const & key : kCb6OfficialFreeKeys) certifiedRegions.emplace(key.region);
++    for (auto const & key : cb6::kF10Free) certifiedRegions.emplace(key.region);
++    for (auto const & region : certifiedRegions)
++    {
++      platform::CountryFile const file(region);
++      if (!m_numMwmIds->ContainsFile(file)) continue;
++      auto const id = m_numMwmIds->GetId(file);
++      auto const mwm = m_dataSource.GetMwmId(id);
++      if (!mwm.IsAlive() || !mwm.GetInfo() || mwm.GetInfo()->GetVersion() != 261101) continue;
+       auto add = [&](auto const & key) {
+         if (key.region != region) return;
+         Segment const v(id, key.feature, key.segment, key.forward);
+@@ -1472,13 +1610,14 @@
+       };
+       for (auto const & key : kCb6OfficialFreeKeys) add(key);
+       for (auto const & key : cb6::kF10Free) add(key);
+-    });
++    }
++    LOG(LINFO, ("F19D scoped certified regions", certifiedRegions.size(), "loaded targets", targets.size()));
+     std::sort(targets.begin(), targets.end());
+     std::set<std::pair<NumMwmId, uint32_t>> tried;
+     std::set<std::pair<NumMwmId, uint32_t>> covered;
+     for (auto const & item : targets)
+     {
+-      if (tried.size() >= 4 || std::chrono::steady_clock::now() >= phaseDeadline ||
++      if (tried.size() >= 8 || std::chrono::steady_clock::now() >= phaseDeadline ||
+           delegate.GetCancellable().IsCancelled()) break;
+       auto const & v = item.second;
+       if (covered.count({v.GetMwmId(), v.GetFeatureId()})) continue;
+@@ -1538,6 +1677,16 @@
+       for (size_t i = 0; i < retainedCertified.size(); ++i)
+         m_cb6RetainedPaths.emplace_back(i == 0 ? 1 : 3, std::move(retainedCertified[i].m_path));
+   }
++  else if (m_vehicleType == VehicleType::Car && m_cb6DiverseOrdinary)
++  {
++    using Algo = AStarAlgorithm<Vertex, Edge, Weight>;
++    RoutingResult<Vertex, Weight> seed;
++    auto const status = Algo().FindPathBidirectional(params, seed);
++    starter.DropAStarParents();
++    result = ConvertResult<Vertex, Edge, Weight>(status);
++    if (result == RouterResultCode::NoError)
++      result = Cb6FindDiverseOrdinary(starter, delegate, seed, routingResult);
++  }
+   else
+     result = FindPath<Vertex, Edge, Weight>(params, mwmIds, routingResult);
+ 
+@@ -2646,7 +2795,8 @@
+ {
+   // We use NoLeaps for pedestrians and bicycles with route points near to the Guides tracks
+   // because it is much easier to implement. Otherwise for pedestrians and bicycles we use Joints.
+-  if (guidesActive || (m_vehicleType == VehicleType::Car && g_cb6RouteMode.load() == 1))
++  if (guidesActive || (m_vehicleType == VehicleType::Car &&
++                       (g_cb6RouteMode.load() == 1 || m_cb6DiverseOrdinary)))
+   {
+     // CB6 mode 1 requires the native segment-level candidate emitter and
+     // complete directed history. Ordinary car modes retain Joints/Leaps.
+--- a/libs/routing/index_router.hpp
++++ b/libs/routing/index_router.hpp
+@@ -268,6 +268,7 @@
+   std::vector<Segment> GetBestOutgoingSegments(m2::PointD const & checkpoint, WorldGraph & graph);
+ 
+   bool m_cb6PreferCertified = true;
++  bool m_cb6DiverseOrdinary = false;
+   bool m_cb6CaptureAlternatives = false;
+   std::vector<std::pair<int, std::vector<Segment>>> m_cb6RetainedPaths;
+   VehicleType m_vehicleType;
