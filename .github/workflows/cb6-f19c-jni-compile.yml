@@ -1,0 +1,128 @@
+name: F19C failed JNI unit only
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f19c-jni-compile.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  integration:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      COMAPS_SHA: 7113ccb5f086183f8884b2aa4e58c987466b6704
+      SKIP_MAP_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            build-support/f19c
+            build-support/f14
+          persist-credentials: false
+      - name: Restore only F14 and the new product source correction
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p f14 out deliver
+          restore() {
+            curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/$1/zip" -o "$3"
+            echo "$2  $3" | sha256sum -c -
+            unzip -q "$3" -d "$4"
+            rm "$3"
+          }
+          restore 16752542197 0c677b225b9e8b3ffb0e8db2248c6a7a1277cb02ba27a19c7591f6e285f7ba8b f14.zip f14
+          restore 16840731276 018ed82ccd8f1794133b8454a06b3f60be544c1acad3f93587e0adf467caafdf fixed.zip fixed
+          cp f14/F14_FINAL_RESULT.txt out/
+      - name: Restore fixed CoMaps sources excluding MWM content
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps config remote.origin.promisor true
+          git -C comaps config remote.origin.partialclonefilter blob:none
+          git -C comaps config core.sparseCheckout true
+          printf '/*\n!*.mwm\n' > comaps/.git/info/sparse-checkout
+          git -C comaps fetch --filter=blob:none --depth=1 origin "$COMAPS_SHA"
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = "$COMAPS_SHA"
+          git -C comaps submodule sync --recursive
+          git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C comaps submodule update --init --recursive --depth=1 --jobs=4
+          git -C comaps submodule status --recursive > out/submodules.txt
+          if grep -E '^[+U-]' out/submodules.txt; then exit 1; fi
+          if [ ! -d comaps/3party/boost/boost ]; then
+            (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          fi
+      - name: Restore full F14 product candidate and apply registered source patch
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, hashlib, zipfile
+          from pathlib import Path
+          root=Path("comaps")
+          with zipfile.ZipFile("f14/F14_PRODUCT_MODE1_SOURCE_CANDIDATE.zip") as z:
+            m=json.loads(z.read("F14_SOURCE_MANIFEST.json"))
+            assert m["base"]=="7113ccb5f086183f8884b2aa4e58c987466b6704"
+            for row in m["files"]:
+              rel=row["path"]
+              p=root/rel
+              assert p.resolve().is_relative_to(root.resolve()) and not rel.endswith(".mwm")
+              if row.get("delete"):
+                if p.exists(): p.unlink()
+                continue
+              b=z.read(rel)
+              assert hashlib.sha256(b).hexdigest()==row["sha256"],rel
+              p.parent.mkdir(parents=True,exist_ok=True)
+              p.write_bytes(b)
+          PY
+          cp fixed/index_router.cpp comaps/libs/routing/index_router.cpp
+          git -C comaps apply --check "$PWD/build-support/f19c/F19C_product_choices.patch"
+          git -C comaps apply "$PWD/build-support/f19c/F19C_product_choices.patch"
+          cp build-support/f19c/F19C_product_choices.patch out/
+          cp build-support/f19c/F19C_product_choices_test.cpp out/
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile,hashlib
+          paths=[x[6:] for x in Path("out/F19C_product_choices.patch").read_text().splitlines() if x.startswith("+++ b/")]
+          with zipfile.ZipFile("out/F19C_PRODUCT_CHANGED_SOURCE.zip","w",zipfile.ZIP_DEFLATED) as z:
+            for p in paths: z.write(Path("comaps")/p,p)
+          Path("out/changed_sources.txt").write_text("\n".join(paths)+"\n")
+          print("F19C changed source paths",len(paths))
+          PY
+      - name: Compile only failed JNI unit with the native Vulkan library include
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          if [[ ! -x "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
+          cp f14/compile-arm-mode1.sh compile-jni.sh
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("compile-jni.sh")
+          s=p.read_text()
+          s=s.replace('incs=()', '''incs=()
+          mapfile -t wrappers < <(find 3party android -type f -name vulkan_wrapper.h)
+          test "${#wrappers[@]}" -ge 1
+          for h in "${wrappers[@]}"; do incs+=("-I$(dirname "$h")"); done
+          incs+=("-I$ANDROID_NDK_HOME/sources/android/native_app_glue")
+          ''')
+          p.write_text(s)
+          PY
+          bash -x compile-jni.sh android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp 2>&1 | tee out/JNI_ARM64_compile.log
+          readelf -h deliver/objects/Framework.o > out/JNI_ARM64.elf.txt
+          grep -q AArch64 out/JNI_ARM64.elf.txt
+          cp deliver/objects/Framework.o out/
+          echo 'PASS JNI Framework.cpp ARM64. Six other native units and host runtime PASS inherited from Run49458502537. No MWM, no APK.' > out/F19C_JNI_STATUS.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F19C_JNI_ARM64
+          path: out/
+          retention-days: 90
