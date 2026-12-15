@@ -1,0 +1,145 @@
+name: F19C corrected native route runtime
+on:
+  push:
+    branches: [cb6-f07a-arm64-isolated]
+    paths: ['.github/workflows/cb6-f19c-certified-runtime.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  repair:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      COMAPS_SHA: 7113ccb5f086183f8884b2aa4e58c987466b6704
+      SKIP_MAP_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            build-support/f16
+            build-support/f14
+          persist-credentials: false
+      - name: Directly restore F14 product and F11 harness and saved 261101 maps
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p f14 deliver out maps/sapporo maps/west
+          restore() {
+            local aid="$1" digest="$2" path="$3" dir="$4"
+            curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/$aid/zip" -o "$path"
+            echo "$digest  $path" | sha256sum -c -
+            unzip -q "$path" -d "$dir"
+            rm "$path"
+          }
+          restore 16752542197 0c677b225b9e8b3ffb0e8db2248c6a7a1277cb02ba27a19c7591f6e285f7ba8b f14.zip f14
+          restore 16749049432 01a641e3ac54c38be6c0025aa5d3f2407fe81abb215f581741c6e01433d7c4a6 f11.zip deliver
+          restore 16598466539 541e474e835de7d541564c0087d75fc8af54c79ba7b0b5e14eae9ff1a77ab6d4 sapporo.zip maps/sapporo
+          restore 16618870555 f140b6d6becfbbd6f8d1c2072bf4f6b6e0d2b792b225e18d42ab5fe79c9abe0e west.zip maps/west
+          restore 16747667702 5cfc0a70629e3fbc97d6f7e83e45635a29c0d0c360a5978d746bc8968ee47604 ne.zip maps
+          restore 16759441260 910a066447f97838ef38eee347fc2f2a8d1d4cdca5580278fe114e1b30f093ac f16.zip prior-f16
+          restore 16840731276 018ed82ccd8f1794133b8454a06b3f60be544c1acad3f93587e0adf467caafdf fixed.zip fixed
+          restore 16840388017 24471177e4e0a3777625d9fddbf25ff7b43340e5712f149ef4ba67dddb91ec90 prior.zip prior-f19c
+          cp -a prior-f19c/. out/
+          cp f14/F14_FINAL_RESULT.txt out/
+          cp deliver/F11_FINAL_RESULT.txt out/
+          cp build-support/f16/fix_deadline.py out/
+      - name: Restore fixed CoMaps sources excluding MWM content
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps config remote.origin.promisor true
+          git -C comaps config remote.origin.partialclonefilter blob:none
+          git -C comaps config core.sparseCheckout true
+          printf '/*\n!*.mwm\n' > comaps/.git/info/sparse-checkout
+          git -C comaps fetch --filter=blob:none --depth=1 origin "$COMAPS_SHA"
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = "$COMAPS_SHA"
+          git -C comaps submodule sync --recursive
+          git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C comaps submodule update --init --recursive --depth=1 --jobs=4
+          git -C comaps submodule status --recursive > out/submodules.txt
+          if grep -E '^[+U-]' out/submodules.txt; then exit 1; fi
+          if [ ! -d comaps/3party/boost/boost ]; then
+            (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          fi
+      - name: Compile changed source directly from successful F19C correction
+        run: |
+          set -euo pipefail
+          python3 build-support/f16/fix_deadline.py prepare
+          cmp prior-f16/index_router.cpp comaps/libs/routing/index_router.cpp
+          cp fixed/index_router.cpp comaps/libs/routing/index_router.cpp
+          cp fixed/index_router.cpp out/F19C_corrected_index_router.cpp
+          cp fixed/retain_certified.patch out/
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          if [[ ! -x "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
+          python3 build-support/f14/compile_mode1.py prepare deliver/compile-support/compile-arm.sh compile-arm-mode1.sh
+          bash -x compile-arm-mode1.sh libs/routing/index_router.cpp 2>&1 | tee out/F19C_ARM64_compile.log
+          readelf -h deliver/objects/index_router.o | tee out/F19C_ARM64_elf.txt
+          grep AArch64 out/F19C_ARM64_elf.txt
+          cp deliver/objects/index_router.o out/objects/index_router.o
+      - name: Prepare host-only slow-device regression, no prior PASS tests
+        run: |
+          set -euo pipefail
+          python3 build-support/f16/fix_deadline.py host
+          cmp F16_cross_region.cpp prior-f16/F16_cross_region.cpp
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("F16_cross_region.cpp")
+          s=p.read_text()
+          old='if(names != std::set<std::string>{"Japan_Hokkaido Region_Sapporo","Japan_Hokkaido Region_West"}) return 5;'
+          new='if(names != std::set<std::string>{"Japan_Hokkaido Region_Sapporo","Japan_Hokkaido Region_West","Japan_Hokkaido Region_North","Japan_Hokkaido Region_East"}) { std::cerr<<"F16 expected four regions"<<std::endl; return 5; }'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,new))
+          Path("out/F16_cross_region.cpp").write_text(p.read_text())
+          PY
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          python3 -m venv "$RUNNER_TEMP/cb6-python"
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3
+          echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
+      - name: Build new cross-region host regression from fixed F14 routing only
+        run: |
+          set -euo pipefail
+          (cd comaps && ./tools/unix/generate_desktop_ui_strings.sh)
+          cat >> comaps/libs/routing/CMakeLists.txt <<EOF
+          target_compile_definitions(routing PRIVATE CB6_F06Y_ISOLATED_ROUTE_TEST=1)
+          add_executable(f16_cross_region "$PWD/F16_cross_region.cpp")
+          target_compile_definitions(f16_cross_region PRIVATE CB6_F06Y_ISOLATED_ROUTE_TEST=1)
+          target_link_libraries(f16_cross_region PRIVATE routing storage)
+          EOF
+          cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
+          cmake --build native-build --target f16_cross_region --parallel 3
+          (cd comaps && SKIP_PYTHON_VENV=1 ./tools/unix/generate_drules.sh)
+      - name: Test newly failed long cross-region corridor with delayed native seed and saved maps
+        run: |
+          set -euo pipefail
+          mapfile -t sapporo < <(find maps/sapporo -type f -name '*.mwm')
+          test "${#sapporo[@]}" = 1
+          export MWM_RESOURCES_DIR="$PWD/comaps/data/"
+          set +e
+          /usr/bin/time -v taskset -c "$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')" native-build/f16_cross_region "${sapporo[0]}" 'maps/west/Japan_Hokkaido Region_West.mwm' "$PWD/comaps/data" "$PWD/route-test-data" 'maps/north/Japan_Hokkaido Region_North.mwm' 'maps/east/Japan_Hokkaido Region_East.mwm' 2>&1 | tee out/F16_cross_region.log
+          code=${PIPESTATUS[0]}
+          set -e
+          echo "$code" > out/F16_route.exit
+          grep -F 'F16 certified candidate phase: fresh 3000ms budget' out/F16_cross_region.log
+          grep -F 'F19 official targets' out/F16_cross_region.log
+          grep -F 'F19C certified route retained in explicit mode 1' out/F16_cross_region.log
+          grep -F "F18D gate" out/F16_cross_region.log > out/F18D_gates.txt || true
+          test "$code" = 0
+          grep -E 'F16 CROSS REGION actual free=[1-9][0-9]* paid=0 forbidden=0 .*pass=1' out/F16_cross_region.log
+          echo 'F16 newly failed long-corridor actual saved MWM regression PASS, free route retained, paid excluded. Existing PASS not retested. No APK.' | tee out/F19C_FINAL_RESULT.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F19C_CERTIFIED_ARM64_RUNTIME
+          path: out/
+          retention-days: 90
