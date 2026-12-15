@@ -8,7 +8,7 @@ target = root / "map/routing_manager.cpp"
 s = target.read_text()
 # Copy the authoritative existing table verbatim into the warning translation
 # unit; no invented keys, no routing changes.
-m = re.search(r'(?m)^[^\n]*\bkCb6OfficialFreeKeys\b[^\n]*=\s*\{', router)
+m = re.search(r'(?m)^[^\n]*\bkCb6OfficialFreeKeys\b[^\n]*(?:=\s*)?\{', router)
 assert m, "F19F: existing free table declaration not found"
 start = m.start()
 brace = router.index("{", m.start())
