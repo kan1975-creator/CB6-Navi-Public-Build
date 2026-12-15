@@ -1,0 +1,680 @@
+--- a/android/app/src/main/java/app/organicmaps/MwmActivity.java
++++ b/android/app/src/main/java/app/organicmaps/MwmActivity.java
+@@ -1517,6 +1517,7 @@
+   {
+     super.onResumeFragments();
+     RoutingController.get().restore();
++    showCb6ChoicePanel();
+     if (mMapController.isRenderingActive()) app.organicmaps.search.Cb6SearchRows.consume(this);
+   }
+ 
+@@ -2006,6 +2007,7 @@
+   @Override
+   public void onStartRouteBuilding()
+   {
++    clearCb6ChoicePanel();
+     if (mRoutingPlanInplaceController == null)
+       return;
+ 
+@@ -2015,6 +2017,7 @@
+   @Override
+   public void onNavigationCancelled()
+   {
++    clearCb6ChoicePanel();
+     closeFloatingToolbarsAndPanels(true);
+     ThemeSwitcher.INSTANCE.restart(mMapController.isRenderingActive());
+     if (mRoutingPlanInplaceController == null)
+@@ -2031,6 +2034,7 @@
+   @Override
+   public void onNavigationStarted()
+   {
++    clearCb6ChoicePanel();
+     closeFloatingToolbarsAndPanels(true);
+     ThemeSwitcher.INSTANCE.restart(mMapController.isRenderingActive());
+     mMapButtonsViewModel.setLayoutMode(MapButtonsController.LayoutMode.navigation);
+@@ -2051,6 +2055,7 @@
+   @Override
+   public void onPlanningCancelled()
+   {
++    clearCb6ChoicePanel();
+     closeFloatingToolbarsAndPanels(true);
+     mMapButtonsViewModel.setLayoutMode(MapButtonsController.LayoutMode.regular);
+     refreshLightStatusBar();
+@@ -2090,6 +2095,80 @@
+   @androidx.annotation.Keep
+   private static native boolean nativeCb6UnknownFare();
+ 
++  private android.widget.LinearLayout mCb6ChoicePanel;
++
++  private void clearCb6ChoicePanel()
++  {
++    if (mCb6ChoicePanel == null) return;
++    android.view.ViewParent parent = mCb6ChoicePanel.getParent();
++    if (parent instanceof android.view.ViewGroup)
++      ((android.view.ViewGroup) parent).removeView(mCb6ChoicePanel);
++    mCb6ChoicePanel = null;
++  }
++
++  private void showCb6ChoicePanel()
++  {
++    clearCb6ChoicePanel();
++    if (!RoutingController.get().isPlanning()) return;
++    String[] rows = app.organicmaps.sdk.Framework.nativeCb6ChoiceRows();
++    if (rows == null || rows.length == 0) return;
++    android.view.View root = findViewById(android.R.id.content);
++    if (!(root instanceof android.widget.FrameLayout)) return;
++    android.widget.FrameLayout content = (android.widget.FrameLayout) root;
++    final int[] colors = {0xff1e73eb, 0xff14965a, 0xffe98218};
++    final String[] labels = {"推奨ルート", "無料高速道路優先", "一般道路優先", "別候補"};
++    android.widget.LinearLayout panel = new android.widget.LinearLayout(this);
++    panel.setOrientation(android.widget.LinearLayout.VERTICAL);
++    panel.setBackgroundColor(0xeeffffff);
++    java.util.HashSet<Integer> distinct = new java.util.HashSet<>();
++    for (String row : rows)
++    {
++      String[] f = row.split("\\t", -1);
++      if (f.length < 2) continue;
++      try
++      {
++        int policy = Integer.parseInt(f[0]);
++        int index = Integer.parseInt(f[1]);
++        if (policy < 0 || policy >= labels.length) continue;
++        android.widget.Button b = new android.widget.Button(this);
++        b.setAllCaps(false);
++        b.setTextSize(13);
++        b.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
++        if (index < 0)
++        {
++          b.setText(labels[policy] + "：候補なし");
++          b.setEnabled(false);
++        }
++        else
++        {
++          if (f.length < 8 || index >= colors.length) continue;
++          distinct.add(index);
++          boolean selected = "1".equals(f[2]);
++          String ic = f[7].isEmpty() ? "IC/JCT情報なし" : f[7];
++          String toll = "1".equals(f[5]) ? "料金未確認区間あり" : "有料回避";
++          b.setText(String.format(java.util.Locale.JAPAN, "%s%s  %.1fkm・%d分\n%s / %s",
++              selected ? "● " : "", labels[policy], Double.parseDouble(f[3])/1000.0,
++              Math.round(Double.parseDouble(f[4])/60.0), toll, ic));
++          b.setTextColor(colors[index]);
++          b.setOnClickListener(v -> app.organicmaps.sdk.Framework.nativeCb6SelectChoice(index, policy));
++        }
++        panel.addView(b, new android.widget.LinearLayout.LayoutParams(-1, -2));
++      }
++      catch (NumberFormatException ignored) {}
++    }
++    android.widget.TextView note = new android.widget.TextView(this);
++    note.setText(distinct.size() + "経路（同色は同一経路）");
++    note.setTextColor(0xff303030);
++    panel.addView(note);
++    float density = getResources().getDisplayMetrics().density;
++    android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
++        (int)(260*density), -2, android.view.Gravity.TOP | android.view.Gravity.END);
++    lp.topMargin = (int)(96*density);
++    lp.rightMargin = (int)(12*density);
++    content.addView(panel, lp);
++    mCb6ChoicePanel = panel;
++  }
++
+   @Override
+   public void onBuiltRoute()
+   {
+@@ -2100,6 +2179,7 @@
+       return;
+ 
+     closeSearchToolbar(true, true);
++    showCb6ChoicePanel();
+   }
+ 
+   @Override
+--- a/android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp
++++ b/android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp
+@@ -1589,6 +1589,16 @@
+   frm()->GetRoutingManager().RemoveRoute(false /* deactivateFollowing */);
+ }
+ 
++JNIEXPORT jobjectArray JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6ChoiceRows(JNIEnv * env, jclass)
++{
++  return jni::ToJavaStringArray(env, frm()->GetRoutingManager().GetCb6ChoiceRows());
++}
++
++JNIEXPORT jboolean JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6SelectChoice(JNIEnv *, jclass, jint index, jint policy)
++{
++  return index >= 0 && frm()->GetRoutingManager().SelectCb6Choice(static_cast<size_t>(index), policy);
++}
++
+ JNIEXPORT void JNICALL Java_app_organicmaps_sdk_Framework_nativeFollowRoute(JNIEnv * env, jclass)
+ {
+   frm()->GetRoutingManager().FollowRoute();
+--- a/android/sdk/src/main/java/app/organicmaps/sdk/Framework.java
++++ b/android/sdk/src/main/java/app/organicmaps/sdk/Framework.java
+@@ -224,6 +224,10 @@
+ 
+   public static native void nativeRemoveRoute();
+ 
++  @androidx.annotation.Keep
++  public static native String[] nativeCb6ChoiceRows();
++  @androidx.annotation.Keep
++  public static native boolean nativeCb6SelectChoice(int index, int policy);
+   public static native void nativeFollowRoute();
+ 
+   public static native void nativeDisableFollowing();
+--- a/libs/drape_frontend/color_constants.cpp
++++ b/libs/drape_frontend/color_constants.cpp
+@@ -125,6 +125,10 @@
+ 
+ dp::Color GetColorConstant(ColorConstant const & constant)
+ {
++  // F19C preview colors, independent of traffic coloring and map theme.
++  if (constant == "CB6RouteBlue") return dp::Color(30, 115, 235, 255);
++  if (constant == "CB6RouteGreen") return dp::Color(20, 150, 90, 255);
++  if (constant == "CB6RouteOrange") return dp::Color(233, 130, 24, 255);
+   if (IsTransitColor(constant))
+     return TransitColors().GetColor(constant);
+   uint32_t const color = drule::rules().GetColor(constant);
+--- a/libs/map/framework.cpp
++++ b/libs/map/framework.cpp
+@@ -2178,6 +2178,10 @@
+ {
+   auto placePageInfo = BuildPlacePageInfo(buildInfo);
+   bool isRoutePoint = placePageInfo.IsRoutePoint();
++  if (!buildInfo.m_isLongTap && !isRoutePoint &&
++      m_routingManager.SelectCb6ChoiceAtPixel(GtoP3d(buildInfo.m_mercator),
++        [this](m2::PointD const & p) { return GtoP3d(p); }))
++    return;
+ 
+   if (m_routingManager.IsRoutingActive() && m_routingManager.GetCurrentRouterType() == routing::RouterType::Ruler &&
+       !buildInfo.m_isLongTap && !isRoutePoint)
+--- a/libs/map/routing_manager.cpp
++++ b/libs/map/routing_manager.cpp
+@@ -63,6 +63,7 @@
+ #include <cmath>
+ #include <ios>
+ #include <map>
++#include <limits>
+ 
+ #include "cppjansson/cppjansson.hpp"
+ 
+@@ -486,7 +487,11 @@
+   routePoints.PassRoutePoint(type, intermediateIndex);
+ 
+   if (type == RouteMarkType::Finish)
++  {
++    m_routingSession.ClearCb6Choices();
++    m_routingSession.GetCb6SelectedRoute()->SetCb6Policy(-1);
+     RemoveRoute(false /* deactivateFollowing */);
++  }
+ 
+   SaveRoutePoints();
+ }
+@@ -849,6 +854,102 @@
+   });
+ }
+ 
++namespace
++{
++std::string Cb6ChoiceColor(size_t index)
++{
++  return index == 0 ? "CB6RouteBlue" : index == 1 ? "CB6RouteGreen" : "CB6RouteOrange";
++}
++
++std::string Cb6IcSummary(Route const & route)
++{
++  std::vector<std::string> refs;
++  for (auto const & seg : route.GetRouteSegments())
++  {
++    auto const & name = seg.GetRoadNameInfo();
++    if (!name.m_isLink) continue;
++    auto value = name.m_junction_ref;
++    if (value.empty()) value = name.m_name;
++    if (!value.empty() && (refs.empty() || refs.back() != value)) refs.push_back(value);
++  }
++  if (refs.empty()) return "";
++  return refs.size() == 1 ? refs.front() : refs.front() + " / " + refs.back();
++}
++}
++
++std::vector<std::string> RoutingManager::GetCb6ChoiceRows() const
++{
++  auto const & choices = m_routingSession.GetCb6Choices();
++  auto const & selected = m_routingSession.GetCb6SelectedRoute();
++  if (choices.empty() || m_routingSession.IsFollowing()) return {};
++  std::vector<std::string> rows;
++  for (int policy = 0; policy <= 3; ++policy)
++  {
++    bool found = false;
++    for (size_t i = 0; i < choices.size(); ++i)
++    {
++      auto const & c = choices[i];
++      if (!(c->GetCb6PolicyMask() & (1u << policy))) continue;
++      // Each policy row uses the actual unique geometry index; overlapping
++      // policies share a color and geometry instead of drawing duplicates.
++      auto ic = Cb6IcSummary(*c);
++      std::replace(ic.begin(), ic.end(), '\t', ' ');
++      rows.push_back(std::to_string(policy) + "\t" + std::to_string(i) + "\t" +
++          (c == selected && c->GetCb6Policy() == policy ? "1" : "0") + "\t" +
++          std::to_string(c->GetTotalDistanceMeters()) + "\t" +
++          std::to_string(c->GetTotalTimeSec()) + "\t" +
++          (c->HasCb6UnknownFare() ? "1" : "0") + "\t" +
++          (c->HasCb6CertifiedFree() ? "1" : "0") + "\t" + ic);
++      found = true;
++      break;
++    }
++    if (!found && policy < 3)
++      rows.push_back(std::to_string(policy) + "\t-1");
++  }
++  return rows;
++}
++
++bool RoutingManager::SelectCb6Choice(size_t index, int policy)
++{
++  if (!m_routingSession.SelectCb6Choice(index, policy)) return false;
++  auto const & selected = m_routingSession.GetCb6SelectedRoute();
++  auto const warning = InsertRoute(*selected);
++  CallRouteBuilded(warning ? RouterResultCode::HasWarnings : RouterResultCode::NoError, {});
++  return true;
++}
++
++bool RoutingManager::SelectCb6ChoiceAtPixel(m2::PointD const & tap,
++    std::function<m2::PointD(m2::PointD const &)> const & toPixel)
++{
++  auto const & choices = m_routingSession.GetCb6Choices();
++  if (choices.size() < 2 || m_routingSession.IsFollowing() || m_routingSession.IsBuilding()) return false;
++  double best = 18.0 * 18.0;
++  size_t selected = choices.size();
++  bool ambiguous = false;
++  for (size_t i = 0; i < choices.size(); ++i)
++  {
++    double distance = std::numeric_limits<double>::infinity();
++    auto const & points = choices[i]->GetPoly().GetPoints();
++    for (size_t j = 1; j < points.size(); ++j)
++    {
++      auto const a = toPixel(points[j-1]);
++      auto const b = toPixel(points[j]);
++      double const dx=b.x-a.x, dy=b.y-a.y;
++      double const len=dx*dx+dy*dy;
++      double const f=len>0 ? std::clamp(((tap.x-a.x)*dx+(tap.y-a.y)*dy)/len,0.0,1.0) : 0.0;
++      double const x=tap.x-a.x-f*dx, y=tap.y-a.y-f*dy;
++      distance=std::min(distance,x*x+y*y);
++    }
++    if (distance + 1.0 < best)
++    {
++      selected=i; best=distance; ambiguous=false;
++    }
++    else if (selected < choices.size() && std::abs(distance-best)<=1.0) ambiguous=true;
++  }
++  if (ambiguous || selected == choices.size()) return false;
++  return SelectCb6Choice(selected, choices[selected]->GetCb6Policy());
++}
++
+ bool RoutingManager::InsertRoute(Route const & route)
+ {
+   if (!m_drapeEngine)
+@@ -857,6 +958,30 @@
+   // TODO: Now we always update whole route, so we need to remove previous one.
+   RemoveRoute(false /* deactivateFollowing */);
+ 
++  auto const & choices = m_routingSession.GetCb6Choices();
++  std::string choiceColor;
++  for (size_t i = 0; i < choices.size(); ++i)
++  {
++    auto const & other = *choices[i];
++    if (&other == &route) { choiceColor = Cb6ChoiceColor(i); continue; }
++    double distance = 0.0;
++    std::vector<RouteSegment> segments;
++    for (size_t j = 0; j < other.GetSubrouteCount(); ++j)
++    {
++      other.GetSubrouteInfo(j, segments);
++      auto sub = CreateDrapeSubroute(segments, other.GetSubrouteAttrs(j).GetStart().GetPoint(),
++          distance, 0.0, RouterType::Vehicle);
++      if (!sub || segments.empty()) continue;
++      distance = segments.back().GetDistFromBeginningMerc();
++      sub->m_routeType = df::RouteType::Car;
++      sub->m_traffic.assign(segments.size(), traffic::SpeedGroup::Unknown);
++      sub->AddStyle(df::SubrouteStyle(Cb6ChoiceColor(i), Cb6ChoiceColor(i)));
++      auto id = m_drapeEngine.SafeCallWithResult(&df::DrapeEngine::AddSubroute,
++          df::SubrouteConstPtr(sub.release()));
++      lock_guard<mutex> lock(m_drapeSubroutesMutex);
++      m_drapeSubroutes.push_back(id);
++    }
++  }
+   auto numMwmIds = make_shared<NumMwmIds>();
+   m_delegate.RegisterCountryFilesOnRoute(numMwmIds);
+   auto const getMwmId = [this, numMwmIds](routing::NumMwmId numMwmId)
+@@ -893,8 +1018,10 @@
+     case RouterType::Vehicle:
+     {
+       subroute->m_routeType = df::RouteType::Car;
+-      subroute->AddStyle(df::SubrouteStyle(df::kRouteColor, df::kRouteOutlineColor));
+-      FillTrafficForRendering(segments, subroute->m_traffic);
++      subroute->AddStyle(choiceColor.empty() ? df::SubrouteStyle(df::kRouteColor, df::kRouteOutlineColor) :
++          df::SubrouteStyle(choiceColor, choiceColor));
++      if (choiceColor.empty()) FillTrafficForRendering(segments, subroute->m_traffic);
++      else subroute->m_traffic.assign(segments.size(), traffic::SpeedGroup::Unknown);
+       FillTurnsDistancesForRendering(segments, subroute->m_baseDistance, subroute->m_turns);
+       break;
+     }
+@@ -986,6 +1113,11 @@
+ 
+ void RoutingManager::FollowRoute()
+ {
++  if (!m_routingSession.GetCb6Choices().empty())
++  {
++    m_routingSession.ClearCb6Choices();
++    InsertRoute(*m_routingSession.GetCb6SelectedRoute());
++  }
+   if (!m_routingSession.EnableFollowMode())
+     return;
+ 
+--- a/libs/map/routing_manager.hpp
++++ b/libs/map/routing_manager.hpp
+@@ -193,6 +193,10 @@
+   {
+     m_routeRecommendCallback = recommendCallback;
+   }
++  std::vector<std::string> GetCb6ChoiceRows() const;
++  bool SelectCb6Choice(size_t index, int policy);
++  bool SelectCb6ChoiceAtPixel(m2::PointD const & tap,
++      std::function<m2::PointD(m2::PointD const &)> const & toPixel);
+   void FollowRoute();
+   void CloseRouting(bool removeRoutePoints);
+   void GetRouteFollowingInfo(routing::FollowingInfo & info) const;
+--- a/libs/routing/async_router.cpp
++++ b/libs/routing/async_router.cpp
+@@ -162,13 +162,14 @@
+                                  ReadyCallbackOwnership const & readyCallback,
+                                  NeedMoreMapsCallback const & needMoreMapsCallback,
+                                  RemoveRouteCallback const & removeRouteCallback,
+-                                 ProgressCallback const & progressCallback, uint32_t timeoutSec)
++                                 ProgressCallback const & progressCallback, uint32_t timeoutSec, int cb6Policy)
+ {
+   unique_lock ul(m_guard);
+ 
+   m_checkpoints = checkpoints;
+   m_startDirection = direction;
+   m_adjustToPrevRoute = adjustToPrevRoute;
++  m_cb6Policy = cb6Policy;
+ 
+   ResetDelegate();
+ 
+@@ -269,6 +270,7 @@
+   std::shared_ptr<RouterDelegateProxy> delegateProxy;
+   m2::PointD startDirection;
+   bool adjustToPrevRoute = false;
++  int cb6Policy = -1;
+   std::shared_ptr<AbsentRegionsFinder> absentRegionsFinder;
+   std::shared_ptr<IRouter> router;
+   uint64_t routeId = 0;
+@@ -289,6 +291,7 @@
+     checkpoints = m_checkpoints;
+     startDirection = m_startDirection;
+     adjustToPrevRoute = m_adjustToPrevRoute;
++    cb6Policy = m_cb6Policy;
+     delegateProxy = m_delegateProxy;
+     router = m_router;
+     absentRegionsFinder = m_absentRegionsFinder;
+@@ -299,6 +302,7 @@
+   }
+ 
+   auto route = std::make_shared<Route>(router->GetName(), routeId);
++  route->SetCb6Policy(cb6Policy);
+   RouterResultCode code;
+ 
+   base::Timer timer;
+--- a/libs/routing/async_router.hpp
++++ b/libs/routing/async_router.hpp
+@@ -49,7 +49,7 @@
+   void CalculateRoute(Checkpoints const & checkpoints, m2::PointD const & direction, bool adjustToPrevRoute,
+                       ReadyCallbackOwnership const & readyCallback, NeedMoreMapsCallback const & needMoreMapsCallback,
+                       RemoveRouteCallback const & removeRouteCallback, ProgressCallback const & progressCallback,
+-                      uint32_t timeoutSec = RouterDelegate::kNoTimeout);
++                      uint32_t timeoutSec = RouterDelegate::kNoTimeout, int cb6Policy = -1);
+ 
+   void SetGuidesTracks(GuidesTracks && guides);
+   /// Interrupt routing and clear buffers
+@@ -114,6 +114,7 @@
+ 
+   m2::PointD m_startDirection = m2::PointD::Zero();
+   bool m_adjustToPrevRoute = false;
++  int m_cb6Policy = -1;
+   std::shared_ptr<RouterDelegateProxy> m_delegateProxy;
+   std::shared_ptr<AbsentRegionsFinder> m_absentRegionsFinder;
+   std::shared_ptr<IRouter> m_router;
+--- a/libs/routing/index_router.cpp
++++ b/libs/routing/index_router.cpp
+@@ -748,10 +748,49 @@
+       // Missing/being-replaced MWM or lookup failure must use native policy.
+       cb6Eligible = false;
+     }
+-    g_cb6RouteMode.store(cb6Eligible ? 1 : 0);
++    // Initial eligible car search: build complete candidates in the same serialized
++    // native router. Each receives an independent Route, not a copied polyline.
++    if (cb6Eligible && route.GetCb6Policy() < 0 && !adjustToPrevRoute &&
++        !m_guides.IsActive())
++    {
++      std::vector<std::shared_ptr<Route>> candidates;
++      auto const tryPolicy = [&](int policy)
++      {
++        if (delegate.GetCancellable().IsCancelled()) return;
++        auto candidate = std::make_shared<Route>(route.GetRouterId(), route.GetCb6RouteId());
++        candidate->SetCb6Policy(policy);
++        auto const result = CalculateRoute(checkpoints, startDirection, false, delegate, *candidate);
++        if (result != RouterResultCode::NoError || !candidate->IsValid()) return;
++        for (auto const & existing : candidates)
++          if (candidate->Cb6SameDirectedPath(*existing))
++          {
++            existing->AddCb6Policy(policy);
++            return;
++          }
++        candidate->AddCb6Policy(policy);
++        candidates.push_back(std::move(candidate));
++      };
++      tryPolicy(0);
++      tryPolicy(1);
++      tryPolicy(2);
++      if (candidates.size() < 3) tryPolicy(3);
++      if (delegate.GetCancellable().IsCancelled()) return RouterResultCode::Cancelled;
++      if (candidates.empty()) return RouterResultCode::RouteNotFound;
++      route = std::move(*candidates.front());
++      candidates.erase(candidates.begin());
++      route.SetCb6Alternatives(std::move(candidates));
++      return RouterResultCode::NoError;
++    }
++    int const policy = route.GetCb6Policy();
++    if (!cb6Eligible && policy >= 0)
++      return RouterResultCode::RouteNotFound;  // do not silently change a selected policy.
++    g_cb6RouteMode.store(cb6Eligible ? (policy == 2 ? 2 : policy == 3 ? 0 : 1) : 0);
+   }
+ #endif
+ 
++  auto const previousPreference = m_cb6PreferCertified;
++  SCOPE_GUARD(cb6PreferenceRestore, [&] { m_cb6PreferCertified = previousPreference; });
++  m_cb6PreferCertified = route.GetCb6Policy() != 0;
+   auto const & startPoint = checkpoints.GetStart();
+   auto const & finalPoint = checkpoints.GetFinish();
+ 
+@@ -760,7 +799,7 @@
+     SCOPE_GUARD(featureRoadGraphClear, [this] { ClearState(); });
+ 
+     bool const cb6Free = m_vehicleType == VehicleType::Car && g_cb6RouteMode.load() == 1;
+-    if (!cb6Free && adjustToPrevRoute && m_lastRoute && m_lastFakeEdges && finalPoint == m_lastRoute->GetFinish())
++    if (!cb6Free && route.GetCb6Policy() < 0 && adjustToPrevRoute && m_lastRoute && m_lastFakeEdges && finalPoint == m_lastRoute->GetFinish())
+     {
+       double const distanceToRoute = m_lastRoute->CalcDistance(startPoint);
+       double const distanceToFinish = mercator::DistanceOnEarth(startPoint, finalPoint);
+@@ -778,6 +817,7 @@
+     auto const code = DoCalculateRoute(checkpoints, startDirection, delegate, route);
+     if (cb6Free && code == RouterResultCode::NoError)
+     {
++      bool hasCertified = false;
+       for (auto const & segment : route.GetRouteSegments())
+       {
+         auto const types = segment.GetRoadTypes();
+@@ -790,9 +830,17 @@
+          Cb6IsOfficialFreeMember(seg, handle.GetInfo()->GetCountryName());
+         }
+         if (Cb6F10Paid(seg, m_dataSource) || (types.Has(RoutingOptions::Option::Toll) && !member))
+-return RouterResultCode::RouteNotFound;
++          return RouterResultCode::RouteNotFound;
++        hasCertified |= member;
+       }
+-    }
++      route.SetCb6CertifiedFree(hasCertified);
++      if (route.GetCb6Policy() == 1 && !hasCertified)
++        return RouterResultCode::RouteNotFound;
++    }
++    if (code == RouterResultCode::NoError && route.GetCb6Policy() == 2)
++      for (auto const & s : route.GetRouteSegments())
++        if (s.GetRoadTypes().Has(RoutingOptions::Option::Motorway))
++          return RouterResultCode::RouteNotFound;
+     return code;
+   }
+   catch (RootException const & e)
+@@ -1381,7 +1429,10 @@
+     // Ordinary fallback is permitted only when no certified candidate exists.
+     if (accepted && result == RouterResultCode::NoError)
+     {
+-      LOG(LINFO, ("F19C certified route retained in explicit mode 1"));
++      if (!m_cb6PreferCertified && fallbackAvailable && fallback.m_distance < routingResult.m_distance)
++        routingResult = std::move(fallback);
++      else
++        LOG(LINFO, ("F19C certified route retained in explicit mode 1"));
+     }
+     else if (!accepted && (result == RouterResultCode::NoError || result == RouterResultCode::RouteNotFound))
+     {
+--- a/libs/routing/index_router.hpp
++++ b/libs/routing/index_router.hpp
+@@ -267,6 +267,7 @@
+ 
+   std::vector<Segment> GetBestOutgoingSegments(m2::PointD const & checkpoint, WorldGraph & graph);
+ 
++  bool m_cb6PreferCertified = true;
+   VehicleType m_vehicleType;
+   bool m_loadAltitudes;
+   std::string const m_name;
+--- a/libs/routing/route.hpp
++++ b/libs/routing/route.hpp
+@@ -358,10 +358,40 @@
+ 
+   FollowedPolyline const & GetFollowedPolyline() const { return m_poly; }
+ 
++  // F19C transient search result metadata, never saved to settings.
++  // -1 = native/automatic request, 0 = recommended, 1 = certified free,
++  // 2 = general roads, 3 = ordinary native alternate.
++  int GetCb6Policy() const { return m_cb6Policy; }
++  void SetCb6Policy(int policy) { m_cb6Policy = policy; }
++  uint64_t GetCb6RouteId() const { return m_routeId; }
++  unsigned GetCb6PolicyMask() const { return m_cb6PolicyMask; }
++  void AddCb6Policy(int policy) { m_cb6PolicyMask |= 1u << policy; }
++  bool HasCb6CertifiedFree() const { return m_cb6CertifiedFree; }
++  void SetCb6CertifiedFree(bool value) { m_cb6CertifiedFree = value; }
++  std::vector<std::shared_ptr<Route>> TakeCb6Alternatives() { return std::move(m_cb6Alternatives); }
++  void SetCb6Alternatives(std::vector<std::shared_ptr<Route>> routes) { m_cb6Alternatives = std::move(routes); }
++  bool Cb6SameDirectedPath(Route const & other) const
++  {
++    auto const & a = GetRouteSegments();
++    auto const & b = other.GetRouteSegments();
++    size_t i = 0, j = 0;
++    while (true)
++    {
++      while (i < a.size() && !a[i].GetSegment().IsRealSegment()) ++i;
++      while (j < b.size() && !b[j].GetSegment().IsRealSegment()) ++j;
++      if (i == a.size() || j == b.size()) return i == a.size() && j == b.size();
++      if (!(a[i].GetSegment() == b[j].GetSegment())) return false;
++      ++i; ++j;
++    }
++  }
+   bool HasCb6UnknownFare() const { return m_cb6UnknownFare; }
+   void SetCb6UnknownFare(bool value) { m_cb6UnknownFare = value; }
+ private:
+   bool m_cb6UnknownFare = false;
++  int m_cb6Policy = -1;
++  unsigned m_cb6PolicyMask = 0;
++  bool m_cb6CertifiedFree = false;
++  std::vector<std::shared_ptr<Route>> m_cb6Alternatives;
+ public:
+   std::string const & GetRouterId() const { return m_router; }
+   m2::PolylineD const & GetPoly() const { return m_poly.GetPolyline(); }
+--- a/libs/routing/routing_session.cpp
++++ b/libs/routing/routing_session.cpp
+@@ -80,6 +80,7 @@
+ {
+   CHECK_THREAD_CHECKER(m_threadChecker, ());
+   CHECK(m_router, ());
++  m_cb6Choices.clear();
+   m_checkpoints = checkpoints;
+   m_router->ClearState();
+ 
+@@ -109,7 +110,8 @@
+   // Use old-style callback construction, because lambda constructs buggy function on Android
+   // (callback param isn't captured by value).
+   m_router->CalculateRoute(checkpoints, direction, adjustToPrevRoute, DoReadyCallback(*this, readyCallback),
+-                           needMoreMapsCallback, removeRouteCallback, m_progressCallback, timeoutSec);
++                           needMoreMapsCallback, removeRouteCallback, m_progressCallback, timeoutSec,
++                           routeRebuildingState == SessionState::RouteBuilding ? -1 : m_route->GetCb6Policy());
+ }
+ 
+ m2::PointD RoutingSession::GetStartPoint() const
+@@ -127,6 +129,12 @@
+ void RoutingSession::DoReadyCallback::operator()(std::shared_ptr<Route> const & route, RouterResultCode e)
+ {
+   ASSERT(m_rs.m_route, ());
++  if (e == RouterResultCode::NoError && !m_rs.m_isFollowing)
++  {
++    m_rs.m_cb6Choices = route->TakeCb6Alternatives();
++    if (route->GetCb6PolicyMask())
++      m_rs.m_cb6Choices.insert(m_rs.m_cb6Choices.begin(), route);
++  }
+   m_rs.AssignRoute(route, e);
+   m_callback(*m_rs.m_route, e);
+ }
+@@ -240,6 +248,7 @@
+ 
+ void RoutingSession::Reset()
+ {
++  m_cb6Choices.clear();
+   CHECK_THREAD_CHECKER(m_threadChecker, ());
+   ASSERT(m_router != nullptr, ());
+ 
+@@ -685,6 +694,18 @@
+   return false;
+ }
+ 
++bool RoutingSession::SelectCb6Choice(size_t index, int policy)
++{
++  CHECK_THREAD_CHECKER(m_threadChecker, ());
++  if (m_isFollowing || IsBuilding() || IsFinished() || index >= m_cb6Choices.size() ||
++      policy < 0 || policy > 3) return false;
++  auto candidate = m_cb6Choices[index];
++  if (!(candidate->GetCb6PolicyMask() & (1u << policy))) return false;
++  candidate->SetCb6Policy(policy);
++  AssignRoute(candidate, RouterResultCode::NoError);
++  return true;
++}
++
+ void RoutingSession::AssignRoute(std::shared_ptr<Route> const & route, RouterResultCode e)
+ {
+   CHECK_THREAD_CHECKER(m_threadChecker, ());
+--- a/libs/routing/routing_session.hpp
++++ b/libs/routing/routing_session.hpp
+@@ -165,6 +165,10 @@
+   /// protected by mutex in TrafficCache class.
+   void CopyTraffic(traffic::AllMwmTrafficInfo & trafficColoring) const override;
+ 
++  std::shared_ptr<Route> const & GetCb6SelectedRoute() const { return m_route; }
++  std::vector<std::shared_ptr<Route>> const & GetCb6Choices() const { return m_cb6Choices; }
++  bool SelectCb6Choice(size_t index, int policy);
++  void ClearCb6Choices() { m_cb6Choices.clear(); }
+   void AssignRouteForTesting(std::shared_ptr<Route> route, RouterResultCode e) { AssignRoute(route, e); }
+ 
+   bool IsSpeedCamLimitExceeded() const { return m_speedCameraManager.IsSpeedLimitExceeded(); }
+@@ -201,6 +205,7 @@
+ private:
+   std::unique_ptr<AsyncRouter> m_router;
+   std::shared_ptr<Route> m_route;
++  std::vector<std::shared_ptr<Route>> m_cb6Choices;
+   SessionState m_state;
+   bool m_isFollowing;
+   Checkpoints m_checkpoints;
