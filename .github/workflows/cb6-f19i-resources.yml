@@ -14,9 +14,16 @@ jobs:
       - name: Fetch fixed resources only
         run: |
           set -euo pipefail
-          mkdir resources
+          mkdir resources source
+          git -C source init
+          git -C source remote add origin https://github.com/comaps/comaps.git
+          git -C source fetch --depth=1 --filter=blob:none origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          test "$(git -C source rev-parse FETCH_HEAD)" = 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C source ls-tree -r --name-only FETCH_HEAD > tree.txt
           for f in classificator.txt countries.txt packed_polygons.bin types.txt; do
-            curl --fail --location --retry 2 "https://raw.githubusercontent.com/comaps/comaps/7113ccb5f086183f8884b2aa4e58c987466b6704/data/$f" -o "resources/$f"
+            p=$(grep -E "(^|/)$f$" tree.txt | grep -vE '(^|/)(test|tests|3party)/' | head -n1 || true)
+            test -n "$p" || { echo "Missing tracked resource: $f"; exit 1; }
+            git -C source show "FETCH_HEAD:$p" > "resources/$f"
             test -s "resources/$f"
             if head -c 80 "resources/$f" | grep -q 'git-lfs.github.com/spec'; then exit 1; fi
           done
