@@ -1,0 +1,80 @@
+--- a/libs/routing/index_router.cpp
++++ b/libs/routing/index_router.cpp
+@@ -1481,7 +1481,25 @@
+       if (cb6MembershipCache.size() < 8192) cb6MembershipCache.emplace(seg, value);
+       return value;
+     };
+-    double bestContinuous = 0.0;
++    // Compare the same score for retained and selected routes. A soft distance
++    // credit is capped by native route cost, preventing unlimited detours.
++    auto rank = [&](auto const & route) {
++      double run = 0.0, longest = 0.0;
++      std::set<Segment> seen;
++      for (auto seg : route.m_path)
++      {
++        if (!starter.ConvertToReal(seg) || !member(seg) || Cb6F10Paid(seg, m_dataSource) ||
++            !seen.insert(Cb6PhysicalRoad(seg)).second) { run = 0.0; continue; }
++        run += Cb6RoadMetres(starter, seg);
++        longest = std::max(longest, run);
++      }
++      double const cost = route.m_distance.GetIntegratedWeight();
++      return cost - std::min(cost * 0.20, longest / 30.0);
++    };
++    auto better = [&](auto const & a, auto const & b) {
++      if (!m_cb6PreferCertified) return a.m_distance < b.m_distance;
++      return rank(a) < rank(b);
++    };
+     auto const emit = [&](RoutingResult<Vertex, Weight> && candidate)
+     {
+       bool certified = false;
+@@ -1529,18 +1547,14 @@
+             }))
+         {
+           retainedCertified.push_back(RoutingResult<Vertex, Weight>(candidate));
+-          std::sort(retainedCertified.begin(), retainedCertified.end(), [](auto const & a, auto const & b) {
+-            return a.m_distance < b.m_distance;
+-          });
++          std::sort(retainedCertified.begin(), retainedCertified.end(), better);
+           if (retainedCertified.size() > 2) retainedCertified.resize(2);
+         }
+       }
+-      if (certified && !toll && (!accepted || (m_cb6PreferCertified ?
+-          (longest > bestContinuous || (longest == bestContinuous && candidate.m_distance < routingResult.m_distance)) :
+-          candidate.m_distance < routingResult.m_distance)))
++      if (certified && !toll && (!accepted || better(candidate, routingResult)))
+       {
+         LOG(LINFO, ("F08D improved certified route weight:", candidate.m_distance));
+-        bestContinuous = longest;
++        LOG(LINFO, ("F19H continuous free metres", longest));
+         routingResult = std::move(candidate);
+         accepted = true;
+       }
+@@ -1620,6 +1634,28 @@
+     }
+     LOG(LINFO, ("F19D scoped certified regions", certifiedRegions.size(), "loaded targets", targets.size()));
+     std::sort(targets.begin(), targets.end());
++    // Prefer endpoints of connected certified corridors, rather than many
++    // adjacent interior segments of the same feature. Native graph adjacency
++    // preserves direction and cross-MWM connections.
++    std::set<Segment> eligible;
++    for (auto const & item : targets) eligible.insert(item.second);
++    std::vector<std::pair<double, Segment>> boundaries;
++    for (auto const & item : targets)
++    {
++      if (delegate.GetCancellable().IsCancelled()) return RouterResultCode::Cancelled;
++      if (std::chrono::steady_clock::now() >= phaseDeadline) break;
++      IndexGraphStarter::EdgeListT in, out;
++      starter.GetIngoingEdgesList({item.second, Weight(0.0)}, in);
++      starter.GetOutgoingEdgesList({item.second, Weight(0.0)}, out);
++      auto connected = [&](auto const & edges) {
++        return std::any_of(edges.begin(), edges.end(), [&](auto const & edge) {
++          return eligible.count(edge.GetTarget()) != 0;
++        });
++      };
++      if (!connected(in) || !connected(out)) boundaries.push_back(item);
++    }
++    boundaries.insert(boundaries.end(), targets.begin(), targets.end());
++    targets.swap(boundaries);
+     std::set<Segment> tried;
+     std::set<Segment> covered;
+     for (auto const & item : targets)
