@@ -1,0 +1,57 @@
+--- a/libs/routing/index_graph.cpp
++++ b/libs/routing/index_graph.cpp
+@@ -307,20 +307,20 @@
+   if (!road.IsValid())
+     return;
+ 
+-  if (!road.SuitableForOptions(m_avoidRoutingOptions))
+-    return;
+-
+   bool const bidirectional = !road.IsOneWay();
+   auto const pointId = rp.GetPointId();
++  auto const offer = [&](uint32_t segmentIdx, bool forward)
++  {
++    Segment const candidate(numMwmId, rp.GetFeatureId(), segmentIdx, forward);
++    if (Cb6SuitableForOptions(candidate))
++      children.push_back(candidate);
++  };
+ 
+   if ((isOutgoing || bidirectional) && pointId + 1 < road.GetPointsCount())
+-    children.emplace_back(numMwmId, rp.GetFeatureId(), pointId, isOutgoing);
++    offer(pointId, isOutgoing);
+ 
+   if ((!isOutgoing || bidirectional) && pointId > 0)
+-    children.emplace_back(numMwmId, rp.GetFeatureId(), pointId - 1, !isOutgoing);
+-  children.erase(std::remove_if(children.begin(), children.end(), [&](Segment const & candidate) {
+-    return m_avoidRoutingOptions.Has(RoutingOptions::Option::Toll) && cb6::F10Contains(cb6::kF10Paid, candidate, m_cb6FareRegion);
+-  }), children.end());
++    offer(pointId - 1, !isOutgoing);
+ }
+ 
+ void IndexGraph::GetSegmentCandidateForJoint(Segment const & parent, bool isOutgoing, SegmentListT & children) const
+@@ -380,21 +380,21 @@
+ 
+ 
+     // A joint may contain more than its first segment: validate every direction before adding weights.
+-    bool cb6PaidJoint = false;
++    bool cb6RejectedJoint = false;
+     auto cb6Probe = firstChild;
+     auto cb6Position = currentPointId;
+     do
+     {
+-      if (m_avoidRoutingOptions.Has(RoutingOptions::Option::Toll) && cb6::F10Contains(cb6::kF10Paid, cb6Probe, m_cb6FareRegion))
++      if (!Cb6SuitableForOptions(cb6Probe))
+       {
+-        cb6PaidJoint = true;
++        cb6RejectedJoint = true;
+         break;
+       }
+       cb6Probe.Next(currentPointId < lastPointId);
+       cb6Position = increment(cb6Position);
+     }
+     while (cb6Position != lastPointId);
+-    if (cb6PaidJoint) continue;
++    if (cb6RejectedJoint) continue;
+ 
+     RouteWeight summaryWeight;
+     // Check current JointSegment for bad road access between segments.
