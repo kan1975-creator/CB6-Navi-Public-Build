@@ -20,18 +20,25 @@ jobs:
           git -C source fetch --depth=1 --filter=blob:none origin 7113ccb5f086183f8884b2aa4e58c987466b6704
           test "$(git -C source rev-parse FETCH_HEAD)" = 7113ccb5f086183f8884b2aa4e58c987466b6704
           git -C source ls-tree -r --name-only FETCH_HEAD > tree.txt
+          git -C source ls-tree -r FETCH_HEAD > resources/tree-manifest.txt
+          missing=0
           for f in classificator.txt countries.txt packed_polygons.bin types.txt; do
-            p="data/$f"
-            mode=$(git -C source ls-tree FETCH_HEAD -- "$p" | cut -d" " -f1)
-            test "$mode" = 100644 || test "$mode" = 100755
-            test -n "$p" || { echo "Missing tracked resource: $f"; exit 1; }
+            echo "Candidates for $f:"
+            awk -v f="$f" '$NF ~ ("/" f "$") {print}' resources/tree-manifest.txt
+            p=$(awk -v f="$f" '$1 ~ /^100(644|755)$/ && $NF ~ ("/" f "$") && $NF !~ /(^|\/)(tests?|3party)\// {print $NF}' resources/tree-manifest.txt | head -n1 || true)
+            if [[ -z "$p" ]]; then echo "No regular tracked file: $f"; missing=1; continue; fi
             git -C source show "FETCH_HEAD:$p" > "resources/$f"
-            test "$(wc -c < "resources/$f")" -gt 1024
-            if head -c 80 "resources/$f" | grep -q 'git-lfs.github.com/spec'; then exit 1; fi
+            echo "$p $(wc -c < "resources/$f") bytes"
+            if [[ $(wc -c < "resources/$f") -le 1024 ]] || head -c 80 "resources/$f" | grep -q 'git-lfs.github.com/spec'; then
+              rm "resources/$f"; missing=1
+            fi
           done
+          echo "$missing" > resources/MISSING_FLAG
           (cd resources && sha256sum * > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: CB6_F19I_FIXED_RESOURCES
           path: resources/
           if-no-files-found: error
+      - name: Require all four actual resources
+        run: test "$(cat resources/MISSING_FLAG)" = 0
