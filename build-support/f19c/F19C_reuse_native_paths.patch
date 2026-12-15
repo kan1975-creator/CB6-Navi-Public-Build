@@ -1,3 +1,45 @@
+--- a/android/app/src/main/java/app/organicmaps/MwmActivity.java
++++ b/android/app/src/main/java/app/organicmaps/MwmActivity.java
+@@ -2095,7 +2095,7 @@
+   @androidx.annotation.Keep
+   private static native boolean nativeCb6UnknownFare();
+ 
+-  private android.widget.LinearLayout mCb6ChoicePanel;
++  private android.view.View mCb6ChoicePanel;
+ 
+   private void clearCb6ChoicePanel()
+   {
+@@ -2147,7 +2147,8 @@
+           String ic = f[7].isEmpty() ? "IC/JCT情報なし" : f[7];
+           String toll = "1".equals(f[5]) ? "料金未確認区間あり" : "有料回避";
+           b.setText(String.format(java.util.Locale.JAPAN, "%s%s  %.1fkm・%d分\n%s / %s",
+-              selected ? "● " : "", labels[policy], Double.parseDouble(f[3])/1000.0,
++              selected ? "● " : "", policy == 3 && "1".equals(f[6]) ? "無料高速別候補" : labels[policy],
++              Double.parseDouble(f[3])/1000.0,
+               Math.round(Double.parseDouble(f[4])/60.0), toll, ic));
+           b.setTextColor(colors[index]);
+           b.setOnClickListener(v -> app.organicmaps.sdk.Framework.nativeCb6SelectChoice(index, policy));
+@@ -2161,12 +2162,17 @@
+     note.setTextColor(0xff303030);
+     panel.addView(note);
+     float density = getResources().getDisplayMetrics().density;
++    android.widget.ScrollView scroll = new android.widget.ScrollView(this);
++    scroll.setFillViewport(false);
++    scroll.addView(panel, new android.widget.ScrollView.LayoutParams(-1, -2));
++    int screenHeight = getResources().getDisplayMetrics().heightPixels;
++    int maxHeight = Math.max((int)(120*density), Math.min((int)(280*density), screenHeight / 2));
+     android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
+-        (int)(260*density), -2, android.view.Gravity.TOP | android.view.Gravity.END);
++        (int)(260*density), maxHeight, android.view.Gravity.TOP | android.view.Gravity.END);
+     lp.topMargin = (int)(96*density);
+     lp.rightMargin = (int)(12*density);
+-    content.addView(panel, lp);
+-    mCb6ChoicePanel = panel;
++    content.addView(scroll, lp);
++    mCb6ChoicePanel = scroll;
+   }
+ 
+   @Override
 --- a/libs/map/routing_manager.cpp
 +++ b/libs/map/routing_manager.cpp
 @@ -442,6 +442,8 @@
@@ -9,7 +51,42 @@
      routeRect.Scale(kRouteScaleMultiplier);
      m_drapeEngine.SafeCall(&df::DrapeEngine::SetModelViewRect, routeRect, true /* applyRotation */, -1 /* zoom */,
                             true /* isAnim */, true /* useVisibleViewport */);
-@@ -895,7 +897,9 @@
+@@ -863,14 +865,30 @@
+ 
+ std::string Cb6IcSummary(Route const & route)
+ {
++  auto const & segments = route.GetRouteSegments();
++  auto const motorway = [&](size_t i) {
++    return segments[i].GetRoadTypes().Has(RoutingOptions::Option::Motorway);
++  };
+   std::vector<std::string> refs;
+-  for (auto const & seg : route.GetRouteSegments())
+-  {
+-    auto const & name = seg.GetRoadNameInfo();
+-    if (!name.m_isLink) continue;
++  auto addLink = [&](size_t i) {
++    auto const & name = segments[i].GetRoadNameInfo();
++    if (!name.m_isLink) return;
+     auto value = name.m_junction_ref;
+     if (value.empty()) value = name.m_name;
+     if (!value.empty() && (refs.empty() || refs.back() != value)) refs.push_back(value);
++  };
++  for (size_t i = 0; i < segments.size(); ++i)
++  {
++    if (!motorway(i)) continue;
++    bool const entry = i == 0 || !motorway(i - 1);
++    bool const exit = i + 1 == segments.size() || !motorway(i + 1);
++    if (entry)
++    {
++      size_t const begin = i > 8 ? i - 8 : 0;
++      for (size_t j = begin; j <= i; ++j) addLink(j);
++    }
++    if (exit)
++      for (size_t j = i; j < std::min(i + 9, segments.size()); ++j) addLink(j);
+   }
+   if (refs.empty()) return "";
+   return refs.size() == 1 ? refs.front() : refs.front() + " / " + refs.back();
+@@ -895,7 +913,9 @@
        auto ic = Cb6IcSummary(*c);
        std::replace(ic.begin(), ic.end(), '\t', ' ');
        rows.push_back(std::to_string(policy) + "\t" + std::to_string(i) + "\t" +
@@ -20,7 +97,7 @@
            std::to_string(c->GetTotalDistanceMeters()) + "\t" +
            std::to_string(c->GetTotalTimeSec()) + "\t" +
            (c->HasCb6UnknownFare() ? "1" : "0") + "\t" +
-@@ -947,7 +951,11 @@
+@@ -947,7 +967,11 @@
      else if (selected < choices.size() && std::abs(distance-best)<=1.0) ambiguous=true;
    }
    if (ambiguous || selected == choices.size()) return false;
