@@ -1,0 +1,32 @@
+{
+  "run": 49488473129,
+  "artifact": 16855990594,
+  "workflow_commit": "f4469487c7db0c801c21887f6fb861e041603001",
+  "archive_sha256": "351557ff335e46e5cee1817a6ab6f8c0430401aca61b37910bf2e101bdacca51",
+  "apk": "CB6_Navi_F19G_ARM64_signed.apk",
+  "bytes": 157032742,
+  "sha256": "16d539597b3273d7d89292e24368dd27c780ab69e01835f85938035a21960d2b",
+  "certificate_sha256": "0cccc7c349bcc0005f53aa1a58f42b1c8ec6a387513f7c33576390842eac301a",
+  "package": "jp.cb6.navi",
+  "versionCode": "26090601",
+  "versionName": "2026.09.06-1",
+  "abi": "arm64-v8a",
+  "product_mode1": "ON",
+  "F19C_source_artifact": 16846912706,
+  "F19C_source_sha256": "a9dbaf4765796dd0d2a05fe98c253e843514dbb0dba9f00606842df47d8969ca",
+  "linked_F19C_JNI": "PASS",
+  "actual_full_product_compile_and_link": "PASS",
+  "new_apk_asset_preservation": "PASS",
+  "inherited_asset_count": 211,
+  "APK_signature": "PASS",
+  "device_acceptance": "NOT_RUN",
+  "inherited_F19C_artifacts": [
+    16846912706,
+    16841092847,
+    16842930073,
+    16843190553
+  ],
+  "f14_artifact": 16752542197,
+  "previous_APK_artifact": 16307812209,
+  "build_exit": 0
+}
