@@ -21,10 +21,12 @@ jobs:
           test "$(git -C source rev-parse FETCH_HEAD)" = 7113ccb5f086183f8884b2aa4e58c987466b6704
           git -C source ls-tree -r --name-only FETCH_HEAD > tree.txt
           for f in classificator.txt countries.txt packed_polygons.bin types.txt; do
-            p=$(grep -E "(^|/)$f$" tree.txt | grep -vE '(^|/)(test|tests|3party)/' | head -n1 || true)
+            p="data/$f"
+            mode=$(git -C source ls-tree FETCH_HEAD -- "$p" | cut -d" " -f1)
+            test "$mode" = 100644 || test "$mode" = 100755
             test -n "$p" || { echo "Missing tracked resource: $f"; exit 1; }
             git -C source show "FETCH_HEAD:$p" > "resources/$f"
-            test -s "resources/$f"
+            test "$(wc -c < "resources/$f")" -gt 1024
             if head -c 80 "resources/$f" | grep -q 'git-lfs.github.com/spec'; then exit 1; fi
           done
           (cd resources && sha256sum * > SHA256SUMS)
