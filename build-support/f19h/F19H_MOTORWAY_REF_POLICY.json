@@ -1,0 +1,255 @@
+{
+  "scope": "read-only aggregate evidence, not a road-key index or legal speed designation",
+  "version": 261101,
+  "qualification": "exact region + full nonempty reference + motorway, >=5 explicit features, every forward/back numeric speed equal, at least one missing; estimate ceiling only; no speeds raised",
+  "total_motorway_features": 3537,
+  "missing": 1466,
+  "eligible_groups": [
+    {
+      "region": "Japan_Hokkaido Region_East",
+      "ref": "E38;38;JP:E/E38;E44",
+      "kmh": 70,
+      "explicit": 6,
+      "missing": 28
+    },
+    {
+      "region": "Japan_Hokkaido Region_North",
+      "ref": "E5;40;JP:national/40",
+      "kmh": 100,
+      "explicit": 22,
+      "missing": 27
+    },
+    {
+      "region": "Japan_Hokkaido Region_North",
+      "ref": "E61;39",
+      "kmh": 70,
+      "explicit": 25,
+      "missing": 1
+    },
+    {
+      "region": "Japan_Hokkaido Region_North",
+      "ref": "E61;39;E61",
+      "kmh": 70,
+      "explicit": 45,
+      "missing": 4
+    },
+    {
+      "region": "Japan_Hokkaido Region_Sapporo",
+      "ref": "E38",
+      "kmh": 80,
+      "explicit": 7,
+      "missing": 150
+    },
+    {
+      "region": "Japan_Hokkaido Region_Sapporo",
+      "ref": "E62;233;JP:E/E62",
+      "kmh": 70,
+      "explicit": 60,
+      "missing": 132
+    },
+    {
+      "region": "Japan_Hokkaido Region_West",
+      "ref": "E59;228;JP:E/E59",
+      "kmh": 70,
+      "explicit": 94,
+      "missing": 1
+    },
+    {
+      "region": "Japan_Hokkaido Region_West",
+      "ref": "E5;5;JP:E/E5",
+      "kmh": 80,
+      "explicit": 41,
+      "missing": 10
+    }
+  ],
+  "unqualified_groups": [
+    {
+      "region": "Japan_Hokkaido Region_East",
+      "ref": "E38",
+      "explicit": 124,
+      "missing": 167,
+      "values": [
+        "70.0",
+        "80.0"
+      ]
+    },
+    {
+      "region": "Japan_Hokkaido Region_East",
+      "ref": "E44;44;JP:E/E38;E44",
+      "explicit": 0,
+      "missing": 15,
+      "values": []
+    },
+    {
+      "region": "Japan_Hokkaido Region_East",
+      "ref": "E60;236",
+      "explicit": 0,
+      "missing": 2,
+      "values": []
+    },
+    {
+      "region": "Japan_Hokkaido Region_East",
+      "ref": "E60;236;E60",
+      "explicit": 0,
+      "missing": 194,
+      "values": []
+    },
+    {
+      "region": "Japan_Hokkaido Region_East",
+      "ref": "E61",
+      "explicit": 0,
+      "missing": 22,
+      "values": []
+    },
+    {
+      "region": "Japan_Hokkaido Region_North",
+      "ref": "",
+      "explicit": 0,
+      "missing": 1,
+      "values": []
+    },
+    {
+      "region": "Japan_Hokkaido Region_North",
+      "ref": "E38",
+      "explicit": 0,
+      "missing": 99,
+      "values": []
+    },
+    {
+      "region": "Japan_Hokkaido Region_North",
+      "ref": "E39;450;JP:national/450",
+      "explicit": 89,
+      "missing": 208,
+      "values": [
+        "70.0",
+        "80.0"
+      ]
+    },
+    {
+      "region": "Japan_Hokkaido Region_North",
+      "ref": "E5",
+      "explicit": 124,
+      "missing": 2,
+      "values": [
+        "70.0",
+        "80.0"
+      ]
+    },
+    {
+      "region": "Japan_Hokkaido Region_North",
+      "ref": "E5;40;JP:E/E5",
+      "explicit": 0,
+      "missing": 109,
+      "values": []
+    },
+    {
+      "region": "Japan_Hokkaido Region_North",
+      "ref": "E61",
+      "explicit": 0,
+      "missing": 78,
+      "values": []
+    },
+    {
+      "region": "Japan_Hokkaido Region_North",
+      "ref": "JP:national/38",
+      "explicit": 0,
+      "missing": 42,
+      "values": []
+    },
+    {
+      "region": "Japan_Hokkaido Region_Sapporo",
+      "ref": "",
+      "explicit": 0,
+      "missing": 1,
+      "values": []
+    },
+    {
+      "region": "Japan_Hokkaido Region_Sapporo",
+      "ref": "E5",
+      "explicit": 505,
+      "missing": 2,
+      "values": [
+        "100.0",
+        "40.0",
+        "80.0"
+      ]
+    },
+    {
+      "region": "Japan_Hokkaido Region_Sapporo",
+      "ref": "E63;235",
+      "explicit": 0,
+      "missing": 2,
+      "values": []
+    },
+    {
+      "region": "Japan_Hokkaido Region_Sapporo",
+      "ref": "E63;235;E63",
+      "explicit": 87,
+      "missing": 65,
+      "values": [
+        "100.0",
+        "70.0"
+      ]
+    },
+    {
+      "region": "Japan_Hokkaido Region_West",
+      "ref": "",
+      "explicit": 0,
+      "missing": 1,
+      "values": []
+    },
+    {
+      "region": "Japan_Hokkaido Region_West",
+      "ref": "36;235;JP:national/235",
+      "explicit": 0,
+      "missing": 17,
+      "values": []
+    },
+    {
+      "region": "Japan_Hokkaido Region_West",
+      "ref": "E5",
+      "explicit": 554,
+      "missing": 11,
+      "values": [
+        "100.0",
+        "70.0",
+        "80.0"
+      ]
+    },
+    {
+      "region": "Japan_Hokkaido Region_West",
+      "ref": "E59;228;JP:national/278",
+      "explicit": 0,
+      "missing": 9,
+      "values": []
+    },
+    {
+      "region": "Japan_Hokkaido Region_West",
+      "ref": "E5A",
+      "explicit": 0,
+      "missing": 2,
+      "values": []
+    },
+    {
+      "region": "Japan_Hokkaido Region_West",
+      "ref": "E5A;5;E5A",
+      "explicit": 0,
+      "missing": 13,
+      "values": []
+    },
+    {
+      "region": "Japan_Hokkaido Region_West",
+      "ref": "JP:national/278",
+      "explicit": 0,
+      "missing": 51,
+      "values": []
+    }
+  ],
+  "eligible_missing_features": 353,
+  "unqualified_missing_features": 1113,
+  "corridor_eligible_direction_keys": 444,
+  "official_source": [
+    "https://wwwtb.mlit.go.jp/hokkaido/content/000174485.pdf",
+    "https://www.hkd.mlit.go.jp/rm/release/dfvnau0000007bdq-att/dfvnau0000008lwy.pdf"
+  ]
+}
