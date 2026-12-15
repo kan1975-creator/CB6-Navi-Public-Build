@@ -92,35 +92,6 @@ jobs:
         run: |
           python3 handoff/build-support/f19i/instrument_native.py comaps
           sed -i '1i #define CB6_F19I_DIAGNOSTIC 1' comaps/libs/routing/geometry.cpp comaps/libs/routing/edge_estimator.cpp
-      - name: Compile changed diagnostic sources for Android ARM64
-        run: |
-          set -euo pipefail
-          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
-          fi
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          cp f14/compile-arm-mode1.sh .
-          bash -x compile-arm-mode1.sh libs/routing/geometry.cpp 2>&1 | tee arm64/compile.log
-          cp deliver/objects/geometry.o arm64/F19H_geometry_arm64.o
-          bash -x compile-arm-mode1.sh libs/routing/edge_estimator.cpp 2>&1 | tee arm64/edge-compile.log
-          cp deliver/objects/edge_estimator.o arm64/F19I_edge_estimator_arm64.o
-          cp comaps/libs/routing/{geometry,edge_estimator}.cpp arm64/
-          readelf -h arm64/F19I_edge_estimator_arm64.o | grep AArch64
-          readelf -h arm64/F19H_geometry_arm64.o | tee arm64/elf.txt
-          grep -q AArch64 arm64/elf.txt
-          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -C arm64/F19H_geometry_arm64.o > symbols.txt
-          grep -E 'Cb6MotorwaySpeedCap\(|Cb6RoadSpeed\(|RoadGeometry::Load\(' symbols.txt > arm64/symbols.txt
-          grep -q 'Cb6MotorwaySpeedCap(' arm64/symbols.txt
-          grep -q 'Cb6RoadSpeed(' arm64/symbols.txt
-          (cd arm64 && sha256sum F19H_geometry_arm64.o F19I_edge_estimator_arm64.o geometry.cpp edge_estimator.cpp F19H_motorway_ref_speed.patch > SHA256SUMS)
-          echo 'PASS: diagnostic geometry and edge estimator Android ARM64, no APK or existing-test repeats.' | tee arm64/RESULT.txt
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: CB6_F19I_DIAGNOSTIC_ARM64
-          path: arm64/
-          if-no-files-found: error
-          retention-days: 90
       - name: Host-only compiler dependencies for corrected route replay
         run: |
           set -euo pipefail
@@ -152,6 +123,8 @@ jobs:
           #include <set>
           #include <iomanip>
           #include <fstream>
+          #include <iterator>
+          #include <stdexcept>
           
           int main(int argc, char **argv) {
             // map-directory, resource-directory, private-settings/output-directory,
@@ -162,7 +135,12 @@ jobs:
             GetPlatform().SetResourceDir(fs::absolute(argv[2]).string()+"/");
             GetPlatform().SetWritableDirForTests(dir.string()+"/");
             GetPlatform().SetSettingsDir(dir.string()+"/");
-            classificator::Load();
+            auto readResource=[&](char const * name) {
+              std::ifstream in(fs::path(argv[2])/name,std::ios::binary);
+              if(!in) throw std::runtime_error(std::string("Missing resource: ")+name);
+              return std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>());
+            };
+            classificator::LoadTypes(readResource("classificator.txt"),readResource("types.txt"));
             auto info=storage::CountryInfoReader::CreateCountryInfoGetter(GetPlatform());
             if(!info) return 3;
             FrozenDataSource ds;
@@ -237,12 +215,12 @@ jobs:
           while read -r f; do cp -L "$f" out/portable/lib/; done < <(ldd native-build/f19h_exit_trace | grep -oE '/[^ ]+\.so[^ ]*' | sort -u)
           cp replay.cpp out/
           cp arm64/INHERITED.txt out/
-          printf '%s\n' 'Host link success; execute only new corrected cases locally on already saved MWM/resources. No MWM/index is downloaded, rebuilt or uploaded.' > out/RESULT.txt
+          printf '%s\n' 'Host link success; types-only initialization; runtime suitability requires new local route diagnostic. No MWM/index is downloaded, rebuilt or uploaded.' > out/RESULT.txt
           sha256sum out/portable/f19h_exit_trace > out/HOST_SHA256
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: CB6_F19I_DIAGNOSTIC_HOST
+          name: CB6_F19I_TYPES_ONLY_HOST
           path: out/
           if-no-files-found: error
           retention-days: 90
