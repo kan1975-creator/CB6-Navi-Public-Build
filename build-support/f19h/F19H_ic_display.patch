@@ -1,0 +1,15 @@
+--- a/libs/map/routing_manager.cpp
++++ b/libs/map/routing_manager.cpp
+@@ -939,8 +939,11 @@
+   auto addLink = [&](size_t i) {
+     auto const & name = segments[i].GetRoadNameInfo();
+     if (!name.m_isLink) return;
+-    auto value = name.m_junction_ref;
+-    if (value.empty()) value = name.m_name;
++    // Prefer the mapped name; a junction reference alone is not an IC name.
++    auto value = name.m_name;
++    if (value.empty() && !name.m_junction_ref.empty())
++      value = "IC/JCT ref " + name.m_junction_ref;
+     if (!value.empty() && (refs.empty() || refs.back() != value)) refs.push_back(value);
+   };
+   for (size_t i = 0; i < segments.size(); ++i)
