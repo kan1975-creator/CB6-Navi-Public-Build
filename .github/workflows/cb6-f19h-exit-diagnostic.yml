@@ -196,6 +196,7 @@ jobs:
           add_executable(f19h_exit_trace "$PWD/replay.cpp")
           target_link_libraries(f19h_exit_trace PRIVATE routing storage)
           EOF
+          (cd comaps && ./tools/unix/generate_desktop_ui_strings.sh)
           cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
           cmake --build native-build --target f19h_exit_trace --parallel 3
           # Use the same proven host-only drawing rules provisioning as F07B.
