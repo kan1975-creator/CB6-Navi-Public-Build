@@ -1,0 +1,224 @@
+--- a/libs/map/routing_manager.cpp
++++ b/libs/map/routing_manager.cpp
+@@ -442,6 +442,8 @@
+   if (route.IsValid() && route.GetSubrouteCount() < 2 && m_currentRouterType != routing::RouterType::Ruler)
+   {
+     m2::RectD routeRect = route.GetPoly().GetLimitRect();
++    for (auto const & choice : m_routingSession.GetCb6Choices())
++      routeRect.Add(choice->GetPoly().GetLimitRect());
+     routeRect.Scale(kRouteScaleMultiplier);
+     m_drapeEngine.SafeCall(&df::DrapeEngine::SetModelViewRect, routeRect, true /* applyRotation */, -1 /* zoom */,
+                            true /* isAnim */, true /* useVisibleViewport */);
+@@ -895,7 +897,9 @@
+       auto ic = Cb6IcSummary(*c);
+       std::replace(ic.begin(), ic.end(), '\t', ' ');
+       rows.push_back(std::to_string(policy) + "\t" + std::to_string(i) + "\t" +
+-          (c == selected && c->GetCb6Policy() == policy ? "1" : "0") + "\t" +
++          (c == selected && (c->GetCb6Policy() == policy ||
++               (policy == 3 && c->HasCb6CertifiedFree() && c->GetCb6Policy() == 1 &&
++                !(c->GetCb6PolicyMask() & 2u))) ? "1" : "0") + "\t" +
+           std::to_string(c->GetTotalDistanceMeters()) + "\t" +
+           std::to_string(c->GetTotalTimeSec()) + "\t" +
+           (c->HasCb6UnknownFare() ? "1" : "0") + "\t" +
+@@ -947,7 +951,11 @@
+     else if (selected < choices.size() && std::abs(distance-best)<=1.0) ambiguous=true;
+   }
+   if (ambiguous || selected == choices.size()) return false;
+-  return SelectCb6Choice(selected, choices[selected]->GetCb6Policy());
++  int policy = choices[selected]->GetCb6Policy();
++  if (!(choices[selected]->GetCb6PolicyMask() & (1u << policy)))
++    for (int p = 0; p <= 3; ++p)
++      if (choices[selected]->GetCb6PolicyMask() & (1u << p)) { policy = p; break; }
++  return SelectCb6Choice(selected, policy);
+ }
+ 
+ bool RoutingManager::InsertRoute(Route const & route)
+--- a/libs/routing/index_router.cpp
++++ b/libs/routing/index_router.cpp
+@@ -754,6 +754,26 @@
+         !m_guides.IsActive())
+     {
+       std::vector<std::shared_ptr<Route>> candidates;
++      std::vector<std::shared_ptr<Route>> extras;
++      auto const promote = [&](std::shared_ptr<Route> candidate, int policy)
++      {
++        candidate->AddCb6Policy(policy);
++        for (auto const & existing : candidates)
++          if (candidate->Cb6SameDirectedPath(*existing))
++          {
++            existing->AddCb6Policy(policy);
++            for (int p = 0; p <= 3; ++p)
++              if (candidate->GetCb6PolicyMask() & (1u << p)) existing->AddCb6Policy(p);
++            return;
++          }
++        if (candidates.size() < 3) candidates.push_back(std::move(candidate));
++      };
++      auto const hasPolicy = [&](int policy)
++      {
++        return std::any_of(candidates.begin(), candidates.end(), [policy](auto const & c) {
++          return (c->GetCb6PolicyMask() & (1u << policy)) != 0;
++        });
++      };
+       auto const tryPolicy = [&](int policy)
+       {
+         if (delegate.GetCancellable().IsCancelled()) return;
+@@ -761,19 +781,20 @@
+         candidate->SetCb6Policy(policy);
+         auto const result = CalculateRoute(checkpoints, startDirection, false, delegate, *candidate);
+         if (result != RouterResultCode::NoError || !candidate->IsValid()) return;
+-        for (auto const & existing : candidates)
+-          if (candidate->Cb6SameDirectedPath(*existing))
+-          {
+-            existing->AddCb6Policy(policy);
+-            return;
+-          }
+-        candidate->AddCb6Policy(policy);
+-        candidates.push_back(std::move(candidate));
++        auto retained = candidate->TakeCb6Alternatives();
++        promote(std::move(candidate), policy);
++        for (auto & choice : retained)
++          if (choice->GetCb6Policy() == 1) promote(std::move(choice), 1);
++          else extras.push_back(std::move(choice));
+       };
+       tryPolicy(0);
+-      tryPolicy(1);
++      if (!hasPolicy(1)) tryPolicy(1);
+       tryPolicy(2);
+-      if (candidates.size() < 3) tryPolicy(3);
++      // Prefer already-computed, fully reconstructed native candidates to
++      // another search. Only then use the bounded ordinary alternate search.
++      for (auto & choice : extras)
++        if (candidates.size() < 3) promote(std::move(choice), 3);
++      if (candidates.size() < 3 && !hasPolicy(3)) tryPolicy(3);
+       if (delegate.GetCancellable().IsCancelled()) return RouterResultCode::Cancelled;
+       if (candidates.empty()) return RouterResultCode::RouteNotFound;
+       route = std::move(*candidates.front());
+@@ -989,6 +1010,10 @@
+                                                RouterDelegate const & delegate, Route & route)
+ {
+   m_lastRoute.reset();
++  m_cb6RetainedPaths.clear();
++  m_cb6CaptureAlternatives = route.GetCb6Policy() == 0 &&
++      checkpoints.GetNumSubroutes() == 1 && checkpoints.GetPassedIdx() == 0 && !m_guides.IsActive();
++  SCOPE_GUARD(cb6CaptureReset, [&] { m_cb6CaptureAlternatives = false; m_cb6RetainedPaths.clear(); });
+   // MwmId used for guides segments in RedressRoute().
+   NumMwmId guidesMwmId = kFakeNumMwmId;
+ 
+@@ -1133,6 +1158,57 @@
+   if (redressResult != RouterResultCode::NoError)
+     return redressResult;
+ 
++  // Redress retained candidates while the original native graph and fake
++  // endpoint IDs are still alive. Never splice or invent a route geometry.
++  if (m_cb6CaptureAlternatives && !m_cb6RetainedPaths.empty())
++  {
++    std::vector<std::shared_ptr<Route>> choices;
++    for (auto const & [policy, path] : m_cb6RetainedPaths)
++    {
++      if (delegate.GetCancellable().IsCancelled()) return RouterResultCode::Cancelled;
++      if (path == segments)
++      {
++        route.AddCb6Policy(policy);
++        continue;
++      }
++      if (path.empty() || Cb6ValidateRouteHistory(path, *starter, delegate.GetCancellable()) != RouterResultCode::NoError)
++        continue;
++      auto choice = std::make_shared<Route>(route.GetRouterId(), route.GetCb6RouteId());
++      choice->SetCb6Policy(policy);
++      choice->SetCurrentSubrouteIdx(0);
++      choice->SetSubroteAttrs(std::vector<Route::SubrouteAttrs>{
++          Route::SubrouteAttrs(starter->GetStartJunction().ToPointWithAltitude(),
++              starter->GetFinishJunction().ToPointWithAltitude(), 0, path.size())});
++      auto const status = RedressRoute(path, delegate.GetCancellable(), *starter, *choice);
++      if (status == RouterResultCode::Cancelled) return status;
++      if (status != RouterResultCode::NoError || !choice->IsValid()) continue;
++      bool certified = false, forbidden = false;
++      for (auto const & rs : choice->GetRouteSegments())
++      {
++        auto const & seg = rs.GetSegment();
++        auto const types = rs.GetRoadTypes();
++        bool member = false;
++        if (seg.IsRealSegment() && types.Has(RoutingOptions::Option::Motorway))
++        {
++          auto const & handle = m_dataSource.GetHandle(seg.GetMwmId());
++          member = handle.IsAlive() && handle.GetInfo()->GetVersion() == 261101 &&
++              Cb6IsOfficialFreeMember(seg, handle.GetInfo()->GetCountryName());
++        }
++        certified |= member;
++        forbidden |= Cb6F10Paid(seg, m_dataSource) || (types.Has(RoutingOptions::Option::Toll) && !member);
++      }
++      if (!certified || forbidden) continue;
++      choice->SetCb6CertifiedFree(true);
++      choice->AddCb6Policy(policy);
++      if (!choice->Cb6SameDirectedPath(route))
++      {
++        LOG(LINFO, ("F19C retained native alternative redressed", policy, choice->GetTotalDistanceMeters()));
++        choices.push_back(std::move(choice));
++      }
++      else route.AddCb6Policy(policy);
++    }
++    route.SetCb6Alternatives(std::move(choices));
++  }
+   LOG(LINFO, ("Route length:", route.GetTotalDistanceMeters(), "meters. ETA:", route.GetTotalTimeSec(), "seconds."));
+ 
+   m_lastRoute = make_unique<SegmentedRoute>(checkpoints.GetStart(), checkpoints.GetFinish(), route.GetSubroutes());
+@@ -1251,6 +1327,7 @@
+     auto phaseDeadline = std::chrono::steady_clock::time_point::max();
+     bool fallbackAvailable = false;
+     RoutingResult<Vertex, Weight> fallback;
++    std::vector<RoutingResult<Vertex, Weight>> retainedCertified;
+     bool accepted = false;
+     bool historyCancelled = false;
+     RoutingResult<Vertex, Weight> seed;
+@@ -1310,6 +1387,19 @@
+       {
+         fallback = std::move(candidate);
+         fallbackAvailable = true;
++      }
++      if (m_cb6CaptureAlternatives && certified && !toll)
++      {
++        if (std::none_of(retainedCertified.begin(), retainedCertified.end(), [&](auto const & old) {
++              return old.m_path == candidate.m_path;
++            }))
++        {
++          retainedCertified.push_back(RoutingResult<Vertex, Weight>(candidate));
++          std::sort(retainedCertified.begin(), retainedCertified.end(), [](auto const & a, auto const & b) {
++            return a.m_distance < b.m_distance;
++          });
++          if (retainedCertified.size() > 2) retainedCertified.resize(2);
++        }
+       }
+       if (certified && !toll && (!accepted || candidate.m_distance < routingResult.m_distance))
+       {
+@@ -1444,6 +1534,9 @@
+       else
+         result = RouterResultCode::RouteNotFound;
+     }
++    if (m_cb6CaptureAlternatives && result == RouterResultCode::NoError)
++      for (size_t i = 0; i < retainedCertified.size(); ++i)
++        m_cb6RetainedPaths.emplace_back(i == 0 ? 1 : 3, std::move(retainedCertified[i].m_path));
+   }
+   else
+     result = FindPath<Vertex, Edge, Weight>(params, mwmIds, routingResult);
+--- a/libs/routing/index_router.hpp
++++ b/libs/routing/index_router.hpp
+@@ -268,6 +268,8 @@
+   std::vector<Segment> GetBestOutgoingSegments(m2::PointD const & checkpoint, WorldGraph & graph);
+ 
+   bool m_cb6PreferCertified = true;
++  bool m_cb6CaptureAlternatives = false;
++  std::vector<std::pair<int, std::vector<Segment>>> m_cb6RetainedPaths;
+   VehicleType m_vehicleType;
+   bool m_loadAltitudes;
+   std::string const m_name;
+--- a/libs/routing/routing_session.cpp
++++ b/libs/routing/routing_session.cpp
+@@ -701,7 +701,7 @@
+       policy < 0 || policy > 3) return false;
+   auto candidate = m_cb6Choices[index];
+   if (!(candidate->GetCb6PolicyMask() & (1u << policy))) return false;
+-  candidate->SetCb6Policy(policy);
++  candidate->SetCb6Policy(policy == 3 && candidate->HasCb6CertifiedFree() ? 1 : policy);
+   AssignRoute(candidate, RouterResultCode::NoError);
+   return true;
+ }
