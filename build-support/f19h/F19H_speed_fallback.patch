@@ -1,0 +1,95 @@
+--- a/libs/routing/geometry.cpp
++++ b/libs/routing/geometry.cpp
+@@ -22,6 +22,7 @@
+ 
+ #include "defines.hpp"
+ 
++#include <algorithm>
+ #include <string>
+ 
+ namespace routing
+@@ -72,10 +73,64 @@
+ public:
+   Maxspeeds m_maxSpeeds;
+   CityRoads m_cityRoads;
++  bool m_cb6HokkaidoSpeedFallback = false;
+ };
+ 
+ namespace
+ {
++// CB6 F19H: an unspecified speed on an ordinary Hokkaido road must not
++// acquire a global car-model high-speed estimate. This is an estimation
++// ceiling, never a new maxspeed tag, legal-speed assertion or fare rule.
++constexpr MaxspeedType kCb6UnspecifiedSurfaceSpeedCapKmPH = 60;
++
++bool Cb6HokkaidoSpeedRegion(std::string_view name)
++{
++  return name.starts_with("Japan_Hokkaido Region_");
++}
++
++bool Cb6OrdinarySpeedFallback(std::optional<HighwayType> type)
++{
++  if (!type)
++    return false;
++  switch (*type)
++  {
++  case HighwayType::HighwayMotorwayLink:
++  case HighwayType::HighwayTrunk:
++  case HighwayType::HighwayTrunkLink:
++  case HighwayType::HighwayPrimary:
++  case HighwayType::HighwayPrimaryLink:
++  case HighwayType::HighwaySecondary:
++  case HighwayType::HighwaySecondaryLink:
++  case HighwayType::HighwayTertiary:
++  case HighwayType::HighwayTertiaryLink:
++  case HighwayType::HighwayResidential:
++  case HighwayType::HighwayUnclassified:
++  case HighwayType::HighwayService:
++  case HighwayType::HighwayLivingStreet:
++  case HighwayType::HighwayRoad:
++  case HighwayType::HighwayTrack: return true;
++  default: return false; // Motorway mainlines, ferries, rail and non-road types unchanged.
++  }
++}
++
++SpeedKMpH Cb6RoadSpeed(VehicleModelInterface const & model, feature::TypesHolder const & types,
++                      SpeedParams const & params, std::optional<HighwayType> highwayType, bool hokkaido)
++{
++  auto const original = model.GetSpeed(types, params);
++  if (!hokkaido || params.m_maxspeed.IsValid() || !Cb6OrdinarySpeedFallback(highwayType) ||
++      params.m_defSpeedKmPH <= kCb6UnspecifiedSurfaceSpeedCapKmPH)
++    return original;
++
++  // Keep original surface factors and class/urban policies. Treat the cap
++  // as a fallback estimate only: never create/modify a saved maximum speed.
++  auto conservative = params;
++  conservative.m_defSpeedKmPH = kCb6UnspecifiedSurfaceSpeedCapKmPH;
++  auto const bounded = model.GetSpeed(types, conservative);
++  // The second model evaluation must never accelerate a slower road. Bicycle
++  // and pedestrian models ignore m_defSpeedKmPH, so they remain unchanged.
++  return {std::min(original.m_weight, bounded.m_weight), std::min(original.m_eta, bounded.m_eta)};
++}
++
+ class GeometryLoaderImpl final : public GeometryLoader
+ {
+ public:
+@@ -85,6 +140,7 @@
+     , m_altitudeLoader(*handle.GetValue())
+     , m_loadAltitudes(loadAltitudes)
+   {
++    m_attrsGetter.m_cb6HokkaidoSpeedFallback = Cb6HokkaidoSpeedRegion(handle.GetInfo()->GetCountryName());
+     m_attrsGetter.Load(handle.GetValue()->m_cont);
+   }
+ 
+@@ -186,9 +242,9 @@
+                      m_highwayType ? attrs.m_maxSpeeds.GetDefaultSpeed(m_inCity, *m_highwayType) : kInvalidSpeed,
+                      m_inCity);
+   params.m_forward = true;
+-  m_forwardSpeed = vehicleModel.GetSpeed(types, params);
++  m_forwardSpeed = Cb6RoadSpeed(vehicleModel, types, params, m_highwayType, attrs.m_cb6HokkaidoSpeedFallback);
+   params.m_forward = false;
+-  m_backwardSpeed = vehicleModel.GetSpeed(types, params);
++  m_backwardSpeed = Cb6RoadSpeed(vehicleModel, types, params, m_highwayType, attrs.m_cb6HokkaidoSpeedFallback);
+ 
+   auto const & optionsClassfier = RoutingOptionsClassifier::Instance();
+   for (uint32_t type : types)
