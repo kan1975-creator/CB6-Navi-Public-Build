@@ -185,8 +185,8 @@ jobs:
             route.SetCb6Policy(std::stoi(argv[4]));
             auto code=router.CalculateRoute(routing::Checkpoints(std::move(points)),m2::PointD::Zero(),false,delegate,route);
             std::ofstream result(dir/"route_summary.tsv"),segments(dir/"route_segments.tsv");
-            std::ofstream names(dir/"route_names.tsv");
-            names<<"route\tordinal\treal\tregion\tfeature\tsegment\tforward\tis_link\tname\tjunction_ref\tinterval_seconds\n";
+            std::ofstream routeNames(dir/"route_names.tsv");
+            routeNames<<"route\tordinal\treal\tregion\tfeature\tsegment\tforward\tis_link\tname\tjunction_ref\tinterval_seconds\n";
             result<<"route\tstatus\tvalid\tpolicy\tmask\tcertified\tmetres\tseconds\tsegments\n";
             segments<<"route\tordinal\tregion\tfeature\tsegment\tforward\troad_options\tcumulative_metres\tcumulative_seconds\tinterval_metres\tinterval_seconds\n";
             auto record=[&](std::string const & label, routing::Route const & current) {
@@ -203,7 +203,7 @@ jobs:
                 prevMetres=r.GetDistFromBeginningMeters(); prevSeconds=r.GetTimeFromBeginningSec();
                 auto const & ni=r.GetRoadNameInfo();
                 bool const real=s.IsRealSegment() && ids->ContainsFileForMwm(s.GetMwmId());
-                names<<label<<'\t'<<ordinal<<'\t'<<real<<'\t'
+                routeNames<<label<<'\t'<<ordinal<<'\t'<<real<<'\t'
                      <<(real?ids->GetFile(s.GetMwmId()).GetName():std::string())<<'\t'
                      <<s.GetFeatureId()<<'\t'<<s.GetSegmentIdx()<<'\t'<<s.IsForward()<<'\t'
                      <<ni.m_isLink<<'\t'<<std::quoted(ni.m_name)<<'\t'<<std::quoted(ni.m_junction_ref)<<'\t'
