@@ -1,0 +1,95 @@
+--- a/libs/routing/index_router.cpp
++++ b/libs/routing/index_router.cpp
+@@ -1317,8 +1317,8 @@
+ class Cb6DiverseOrdinaryGraph final : public AStarGraph<Segment, IndexGraphStarter::Edge, RouteWeight>
+ {
+ public:
+-  Cb6DiverseOrdinaryGraph(IndexGraphStarter & starter, std::set<Segment> const & blocked)
+-    : m_starter(starter), m_blocked(blocked) {}
++  Cb6DiverseOrdinaryGraph(IndexGraphStarter & starter, std::set<Segment> const & blocked, bool directed = false)
++    : m_starter(starter), m_blocked(blocked), m_directed(directed) {}
+   Weight HeuristicCostEstimate(Vertex const & a, Vertex const & b) override
+   { return m_starter.HeuristicCostEstimate(a, b); }
+   void GetOutgoingEdgesList(astar::VertexData<Vertex, Weight> const & v, EdgeListT & edges) override
+@@ -1339,13 +1339,14 @@
+     {
+       auto segment = edge.GetTarget();
+       if (m_starter.ConvertToReal(segment) && segment.IsRealSegment() &&
+-          m_blocked.count(Cb6PhysicalRoad(segment))) continue;
++          m_blocked.count(m_directed ? segment : Cb6PhysicalRoad(segment))) continue;
+       filtered.push_back(edge);
+     }
+     edges = std::move(filtered);
+   }
+   IndexGraphStarter & m_starter;
+   std::set<Segment> const & m_blocked;
++  bool const m_directed;
+ };
+ 
+ double Cb6RoadMetres(IndexGraphStarter & starter, Segment const & segment)
+@@ -1500,6 +1501,19 @@
+       if (!m_cb6PreferCertified) return a.m_distance < b.m_distance;
+       return rank(a) < rank(b);
+     };
++    // F19L: a certified out-and-back is not a through-highway candidate.
++    // Ordinary legal turnaround routes remain eligible as fallback.
++    auto const hasCertifiedReturn = [&](auto const & path) {
++      std::set<Segment> seen;
++      for (auto seg : path)
++      {
++        if (!starter.ConvertToReal(seg) || !seg.IsRealSegment()) continue;
++        if (seen.count(seg.GetReversed()) && (member(seg) || member(seg.GetReversed())))
++          return true;
++        seen.insert(seg);
++      }
++      return false;
++    };
+     auto const emit = [&](RoutingResult<Vertex, Weight> && candidate)
+     {
+       bool certified = false;
+@@ -1522,6 +1536,11 @@
+         continuous = member ? continuous + Cb6RoadMetres(starter, seg) : 0.0;
+         longest = std::max(longest, continuous);
+       }
++      if (certified && hasCertifiedReturn(candidate.m_path))
++      {
++        LOG(LINFO, ("F19L certified return demoted to legal fallback"));
++        certified = false;
++      }
+       if (!toll && (certified || !fallbackAvailable || candidate.m_distance < fallback.m_distance))
+       {
+         // Replay a candidate before retaining it; the final combined replay
+@@ -1659,6 +1678,33 @@
+         starter.DropAStarParents();
+         if (r != Algo::Result::OK || second.m_path.empty() ||
+             first.m_path.back() != v || second.m_path.front() != v) continue;
++        // Retry the suffix with reverse certified prefix edges excluded.
++        // Do not delete path fragments: the replacement must be a native route.
++        std::set<Segment> blocked;
++        for (auto seg : first.m_path)
++          if (starter.ConvertToReal(seg) && seg.IsRealSegment() && member(seg))
++            blocked.insert(seg.GetReversed());
++        bool const overlaps = std::any_of(second.m_path.begin(), second.m_path.end(), [&](auto seg) {
++          return starter.ConvertToReal(seg) && blocked.count(seg) != 0;
++        });
++        if (overlaps && std::chrono::steady_clock::now() < phaseDeadline)
++        {
++          Cb6DiverseOrdinaryGraph graph(starter, blocked, true);
++          typename Algo::template Params<> alternate(graph, v, starter.GetFinishSegment(), delegate.GetCancellable());
++          RoutingResult<Vertex, Weight> replacement;
++          auto const status = Algo().FindPathBidirectional(alternate, replacement);
++          starter.DropAStarParents();
++          if (status == Algo::Result::Cancelled) { historyCancelled = true; break; }
++          if (status == Algo::Result::OK && !replacement.m_path.empty() &&
++              replacement.m_path.front() == v && replacement.m_path.back() == starter.GetFinishSegment())
++          {
++            auto joined = first;
++            joined.m_path.insert(joined.m_path.end(), std::next(replacement.m_path.begin()), replacement.m_path.end());
++            joined.m_distance += replacement.m_distance;
++            if (starter.CheckLength(joined.m_distance)) emit(std::move(joined));
++            if (historyCancelled) break;
++          }
++        }
+         first.m_path.insert(first.m_path.end(), std::next(second.m_path.begin()), second.m_path.end());
+         first.m_distance += second.m_distance;
+         if (!starter.CheckLength(first.m_distance)) continue;
