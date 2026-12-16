@@ -1,0 +1,116 @@
+--- a/libs/routing/index_router.cpp
++++ b/libs/routing/index_router.cpp
+@@ -1634,9 +1634,56 @@
+     }
+     LOG(LINFO, ("F19D scoped certified regions", certifiedRegions.size(), "loaded targets", targets.size()));
+     std::sort(targets.begin(), targets.end());
+-    // Prefer endpoints of connected certified corridors, rather than many
+-    // adjacent interior segments of the same feature. Native graph adjacency
+-    // preserves direction and cross-MWM connections.
++    std::set<Segment> tried;
++    std::set<Segment> covered;
++    std::set<std::tuple<NumMwmId, uint32_t, bool>> triedDirectedFeatures;
++    auto const trySingles = [&](size_t limit, bool diverse) {
++      for (auto const & item : targets)
++      {
++        if (tried.size() >= limit || std::chrono::steady_clock::now() >= phaseDeadline ||
++            delegate.GetCancellable().IsCancelled()) break;
++        auto const & v = item.second;
++        if (covered.count(v)) continue;
++        if (tried.count(v)) continue;
++        auto const featureDirection = std::make_tuple(v.GetMwmId(), v.GetFeatureId(), v.IsForward());
++        if (diverse && triedDirectedFeatures.count(featureDirection)) continue;
++        tried.emplace(v);
++        triedDirectedFeatures.insert(featureDirection);
++        typename Algo::template Params<> left(starter, starter.GetStartSegment(), v, delegate.GetCancellable());
++        typename Algo::template Params<> right(starter, v, starter.GetFinishSegment(), delegate.GetCancellable());
++        RoutingResult<Vertex, Weight> first, second;
++        auto const l = Algo().FindPathBidirectional(left, first);
++        starter.DropAStarParents();
++        if (l != Algo::Result::OK || first.m_path.empty()) continue;
++        auto const r = Algo().FindPathBidirectional(right, second);
++        starter.DropAStarParents();
++        if (r != Algo::Result::OK || second.m_path.empty() ||
++            first.m_path.back() != v || second.m_path.front() != v) continue;
++        first.m_path.insert(first.m_path.end(), std::next(second.m_path.begin()), second.m_path.end());
++        first.m_distance += second.m_distance;
++        if (!starter.CheckLength(first.m_distance)) continue;
++        LOG(LINFO, ("F19B joined candidate", v.GetMwmId(), v.GetFeatureId(), v.GetSegmentIdx(), v.IsForward(), first.m_distance));
++        emit(std::move(first));
++        // Only the retained route may suppress already explored directed segments.
++        if (accepted && routingResult.m_path.size())
++        {
++          covered.clear();
++          for (auto seg : routingResult.m_path)
++            if (starter.ConvertToReal(seg) && member(seg)) covered.insert(seg);
++        }
++        LOG(LINFO, ("F19C covered features", covered.size()));
++        if (historyCancelled) break;
++      }
++    };
++    // Preserve the closest native single-target candidates before exploring
++    // constrained corridor pairs. The previous boundary prefix excluded
++    // closer valid targets from all eight attempts.
++    trySingles(4, true);
++    if (historyCancelled || delegate.GetCancellable().IsCancelled())
++      return RouterResultCode::Cancelled;
++    // Connected corridor endpoints supply additional candidates; they do not
++    // replace the heuristic order of the independent single-target search.
++    // Native graph adjacency preserves direction and cross-MWM connections.
+     std::set<Segment> eligible;
+     for (auto const & item : targets) eligible.insert(item.second);
+     std::vector<std::pair<double, Segment>> boundaries;
+@@ -1697,45 +1744,17 @@
+           joined.m_distance += part->m_distance;
+         }
+         if (starter.CheckLength(joined.m_distance)) emit(std::move(joined));
++        if (historyCancelled || delegate.GetCancellable().IsCancelled())
++          return RouterResultCode::Cancelled;
+       }
+     }
+     LOG(LINFO, ("F19H corridor pair attempts", pairAttempts));
+-    boundaries.insert(boundaries.end(), targets.begin(), targets.end());
+-    targets.swap(boundaries);
+-    std::set<Segment> tried;
+-    std::set<Segment> covered;
+-    for (auto const & item : targets)
+-    {
+-      if (tried.size() >= 8 || std::chrono::steady_clock::now() >= phaseDeadline ||
+-          delegate.GetCancellable().IsCancelled()) break;
+-      auto const & v = item.second;
+-      if (covered.count(v)) continue;
+-    if (!tried.emplace(v).second) continue;
+-      typename Algo::template Params<> left(starter, starter.GetStartSegment(), v, delegate.GetCancellable());
+-      typename Algo::template Params<> right(starter, v, starter.GetFinishSegment(), delegate.GetCancellable());
+-      RoutingResult<Vertex, Weight> first, second;
+-      auto const l = Algo().FindPathBidirectional(left, first);
+-      starter.DropAStarParents();
+-      if (l != Algo::Result::OK || first.m_path.empty()) continue;
+-      auto const r = Algo().FindPathBidirectional(right, second);
+-      starter.DropAStarParents();
+-      if (r != Algo::Result::OK || second.m_path.empty() ||
+-          first.m_path.back() != v || second.m_path.front() != v) continue;
+-      first.m_path.insert(first.m_path.end(), std::next(second.m_path.begin()), second.m_path.end());
+-      first.m_distance += second.m_distance;
+-      if (!starter.CheckLength(first.m_distance)) continue;
+-      LOG(LINFO, ("F19B joined candidate", v.GetMwmId(), v.GetFeatureId(), v.GetSegmentIdx(), v.IsForward(), first.m_distance));
+-      emit(std::move(first));
+-      // Only the retained route may suppress already explored directed segments.
+-      if (accepted && routingResult.m_path.size())
+-      {
+-        covered.clear();
+-        for (auto seg : routingResult.m_path)
+-          if (starter.ConvertToReal(seg) && member(seg)) covered.insert(seg);
+-      }
+-      LOG(LINFO, ("F19C covered features", covered.size()));
+-      if (historyCancelled) return RouterResultCode::Cancelled;
+-    }
++    // Use the remaining original attempt/time budget, without a boundary
++    // prefix or feature-level exclusion of remaining directed segments.
++    trySingles(8, true);
++    trySingles(8, false);
++    if (historyCancelled || delegate.GetCancellable().IsCancelled())
++      return RouterResultCode::Cancelled;
+     LOG(LINFO, ("F19 official targets", targets.size(), "attempted features", tried.size(), "accepted", accepted));
+     auto const status = accepted ? Algo::Result::OK : Cb6FindHistoryPaths(starter, delegate.GetCancellable(), seed.m_path, member, emit, true, phaseDeadline);
+     LOG(LINFO, ("F09U candidates", fallbackAvailable, accepted));
