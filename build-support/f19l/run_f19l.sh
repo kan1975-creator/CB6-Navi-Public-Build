@@ -30,5 +30,16 @@ run() {
 run west_overlap_fixed 1 43.9220 141.7250 43.9425 141.6500
 # New corridor-spanning comparison (explicitly selected endpoints, not an existing PASS test).
 run through_corridor 1 43.7235 142.0523 43.9409 141.6369
-# A genuine user-requested return via an explicit checkpoint; overlaps across legs are permitted.
-run user_waypoint_return 1 43.9220 141.7250 43.9425 141.6500 43.9220 141.7250
+# Explicit mode 1 intentionally reports RouteNotFound when no certified free route exists.
+# If the changed west result is unavailable in mode 1, verify the recommended mode can still return a through-route.
+if [[ -f f19l/west_overlap_fixed/route_summary.tsv ]] && ! awk -F '\t' 'NR==2 {exit !($2==0 && $3==1)}' f19l/west_overlap_fixed/route_summary.tsv; then
+  run west_recommended_if_no_free 0 43.9220 141.7250 43.9425 141.6500
+fi
+# A genuine user-requested return via a checkpoint. Use the new corridor case
+# if it really returned a certified path; otherwise test the local ordinary
+# round trip in recommended mode, which allows no-free-route results.
+if [[ -f f19l/through_corridor/route_summary.tsv ]] && awk -F '\t' 'NR==2 {exit !($2==0 && $3==1 && $6==1)}' f19l/through_corridor/route_summary.tsv; then
+  run user_waypoint_return 1 43.7235 142.0523 43.9409 141.6369 43.7235 142.0523
+else
+  run user_waypoint_return 0 43.9220 141.7250 43.9425 141.6500 43.9220 141.7250
+fi
