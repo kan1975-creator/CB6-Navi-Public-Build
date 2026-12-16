@@ -1,0 +1,137 @@
+--- a/libs/routing/index_router.cpp
++++ b/libs/routing/index_router.cpp
+@@ -1318,8 +1318,10 @@
+ {
+ public:
+   Cb6DiverseOrdinaryGraph(IndexGraphStarter & starter, std::set<Segment> const & blocked,
+-                          bool preserveFake = false)
+-    : m_starter(starter), m_blocked(blocked), m_preserveFake(preserveFake) {}
++                          bool preserveFake = false,
++                          std::set<Segment> const * directedBlocked = nullptr)
++    : m_starter(starter), m_blocked(blocked), m_preserveFake(preserveFake),
++      m_directedBlocked(directedBlocked) {}
+   Weight HeuristicCostEstimate(Vertex const & a, Vertex const & b) override
+   { return m_starter.HeuristicCostEstimate(a, b); }
+   void GetOutgoingEdgesList(astar::VertexData<Vertex, Weight> const & v, EdgeListT & edges) override
+@@ -1343,7 +1345,8 @@
+       // The ordinary diversity caller retains its original behavior.
+       if ((!m_preserveFake || segment.IsRealSegment()) &&
+           m_starter.ConvertToReal(segment) && segment.IsRealSegment() &&
+-          m_blocked.count(Cb6PhysicalRoad(segment))) continue;
++          (m_blocked.count(Cb6PhysicalRoad(segment)) ||
++           (m_directedBlocked && m_directedBlocked->count(segment)))) continue;
+       filtered.push_back(edge);
+     }
+     edges = std::move(filtered);
+@@ -1351,6 +1354,7 @@
+   IndexGraphStarter & m_starter;
+   std::set<Segment> const & m_blocked;
+   bool const m_preserveFake;
++  std::set<Segment> const * const m_directedBlocked;
+ };
+ 
+ double Cb6RoadMetres(IndexGraphStarter & starter, Segment const & segment)
+@@ -1699,18 +1703,19 @@
+     std::set<std::tuple<NumMwmId, uint32_t, bool>> triedDirectedFeatures;
+     std::set<Segment> const noBlocks;
+     auto const findLeg = [&](Segment const & from, Segment const & to,
+-                             std::set<Segment> const & blocked, auto & route) {
++                             std::set<Segment> const & blocked, auto & route,
++                             std::set<Segment> const * directedBlocked = nullptr) {
+       if (delegate.GetCancellable().IsCancelled() ||
+           std::chrono::steady_clock::now() >= phaseDeadline) return false;
+       typename Algo::Result status;
+-      if (blocked.empty())
++      if (blocked.empty() && (!directedBlocked || directedBlocked->empty()))
+       {
+         typename Algo::template Params<> p(starter, from, to, delegate.GetCancellable());
+         status = Algo().FindPathBidirectional(p, route);
+       }
+       else
+       {
+-        Cb6DiverseOrdinaryGraph graph(starter, blocked, true);
++        Cb6DiverseOrdinaryGraph graph(starter, blocked, true, directedBlocked);
+         typename Algo::template Params<> p(graph, from, to, delegate.GetCancellable());
+         status = Algo().FindPathBidirectional(p, route);
+       }
+@@ -1724,6 +1729,32 @@
+       if (shared.IsRealSegment()) blocked.erase(Cb6PhysicalRoad(shared));
+       return blocked;
+     };
++    // A repeated prefix can turn around *before* the shared artificial anchor.
++    // Preserve its final approach direction and remove the earlier opposing
++    // traversal, rather than prohibiting the desired physical road in both
++    // directions. For a departure leg preserve the first direction instead.
++    // The shared anchor itself stays eligible, but its reverse does not.
++    auto const wrongWay = [&](auto const & path, Segment const & shared, bool keepLast) {
++      std::map<Segment, Segment> keep;
++      std::set<Segment> blocked;
++      auto add = [&](Segment const & seg) {
++        if (!seg.IsRealSegment() ||
++            !starter.GetRoutingOptions(seg).Has(RoutingOptions::Option::Motorway)) return;
++        auto const [it, inserted] = keep.emplace(Cb6PhysicalRoad(seg), seg);
++        if (!inserted && it->second != seg) blocked.insert(seg);
++      };
++      if (keepLast)
++        for (auto it = path.rbegin(); it != path.rend(); ++it) add(*it);
++      else
++        for (auto const & seg : path) add(seg);
++      if (shared.IsRealSegment() &&
++          starter.GetRoutingOptions(shared).Has(RoutingOptions::Option::Motorway))
++      {
++        blocked.insert(shared.GetReversed());
++        blocked.erase(shared);
++      }
++      return blocked;
++    };
+     auto const appendLeg = [&](auto & first, auto const & second) {
+       first.m_path.insert(first.m_path.end(), std::next(second.m_path.begin()), second.m_path.end());
+       first.m_distance += second.m_distance;
+@@ -1757,11 +1788,13 @@
+             std::chrono::steady_clock::now() < phaseDeadline)
+         {
+           auto blocked = blockPrior(first.m_path, v);
+-          if (!blocked.empty())
++          auto directed = wrongWay(second.m_path, v, false);
++          if (!blocked.empty() || !directed.empty())
+           {
+             ++repairAttempts;
++            LOG(LINFO, ("F19L2 directed departure repair", directed.size(), blocked.size()));
+             RoutingResult<Vertex, Weight> repairedTail;
+-            if (findLeg(v, starter.GetFinishSegment(), blocked, repairedTail))
++            if (findLeg(v, starter.GetFinishSegment(), blocked, repairedTail, &directed))
+             {
+               auto repaired = first;
+               appendLeg(repaired, repairedTail);
+@@ -1774,11 +1807,13 @@
+             std::chrono::steady_clock::now() < phaseDeadline)
+         {
+           auto blocked = blockPrior(second.m_path, v);
+-          if (!blocked.empty())
++          auto directed = wrongWay(first.m_path, v, true);
++          if (!blocked.empty() || !directed.empty())
+           {
+             ++repairAttempts;
++            LOG(LINFO, ("F19L2 directed approach repair", directed.size(), blocked.size()));
+             RoutingResult<Vertex, Weight> repairedHead;
+-            if (findLeg(starter.GetStartSegment(), v, blocked, repairedHead))
++            if (findLeg(starter.GetStartSegment(), v, blocked, repairedHead, &directed))
+             {
+               appendLeg(repairedHead, second);
+               if (starter.CheckLength(repairedHead.m_distance)) emitConstrained(std::move(repairedHead));
+@@ -1852,11 +1887,13 @@
+             })) continue;
+         if (hasMotorwayRepeat(middle.m_path)) continue;
+         auto const beforeBlocks = blockPrior(middle.m_path, entry.second);
+-        if (!findLeg(starter.GetStartSegment(), entry.second, beforeBlocks, joined)) continue;
++        auto const beforeDirected = wrongWay(middle.m_path, entry.second, true);
++        if (!findLeg(starter.GetStartSegment(), entry.second, beforeBlocks, joined, &beforeDirected)) continue;
+         appendLeg(joined, middle);
+         if (hasMotorwayRepeat(joined.m_path)) continue;
+         auto const afterBlocks = blockPrior(joined.m_path, exit.second);
+-        if (!findLeg(exit.second, starter.GetFinishSegment(), afterBlocks, tail)) continue;
++        auto const afterDirected = wrongWay(middle.m_path, exit.second, false);
++        if (!findLeg(exit.second, starter.GetFinishSegment(), afterBlocks, tail, &afterDirected)) continue;
+         appendLeg(joined, tail);
+         if (starter.CheckLength(joined.m_distance)) emitConstrained(std::move(joined));
+         if (historyCancelled || delegate.GetCancellable().IsCancelled())
