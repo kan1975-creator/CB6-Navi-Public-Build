@@ -1,4 +1,4 @@
-name: F19K statewide candidate-order ARM64 and targeted host
+name: F19L statewide synthetic overlap ARM64 and targeted host
 on:
   push:
     branches: [cb6-f07a-arm64-isolated]
@@ -97,32 +97,36 @@ jobs:
           (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
           git -C comaps submodule status --recursive > arm64/submodules.txt
           if grep -E '^[+U-]' arm64/submodules.txt; then exit 1; fi
-      - name: Apply F19K statewide candidate-order correction and compile only changed product ARM64 unit
+      - name: Apply inherited F19K and F19L overlap correction; compile changed ARM64 unit
         run: |
           set -euo pipefail
           echo 'f4ab3c3994cd592b5056fa86ef69454255e8113078125acc304cadb512c3f640  handoff/build-support/f19k/F19K_candidate_order.patch' | sha256sum -c -
           git -C comaps apply --check ../handoff/build-support/f19k/F19K_candidate_order.patch
           git -C comaps apply ../handoff/build-support/f19k/F19K_candidate_order.patch
           echo '8159631a0702e666f102f5c145d9f2f96a1f5ffca05aa95b1aea304b690ba825  comaps/libs/routing/index_router.cpp' | sha256sum -c -
+          echo 'b9c04880ae091506a16db70bed17d4209545c437b430c1f99da89af858000ed2  handoff/build-support/f19l/F19L_synthetic_overlap.patch' | sha256sum -c -
+          git -C comaps apply --check ../handoff/build-support/f19l/F19L_synthetic_overlap.patch
+          git -C comaps apply ../handoff/build-support/f19l/F19L_synthetic_overlap.patch
+          echo 'ee7d6d7889b8919eada4f39a9ce5b6d1c172f627a7d06b98d2b6bda0decc4c7e  comaps/libs/routing/index_router.cpp' | sha256sum -c -
           if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
           fi
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           cp f14/compile-arm-mode1.sh .
           bash -x compile-arm-mode1.sh libs/routing/index_router.cpp 2>&1 | tee arm64/compile.log
-          cp deliver/objects/index_router.o arm64/F19K_index_router_arm64.o
+          cp deliver/objects/index_router.o arm64/F19L_index_router_arm64.o
           cp comaps/libs/routing/index_router.cpp arm64/
-          cp handoff/build-support/f19k/F19K_candidate_order.patch arm64/
-          readelf -h arm64/F19K_index_router_arm64.o | tee arm64/elf.txt
+          cp handoff/build-support/f19l/F19L_synthetic_overlap.patch arm64/
+          readelf -h arm64/F19L_index_router_arm64.o | tee arm64/elf.txt
           grep -q AArch64 arm64/elf.txt
-          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -C arm64/F19K_index_router_arm64.o > arm64/symbols.txt
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -C arm64/F19L_index_router_arm64.o > arm64/symbols.txt
           grep -q 'CalculateSubrouteNoLeapsMode' arm64/symbols.txt
-          (cd arm64 && sha256sum F19K_index_router_arm64.o index_router.cpp F19K_candidate_order.patch > SHA256SUMS)
-          echo 'PASS: F19K product index_router.cpp Android ARM64 compile; inherited fare and speed PASS unchanged.' | tee arm64/RESULT.txt
+          (cd arm64 && sha256sum F19L_index_router_arm64.o index_router.cpp F19L_synthetic_overlap.patch > SHA256SUMS)
+          echo 'PASS: F19L product index_router.cpp ARM64; inherited F19K candidate-order, fare and speed PASS unchanged.' | tee arm64/RESULT.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: CB6_F19K_CANDIDATE_ORDER_ARM64
+          name: CB6_F19L_OVERLAP_ARM64
           path: arm64/
           if-no-files-found: error
           retention-days: 90
@@ -269,12 +273,12 @@ jobs:
           mkdir -p out/diagnostic_source
           cp comaps/libs/routing/{index_router.cpp,index_graph.cpp,index_graph_starter.cpp,geometry.cpp,geometry.hpp,edge_estimator.cpp,f19k_trace.hpp} out/diagnostic_source/
           cp arm64/INHERITED.txt out/
-          printf '%s\n' 'Host link success; F19H IC candidate chain restored; final ETA telemetry requires new local diagnostic. No MWM/index is downloaded, rebuilt or uploaded.' > out/RESULT.txt
+          printf '%s\n' 'Host link success; F19L synthetic overlap correction after F19K candidate order; final local route diagnosis still required. No MWM/index is downloaded, rebuilt or uploaded.' > out/RESULT.txt
           sha256sum out/portable/f19h_exit_trace > out/HOST_SHA256
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: CB6_F19K_CANDIDATE_ORDER_HOST
+          name: CB6_F19L_OVERLAP_HOST
           path: out/
           if-no-files-found: error
           retention-days: 90
