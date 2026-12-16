@@ -1,0 +1,5 @@
+# F19L build result
+Run 49718137314, Job 153154807870: all steps success. Workflow c4f3ede9f1de5147e5a75c45cb4435ab45cf71ec; patch 07a95b007000cd3209f5b32fc7ef20f51d47106d.
+ARM64 artifact 16962528788, 1269732 bytes, SHA256 cdeab779305c5430a3f11e50a0eaa949d7aa7dbe52349317730b8a60b56ee733. Downloaded archive digest and all four internal SHA256SUMS entries matched. Object ELF64 REL AArch64.
+Host artifact 16963705313, 25461148 bytes, SHA256 808c01df76c175f62a632762572796fa82facf530646aea3cb8ebaf0c157e7b6. Downloaded digest and executable SHA256 3cfe01b421feab1ace4c6ade8d7c88ae15c09bf6ea84ffd0de840fd2d3329d85 matched.
+Prior conversation reports F19L replay 29.86 km, 37m44s, zero reverse motorway overlap, approximately 16.48 km post-exit detour. Raw replay not recovered in this session; these are inherited reported values, not a new measured result. Legal turnaround acceptance and optimal IC remain unverified. No new map download, APK, index generation or previous PASS rerun. Do not promote to product acceptance.
