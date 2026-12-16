@@ -1,0 +1,266 @@
+--- a/libs/routing/index_router.cpp
++++ b/libs/routing/index_router.cpp
+@@ -1317,8 +1317,9 @@
+ class Cb6DiverseOrdinaryGraph final : public AStarGraph<Segment, IndexGraphStarter::Edge, RouteWeight>
+ {
+ public:
+-  Cb6DiverseOrdinaryGraph(IndexGraphStarter & starter, std::set<Segment> const & blocked)
+-    : m_starter(starter), m_blocked(blocked) {}
++  Cb6DiverseOrdinaryGraph(IndexGraphStarter & starter, std::set<Segment> const & blocked,
++                          bool preserveFake = false)
++    : m_starter(starter), m_blocked(blocked), m_preserveFake(preserveFake) {}
+   Weight HeuristicCostEstimate(Vertex const & a, Vertex const & b) override
+   { return m_starter.HeuristicCostEstimate(a, b); }
+   void GetOutgoingEdgesList(astar::VertexData<Vertex, Weight> const & v, EdgeListT & edges) override
+@@ -1338,7 +1339,10 @@
+     for (auto const & edge : edges)
+     {
+       auto segment = edge.GetTarget();
+-      if (m_starter.ConvertToReal(segment) && segment.IsRealSegment() &&
++      // Keep fake start/finish connectors for an artificial corridor leg.
++      // The ordinary diversity caller retains its original behavior.
++      if ((!m_preserveFake || segment.IsRealSegment()) &&
++          m_starter.ConvertToReal(segment) && segment.IsRealSegment() &&
+           m_blocked.count(Cb6PhysicalRoad(segment))) continue;
+       filtered.push_back(edge);
+     }
+@@ -1346,6 +1350,7 @@
+   }
+   IndexGraphStarter & m_starter;
+   std::set<Segment> const & m_blocked;
++  bool const m_preserveFake;
+ };
+ 
+ double Cb6RoadMetres(IndexGraphStarter & starter, Segment const & segment)
+@@ -1481,6 +1486,25 @@
+       if (cb6MembershipCache.size() < 8192) cb6MembershipCache.emplace(seg, value);
+       return value;
+     };
++    // Artificial corridor anchors are not user waypoints. Do not create a
++    // motorway out-and-back to satisfy one. Full native seed routes and actual
++    // waypoint legs retain the existing ordered-history validation.
++    auto motorwayFootprint = [&](auto const & path, bool & repeated) {
++      std::set<Segment> physical;
++      for (auto seg : path)
++      {
++        // Fake endpoint fragments are not full traversals of a road segment.
++        if (!seg.IsRealSegment() ||
++            !starter.GetRoutingOptions(seg).Has(RoutingOptions::Option::Motorway)) continue;
++        if (!physical.insert(Cb6PhysicalRoad(seg)).second) repeated = true;
++      }
++      return physical;
++    };
++    auto hasMotorwayRepeat = [&](auto const & path) {
++      bool repeated = false;
++      motorwayFootprint(path, repeated);
++      return repeated;
++    };
+     // Compare the same score for retained and selected routes. A soft distance
+     // credit is capped by native route cost, preventing unlimited detours.
+     auto rank = [&](auto const & route) {
+@@ -1561,6 +1585,42 @@
+       return (kCb6OfficialFreeKeys.empty() && fallbackAvailable) ||
+              std::chrono::steady_clock::now() >= phaseDeadline;
+     };
++    // A constrained candidate containing a repeated physical motorway segment
++    // cannot outrank an ordinary through-route solely because of certification.
++    // Keep a history-validated emergency candidate only if no other route exists;
++    // this preserves legal turnaround/reachability where there is no alternative.
++    RoutingResult<Vertex, Weight> emergency;
++    bool emergencyAvailable = false;
++    size_t repeatedRejected = 0;
++    auto const emitConstrained = [&](RoutingResult<Vertex, Weight> && candidate) {
++      if (!hasMotorwayRepeat(candidate.m_path)) return emit(std::move(candidate));
++      ++repeatedRejected;
++      LOG(LINFO, ("F19L constrained motorway repeat", repeatedRejected));
++      if (!fallbackAvailable && !accepted &&
++          (!emergencyAvailable || better(candidate, emergency)))
++      {
++        bool certified = false, toll = false;
++        for (auto seg : candidate.m_path)
++        {
++          if (!starter.ConvertToReal(seg)) continue;
++          bool const isMember = member(seg);
++          certified |= isMember;
++          toll |= Cb6F10Paid(seg, m_dataSource) ||
++                  (starter.GetRoutingOptions(seg).Has(RoutingOptions::Option::Toll) && !isMember);
++        }
++        if (certified && !toll)
++        {
++          auto const validation = Cb6ValidateRouteHistory(candidate.m_path, starter, delegate.GetCancellable());
++          if (validation == RouterResultCode::Cancelled) { historyCancelled = true; return true; }
++          if (validation == RouterResultCode::NoError)
++          {
++            emergency = std::move(candidate);
++            emergencyAvailable = true;
++          }
++        }
++      }
++      return std::chrono::steady_clock::now() >= phaseDeadline;
++    };
+     // Only a complete native seed with certified membership can bypass history search.
+     if (seedStatus == Algo::Result::OK)
+       emit(RoutingResult<Vertex, Weight>(seed));
+@@ -1637,6 +1697,41 @@
+     std::set<Segment> tried;
+     std::set<Segment> covered;
+     std::set<std::tuple<NumMwmId, uint32_t, bool>> triedDirectedFeatures;
++    std::set<Segment> const noBlocks;
++    auto const findLeg = [&](Segment const & from, Segment const & to,
++                             std::set<Segment> const & blocked, auto & route) {
++      if (delegate.GetCancellable().IsCancelled() ||
++          std::chrono::steady_clock::now() >= phaseDeadline) return false;
++      typename Algo::Result status;
++      if (blocked.empty())
++      {
++        typename Algo::template Params<> p(starter, from, to, delegate.GetCancellable());
++        status = Algo().FindPathBidirectional(p, route);
++      }
++      else
++      {
++        Cb6DiverseOrdinaryGraph graph(starter, blocked, true);
++        typename Algo::template Params<> p(graph, from, to, delegate.GetCancellable());
++        status = Algo().FindPathBidirectional(p, route);
++      }
++      starter.DropAStarParents();
++      return status == Algo::Result::OK && !route.m_path.empty() &&
++             route.m_path.front() == from && route.m_path.back() == to;
++    };
++    auto const blockPrior = [&](auto const & path, Segment const & shared) {
++      bool repeated = false;
++      auto blocked = motorwayFootprint(path, repeated);
++      if (shared.IsRealSegment()) blocked.erase(Cb6PhysicalRoad(shared));
++      return blocked;
++    };
++    auto const appendLeg = [&](auto & first, auto const & second) {
++      first.m_path.insert(first.m_path.end(), std::next(second.m_path.begin()), second.m_path.end());
++      first.m_distance += second.m_distance;
++    };
++    // Repair at most four additional native legs in the existing time budget.
++    // The filter removes both directions of a previously traversed physical
++    // motorway segment, but exempts the one directed join anchor.
++    size_t repairAttempts = 0;
+     auto const trySingles = [&](size_t limit, bool diverse) {
+       for (auto const & item : targets)
+       {
+@@ -1649,21 +1744,47 @@
+         if (diverse && triedDirectedFeatures.count(featureDirection)) continue;
+         tried.emplace(v);
+         triedDirectedFeatures.insert(featureDirection);
+-        typename Algo::template Params<> left(starter, starter.GetStartSegment(), v, delegate.GetCancellable());
+-        typename Algo::template Params<> right(starter, v, starter.GetFinishSegment(), delegate.GetCancellable());
+         RoutingResult<Vertex, Weight> first, second;
+-        auto const l = Algo().FindPathBidirectional(left, first);
+-        starter.DropAStarParents();
+-        if (l != Algo::Result::OK || first.m_path.empty()) continue;
+-        auto const r = Algo().FindPathBidirectional(right, second);
+-        starter.DropAStarParents();
+-        if (r != Algo::Result::OK || second.m_path.empty() ||
+-            first.m_path.back() != v || second.m_path.front() != v) continue;
+-        first.m_path.insert(first.m_path.end(), std::next(second.m_path.begin()), second.m_path.end());
+-        first.m_distance += second.m_distance;
+-        if (!starter.CheckLength(first.m_distance)) continue;
+-        LOG(LINFO, ("F19B joined candidate", v.GetMwmId(), v.GetFeatureId(), v.GetSegmentIdx(), v.IsForward(), first.m_distance));
+-        emit(std::move(first));
++        if (!findLeg(starter.GetStartSegment(), v, noBlocks, first) ||
++            !findLeg(v, starter.GetFinishSegment(), noBlocks, second)) continue;
++        auto joined = first;
++        appendLeg(joined, second);
++        bool const repeat = hasMotorwayRepeat(joined.m_path);
++        if (starter.CheckLength(joined.m_distance))
++          emitConstrained(std::move(joined));
++        if (historyCancelled || delegate.GetCancellable().IsCancelled()) break;
++        if (repeat && repairAttempts < 4 && !hasMotorwayRepeat(first.m_path) &&
++            std::chrono::steady_clock::now() < phaseDeadline)
++        {
++          auto blocked = blockPrior(first.m_path, v);
++          if (!blocked.empty())
++          {
++            ++repairAttempts;
++            RoutingResult<Vertex, Weight> repairedTail;
++            if (findLeg(v, starter.GetFinishSegment(), blocked, repairedTail))
++            {
++              auto repaired = first;
++              appendLeg(repaired, repairedTail);
++              if (starter.CheckLength(repaired.m_distance)) emitConstrained(std::move(repaired));
++            }
++          }
++        }
++        if (historyCancelled || delegate.GetCancellable().IsCancelled()) break;
++        if (repeat && repairAttempts < 4 && !hasMotorwayRepeat(second.m_path) &&
++            std::chrono::steady_clock::now() < phaseDeadline)
++        {
++          auto blocked = blockPrior(second.m_path, v);
++          if (!blocked.empty())
++          {
++            ++repairAttempts;
++            RoutingResult<Vertex, Weight> repairedHead;
++            if (findLeg(starter.GetStartSegment(), v, blocked, repairedHead))
++            {
++              appendLeg(repairedHead, second);
++              if (starter.CheckLength(repairedHead.m_distance)) emitConstrained(std::move(repairedHead));
++            }
++          }
++        }
+         // Only the retained route may suppress already explored directed segments.
+         if (accepted && routingResult.m_path.size())
+         {
+@@ -1725,25 +1846,19 @@
+         if (entry.second == exit.second || !visited.count(exit.second)) continue;
+         ++pairAttempts;
+         RoutingResult<Vertex, Weight> joined, middle, tail;
+-        auto leg = [&](Segment const & from, Segment const & to, auto & route) {
+-          typename Algo::template Params<> p(starter, from, to, delegate.GetCancellable());
+-          auto const status = Algo().FindPathBidirectional(p, route);
+-          starter.DropAStarParents();
+-          return status == Algo::Result::OK && !route.m_path.empty() &&
+-                 route.m_path.front() == from && route.m_path.back() == to;
+-        };
+-        if (!leg(entry.second, exit.second, middle) ||
++        if (!findLeg(entry.second, exit.second, noBlocks, middle) ||
+             !std::all_of(middle.m_path.begin(), middle.m_path.end(), [&](auto seg) {
+               return starter.ConvertToReal(seg) && eligible.count(seg) && !Cb6F10Paid(seg, m_dataSource);
+             })) continue;
+-        if (!leg(starter.GetStartSegment(), entry.second, joined) ||
+-            !leg(exit.second, starter.GetFinishSegment(), tail)) continue;
+-        for (auto const * part : {&middle, &tail})
+-        {
+-          joined.m_path.insert(joined.m_path.end(), std::next(part->m_path.begin()), part->m_path.end());
+-          joined.m_distance += part->m_distance;
+-        }
+-        if (starter.CheckLength(joined.m_distance)) emit(std::move(joined));
++        if (hasMotorwayRepeat(middle.m_path)) continue;
++        auto const beforeBlocks = blockPrior(middle.m_path, entry.second);
++        if (!findLeg(starter.GetStartSegment(), entry.second, beforeBlocks, joined)) continue;
++        appendLeg(joined, middle);
++        if (hasMotorwayRepeat(joined.m_path)) continue;
++        auto const afterBlocks = blockPrior(joined.m_path, exit.second);
++        if (!findLeg(exit.second, starter.GetFinishSegment(), afterBlocks, tail)) continue;
++        appendLeg(joined, tail);
++        if (starter.CheckLength(joined.m_distance)) emitConstrained(std::move(joined));
+         if (historyCancelled || delegate.GetCancellable().IsCancelled())
+           return RouterResultCode::Cancelled;
+       }
+@@ -1756,7 +1871,8 @@
+     if (historyCancelled || delegate.GetCancellable().IsCancelled())
+       return RouterResultCode::Cancelled;
+     LOG(LINFO, ("F19 official targets", targets.size(), "attempted features", tried.size(), "accepted", accepted));
+-    auto const status = accepted ? Algo::Result::OK : Cb6FindHistoryPaths(starter, delegate.GetCancellable(), seed.m_path, member, emit, true, phaseDeadline);
++    auto const status = accepted ? Algo::Result::OK : Cb6FindHistoryPaths(starter, delegate.GetCancellable(), seed.m_path, member, emitConstrained, true, phaseDeadline);
++    LOG(LINFO, ("F19L constrained repeats rejected", repeatedRejected, "repair legs", repairAttempts));
+     LOG(LINFO, ("F09U candidates", fallbackAvailable, accepted));
+     result = ConvertResult<Vertex, Edge, Weight>(status);
+     if (accepted && status != Algo::Result::Cancelled) result = RouterResultCode::NoError;
+@@ -1780,6 +1896,12 @@
+         routingResult = std::move(fallback);
+         result = RouterResultCode::NoError;
+       }
++      else if (emergencyAvailable)
++      {
++        routingResult = std::move(emergency);
++        result = RouterResultCode::NoError;
++        LOG(LINFO, ("F19L validated emergency turnaround retained; no other route"));
++      }
+       else
+         result = RouterResultCode::RouteNotFound;
+     }
