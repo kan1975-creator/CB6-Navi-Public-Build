@@ -358,3 +358,12 @@ F19J's inherited West policy1 selected route repeated 87 physical motorway segme
   ]
 }
 ```
+
+## Exploration weight versus ETA (additional source/data cross-check)
+Fixed CarModel off-road speed is 0.01 km/h for Weight and kNotUsed for ETA. EdgeEstimator::CalcOffroad returns zero for kNotUsed. F19J West policy1 and policy2 have the same difference between total geometry and reported real-interval length: 1131.011073m. If treated as pure off-road, this corresponds to ~407163.986s of search weight; the stored F09U BOTH weights are 408137 and 409171, consistent with a common large connection/snap weight rather than the route ETA. Do not interpret it as 113 hours of driving. The large off-road connection also limits representativeness of these test coordinates. No arbitrary change to the standard snap policy.
+
+## Other regions' already-saved roadpenalty sections
+East car table 2467 entries (2328 controlled, 136 gate, 3 uncontrolled); North 6076 (5766 controlled, 309 gate, 1 uncontrolled); West 4503 (4255 controlled, 248 gate). Read-only decode, each section format validated, no index regeneration. This confirms common stored encoding, not actual signal count or measured delay.
+
+## Native diagnostic Run
+Run 49679427601 / Job 153024415827; workflow commit 30cdfe6e333ea2048fc5d9a687918f6c21e0fdc5; Steps 1–6 PASS; Step7 native host compile in progress. No ARM64 or APK build launched.
