@@ -1,4 +1,4 @@
-name: F19J bounded host diagnostic
+name: F19K final ETA and IC diagnostics
 on:
   push:
     branches: [cb6-f07a-arm64-isolated]
@@ -80,6 +80,15 @@ jobs:
             git -C comaps apply --check "../handoff/build-support/f19h/$patch"
             git -C comaps apply "../handoff/build-support/f19h/$patch"
           done
+          # Restore the previously registered F19H IC search changes omitted in F19J.
+          echo '98f79c44e7c964afe61a010627326a61c186b2b02ad559b5dd9ee5b5301e1cea  handoff/build-support/f19h/F19H_partial.patch' | sha256sum -c -
+          echo '0604d796967211cc5f7e6e79afcd50c9d41ea767a4a729b5b1bff4914c12d658  handoff/build-support/f19h/F19H_additional.patch' | sha256sum -c -
+          echo '59fbb70e9f1b7bed141496808e56a2d34d7e044be48a5145718012faa1695e31  handoff/build-support/f19h/F19H_pairs.patch' | sha256sum -c -
+          for patch in F19H_partial.patch F19H_additional.patch F19H_pairs.patch; do
+            git -C comaps apply --check "../handoff/build-support/f19h/$patch"
+            git -C comaps apply "../handoff/build-support/f19h/$patch"
+          done
+          echo '6e8b247ca7d4475d1e4c9eff9fd3548f17fcf60c0ca2cadf9ee099a7e51a88d4  comaps/libs/routing/index_router.cpp' | sha256sum -c -
           echo 'a28a9a39b50a3e9f11ffc807289b2631829fcbcc4bce449a7e9c731ae50a516d  comaps/libs/routing/index_graph.cpp' | sha256sum -c -
           echo '226910f3b87ac735f07323b9fa9f70d629c747459a503ad6bb37dcc8678b273a  comaps/libs/routing/geometry.cpp' | sha256sum -c -
           cp comaps/libs/routing/geometry.cpp arm64/F19H_geometry.cpp
@@ -88,17 +97,10 @@ jobs:
           (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
           git -C comaps submodule status --recursive > arm64/submodules.txt
           if grep -E '^[+U-]' arm64/submodules.txt; then exit 1; fi
-      - name: Apply diagnostic instrumentation only
+      - name: Apply final-path ETA and IC candidate instrumentation only
         run: |
-          python3 handoff/build-support/f19i/instrument_native.py comaps
-          python3 - <<'PY'
-          from pathlib import Path
-          for name in ('geometry.cpp','edge_estimator.cpp'):
-            p=Path('comaps/libs/routing')/name
-            s=p.read_text()
-            s=s.replace('std::fprintf(stderr, "F19I_', 'if ([](){ static thread_local unsigned count=0; if(count>=256) return false; ++count; return true; }()) std::fprintf(stderr, "F19I_')
-            p.write_text('#define CB6_F19I_DIAGNOSTIC 1\n'+s)
-          PY
+          set -euo pipefail
+          python3 handoff/build-support/f19k/instrument_final.py comaps
       - name: Host-only compiler dependencies for corrected route replay
         run: |
           set -euo pipefail
@@ -183,6 +185,8 @@ jobs:
             route.SetCb6Policy(std::stoi(argv[4]));
             auto code=router.CalculateRoute(routing::Checkpoints(std::move(points)),m2::PointD::Zero(),false,delegate,route);
             std::ofstream result(dir/"route_summary.tsv"),segments(dir/"route_segments.tsv");
+            std::ofstream names(dir/"route_names.tsv");
+            names<<"route\tordinal\treal\tregion\tfeature\tsegment\tforward\tis_link\tname\tjunction_ref\tinterval_seconds\n";
             result<<"route\tstatus\tvalid\tpolicy\tmask\tcertified\tmetres\tseconds\tsegments\n";
             segments<<"route\tordinal\tregion\tfeature\tsegment\tforward\troad_options\tcumulative_metres\tcumulative_seconds\tinterval_metres\tinterval_seconds\n";
             auto record=[&](std::string const & label, routing::Route const & current) {
@@ -197,6 +201,13 @@ jobs:
                 double const dm=r.GetDistFromBeginningMeters()-prevMetres;
                 double const dt=r.GetTimeFromBeginningSec()-prevSeconds;
                 prevMetres=r.GetDistFromBeginningMeters(); prevSeconds=r.GetTimeFromBeginningSec();
+                auto const & ni=r.GetRoadNameInfo();
+                bool const real=s.IsRealSegment() && ids->ContainsFileForMwm(s.GetMwmId());
+                names<<label<<'\t'<<ordinal<<'\t'<<real<<'\t'
+                     <<(real?ids->GetFile(s.GetMwmId()).GetName():std::string())<<'\t'
+                     <<s.GetFeatureId()<<'\t'<<s.GetSegmentIdx()<<'\t'<<s.IsForward()<<'\t'
+                     <<ni.m_isLink<<'\t'<<std::quoted(ni.m_name)<<'\t'<<std::quoted(ni.m_junction_ref)<<'\t'
+                     <<std::setprecision(12)<<dt<<'\n';
                 if(!s.IsRealSegment()||!ids->ContainsFileForMwm(s.GetMwmId()))continue;
                 segments<<label<<'\t'<<ordinal<<'\t'<<ids->GetFile(s.GetMwmId()).GetName()<<'\t'
                   <<s.GetFeatureId()<<'\t'<<s.GetSegmentIdx()<<'\t'<<s.IsForward()<<'\t'
@@ -225,13 +236,16 @@ jobs:
           ldd native-build/f19h_exit_trace | tee out/ldd.txt
           while read -r f; do cp -L "$f" out/portable/lib/; done < <(ldd native-build/f19h_exit_trace | grep -oE '/[^ ]+\.so[^ ]*' | sort -u)
           cp replay.cpp out/
+          cp handoff/build-support/f19k/instrument_final.py out/
+          mkdir -p out/diagnostic_source
+          cp comaps/libs/routing/{index_router.cpp,index_graph.cpp,index_graph_starter.cpp,geometry.cpp,geometry.hpp,edge_estimator.cpp,f19k_trace.hpp} out/diagnostic_source/
           cp arm64/INHERITED.txt out/
-          printf '%s\n' 'Host link success; types-only initialization; runtime suitability requires new local route diagnostic. No MWM/index is downloaded, rebuilt or uploaded.' > out/RESULT.txt
+          printf '%s\n' 'Host link success; F19H IC candidate chain restored; final ETA telemetry requires new local diagnostic. No MWM/index is downloaded, rebuilt or uploaded.' > out/RESULT.txt
           sha256sum out/portable/f19h_exit_trace > out/HOST_SHA256
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: CB6_F19J_BOUNDED_HOST
+          name: CB6_F19K_FINAL_ETA_HOST
           path: out/
           if-no-files-found: error
           retention-days: 90
