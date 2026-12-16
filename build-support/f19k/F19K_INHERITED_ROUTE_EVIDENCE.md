@@ -367,3 +367,7 @@ East car table 2467 entries (2328 controlled, 136 gate, 3 uncontrolled); North 6
 
 ## Native diagnostic Run
 Run 49679427601 / Job 153024415827; workflow commit 30cdfe6e333ea2048fc5d9a687918f6c21e0fdc5; Steps 1–6 PASS; Step7 native host compile in progress. No ARM64 or APK build launched.
+
+## Compile continuation
+Run49679427601 Job153024415827 Step1–6 PASS; Step7 reached 462/464, successfully linked librouting.a, including index_router.cpp.o, index_graph.cpp.o, index_graph_starter.cpp.o, edge_estimator.cpp.o, geometry.cpp.o. replay.cpp.o failed because new std::ofstream names conflicted with inherited std::set<std::string> names. The new stream alone was renamed routeNames; static conflict check passed; no product code or diagnostic component change. Workflow fix commit b7c5b43157da61517833cc3cdda3913ebb6bfff0; new Run49681296623 Job153031018153 started. Temporary hosted runner discarded compiled objects on failure; no prior runtime PASS tests rerun. 
+ARM64 provenance: Run49498247177 previously compiled partial and additional F19H IC patches, not pairs; prior PASS scope preserved. F19H speed-final Workflow at 463211f4ac8d7dbecaad24429f9fbc6c48bdc7d6 did not apply IC chain; prior successful speed/geometry evidence remains valid but not proof of IC optimality with this chain. 
