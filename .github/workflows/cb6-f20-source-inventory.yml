@@ -1,0 +1,39 @@
+name: F20 source inventory only
+on:
+  push:
+    branches: [cb6-f20-preference-isolated]
+    paths: ['.github/workflows/cb6-f20-source-inventory.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Collect fixed tracked source without maps or compilation
+        run: |
+          set -euo pipefail
+          git init upstream
+          git -C upstream remote add origin https://github.com/comaps/comaps.git
+          git -C upstream fetch --depth=1 --filter=blob:none origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C upstream sparse-checkout init --cone
+          git -C upstream sparse-checkout set libs android
+          git -C upstream checkout --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 7113ccb5f086183f8884b2aa4e58c987466b6704
+          mkdir -p out
+          git -C upstream ls-tree -r HEAD > out/upstream-tree.txt
+          git ls-tree -r HEAD > out/cb6-tree.txt
+          git rev-parse HEAD > out/cb6-commit.txt
+          tar -czf out/upstream-source.tar.gz -C upstream libs android
+          tar -czf out/cb6-overlay.tar.gz build-support .github/workflows
+          sha256sum out/*.tar.gz > out/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_F20_SOURCE_INVENTORY
+          path: out/
+          if-no-files-found: error
