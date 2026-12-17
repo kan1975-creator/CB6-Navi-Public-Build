@@ -1,0 +1,66 @@
+name: F20 semantic AST audit
+on:
+  push:
+    branches: [cb6-f20-preference-isolated]
+    paths: ['.github/workflows/cb6-f20-ast-audit.yml']
+permissions:
+  contents: read
+jobs:
+  ast:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      COMAPS_SHA: 7113ccb5f086183f8884b2aa4e58c987466b6704
+      SKIP_MAP_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: handoff
+          sparse-checkout: build-support
+          persist-credentials: false
+      - name: Fixed source and dependencies (no map distributor or index generation)
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps config remote.origin.promisor true
+          git -C comaps config remote.origin.partialclonefilter blob:none
+          git -C comaps config core.sparseCheckout true
+          printf '/*\n!*.mwm\n' > comaps/.git/info/sparse-checkout
+          git -C comaps fetch --filter=blob:none --depth=1 origin "$COMAPS_SHA"
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = "$COMAPS_SHA"
+          git -C comaps submodule sync --recursive
+          git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C comaps submodule update --init --recursive --depth=1 --jobs=4
+          mkdir -p out
+          (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+      - name: Compare semantic AST without linking or route tests
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cmp handoff/build-support/f20/audit/defines.hpp comaps/defines.hpp
+          UTF8_HEADER="$(find comaps/3party -path '*/utf8/unchecked.h' -print -quit)"
+          test -n "$UTF8_HEADER"
+          UTF8_INCLUDE="$(dirname "$(dirname "$UTF8_HEADER")")"
+          CXX="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++"
+          test -x "$CXX"
+          for variant in standard cb6; do
+            if [[ "$variant" == cb6 ]]; then
+              cp handoff/build-support/f20/{index_graph.cpp,index_router.cpp,index_graph_starter.cpp,single_vehicle_world_graph.cpp,world_graph.cpp,cb6_direct_fare_policy.hpp,cb6_direct_fare_joint.hpp,cb6_direct_fare_graph.hpp,cb6_direct_fare_reader.hpp,cb6_direct_fare_reader.cpp,cb6_direct_fare_source.hpp,cb6_direct_fare_runtime.hpp,route_weight.hpp,route_weight.cpp,road_access.cpp} comaps/libs/routing/
+            fi
+            for unit in index_graph index_router index_graph_starter single_vehicle_world_graph world_graph route_weight road_access; do
+              "$CXX" -I"$UTF8_INCLUDE" -std=c++23 -DNDEBUG -Icomaps/libs -Icomaps -Icomaps/3party/boost -Icomaps/3party -fsyntax-only -Xclang -ast-dump -Xclang -ast-dump-filter=routing:: "comaps/libs/routing/$unit.cpp" > "out/$variant-$unit.ast" 2> "out/$variant-$unit.log" || { echo "$variant $unit failed" >> out/failures.txt; }
+            done
+          done
+          sha256sum out/*.ast > out/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_F20_SEMANTIC_AST
+          path: out/
+      - name: Require successful AST extraction
+        run: test ! -s out/failures.txt
