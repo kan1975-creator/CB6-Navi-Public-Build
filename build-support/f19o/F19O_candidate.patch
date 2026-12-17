@@ -1,0 +1,38 @@
+--- a/libs/routing/index_router.cpp
++++ b/libs/routing/index_router.cpp
+@@ -1378,6 +1378,8 @@
+   if (total <= 0.0) return RouterResultCode::RouteNotFound;
+   auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+   bool found = false;
++  std::set<std::set<Segment>> triedMasks;
++  std::set<std::vector<Segment>> validatedPaths;
+   for (auto const & interval : std::array<std::pair<double, double>, 3>{{{0.15,0.85},{0.25,0.75},{0.35,0.65}}})
+   {
+     if (delegate.GetCancellable().IsCancelled()) return RouterResultCode::Cancelled;
+@@ -1391,7 +1393,7 @@
+         blocked.insert(road.first);
+       travelled += road.second;
+     }
+-    if (blocked.empty()) continue;
++    if (blocked.empty() || !triedMasks.insert(blocked).second) continue;
+     Cb6DiverseOrdinaryGraph graph(starter, blocked);
+     Algo::Params<astar::DefaultVisitor, AStarLengthChecker> params(
+         graph, starter.GetStartSegment(), starter.GetFinishSegment(), delegate.GetCancellable(),
+@@ -1403,6 +1405,7 @@
+     if (status != Algo::Result::OK || candidate.m_path.empty()) continue;
+     if (!starter.CheckLength(candidate.m_distance) ||
+         candidate.m_distance.GetWeight() > 1.8 * seed.m_distance.GetWeight()) continue;
++    if (!validatedPaths.insert(candidate.m_path).second) continue;
+     double metres = 0.0, shared = 0.0;
+     bool forbidden = false;
+     std::set<Segment> seen;
+@@ -1787,7 +1790,8 @@
+     // Preserve the closest native single-target candidates before exploring
+     // constrained corridor pairs. The previous boundary prefix excluded
+     // closer valid targets from all eight attempts.
+-    trySingles(4, true);
++    // F19O: reserve the initial candidate budget for corridor pairs.
++    // Single-target probes remain available after pair evaluation.
+     if (historyCancelled || delegate.GetCancellable().IsCancelled())
+       return RouterResultCode::Cancelled;
+     // Walk beyond the sparse toll-exemption keys on legal motorway
