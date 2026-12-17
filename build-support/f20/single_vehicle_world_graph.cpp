@@ -146,7 +146,8 @@ bool SingleVehicleWorldGraph::IsPassThroughAllowed(NumMwmId mwmId, uint32_t feat
 
 RouteWeight SingleVehicleWorldGraph::HeuristicCostEstimate(ms::LatLon const & from, ms::LatLon const & to)
 {
-  return RouteWeight(m_estimator->CalcHeuristic(from, to));
+  // A* potential is a search bound, not travelled time.
+  return RouteWeight(m_estimator->CalcHeuristic(from, to)).WithElapsedSeconds(0.0);
 }
 
 RouteWeight SingleVehicleWorldGraph::CalcSegmentWeight(Segment const & segment, EdgeEstimator::Purpose purpose)
