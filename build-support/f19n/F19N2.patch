@@ -1,0 +1,46 @@
+--- a/libs/routing/index_router.cpp
++++ b/libs/routing/index_router.cpp
+@@ -1688,6 +1688,10 @@
+     std::set<Segment> tried;
+     std::set<Segment> covered;
+     std::set<std::tuple<NumMwmId, uint32_t, bool>> triedDirectedFeatures;
++    // F19N2: reserve late single-target probes for the vicinity of an
++    // already validated route. This is a sampling heuristic, not an ETA bound.
++    double lateRadius = 0.0;
++    size_t remote = 0;
+     auto const trySingles = [&](size_t limit, bool diverse) {
+       for (auto const & item : targets)
+       {
+@@ -1696,6 +1700,13 @@
+         auto const & v = item.second;
+         if (covered.count(v)) continue;
+         if (tried.count(v)) continue;
++        if (lateRadius > 0)
++        {
++          auto const point = starter.GetPoint(v,true);
++          auto const via = ms::DistanceOnEarth(starter.GetStartJunction().GetLatLon(), point) +
++                           ms::DistanceOnEarth(point, starter.GetFinishJunction().GetLatLon());
++          if (via > lateRadius) { ++remote; continue; }
++        }
+         if (!plausible(v)) { ++singlesPruned; continue; }
+         auto const featureDirection = std::make_tuple(v.GetMwmId(), v.GetFeatureId(), v.IsForward());
+         if (diverse && triedDirectedFeatures.count(featureDirection)) continue;
+@@ -1888,9 +1899,17 @@
+     LOG(LINFO, ("F19N pairs attempts calls hits complete",pairs.size(),pairAttempts,calls,hits,complete));
+     // Use the remaining original attempt/time budget, without a boundary
+     // prefix or feature-level exclusion of remaining directed segments.
++    if (accepted && complete && !routingResult.m_path.empty())
++    {
++      auto const & path = routingResult.m_path;
++      for (size_t i=0; i<path.size(); ++i)
++        lateRadius += ms::DistanceOnEarth(starter.GetRouteJunction(path,i).GetLatLon(),
++                                         starter.GetRouteJunction(path,i+1).GetLatLon());
++      lateRadius *= 2.0;
++    }
+     trySingles(8, true);
+     trySingles(8, false);
+-    LOG(LINFO, ("F19N single calls pruned",singleCalls,singlesPruned));
++    LOG(LINFO, ("F19N single calls pruned remote",singleCalls,singlesPruned,remote));
+     if (historyCancelled || delegate.GetCancellable().IsCancelled())
+       return RouterResultCode::Cancelled;
+     LOG(LINFO, ("F19 official targets", targets.size(), "attempted features", tried.size(), "accepted", accepted));
