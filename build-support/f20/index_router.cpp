@@ -372,7 +372,8 @@ RouterResultCode IndexRouter::CalculateRoute(Checkpoints const & checkpoints, m2
         for (auto const & region : kRegions)
         {
           platform::CountryFile country(std::string(region.name));
-          auto const id = m_dataSource.GetMwmIdByCountryFile(country);
+          if (!m_numMwmIds->ContainsFile(country)) continue;
+          auto const id = m_dataSource.GetMwmId(m_numMwmIds->GetId(country));
           if (!id.IsAlive()) continue;
           auto const & file = id.GetInfo()->GetLocalFile();
           if (VerifiedMapFile(region.name, file.GetPath(MapFileType::Map), file.GetVersion()))

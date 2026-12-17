@@ -2,7 +2,7 @@ name: F20 verified native source and constrained host replay
 on:
   push:
     branches: [cb6-f19l-loop-isolated]
-    paths: ['.github/workflows/cb6-f20-runtime.yml']
+    paths: ['.github/workflows/cb6-f20-runtime.yml', 'build-support/f20/index_router.cpp', 'build-support/f20/cb6_direct_fare_runtime.hpp']
   workflow_dispatch:
 permissions:
   contents: read
