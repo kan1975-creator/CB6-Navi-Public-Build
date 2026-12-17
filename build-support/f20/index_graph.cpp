@@ -19,6 +19,9 @@
 #include "base/timer.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstdint>
 #include <limits>
 #include <utility>
 
@@ -26,6 +29,22 @@ namespace routing
 {
 using namespace base;
 using namespace std;
+
+namespace
+{
+struct F20WeightCounters
+{
+  uint64_t calls = 0, eligible = 0, ordinary = 0, motorway = 0, other = 0, illegal = 0;
+  ~F20WeightCounters()
+  {
+    if (std::getenv("CB6_F20_WEIGHT_TRACE"))
+      std::fprintf(stderr, "F20_WEIGHT calls=%llu eligible=%llu ordinary_adjusted=%llu motorway_unadjusted=%llu other_unadjusted=%llu illegal=%llu\n",
+        (unsigned long long)calls, (unsigned long long)eligible, (unsigned long long)ordinary,
+        (unsigned long long)motorway, (unsigned long long)other, (unsigned long long)illegal);
+  }
+};
+thread_local F20WeightCounters f20Counters;
+}
 
 bool IsUTurn(Segment const & u, Segment const & v)
 {
@@ -549,13 +568,25 @@ RouteWeight IndexGraph::CalculateEdgeWeight(EdgeEstimator::Purpose purpose, bool
   auto const & from_segment = isOutgoing ? from : to;
   auto const & to_road = GetRoadGeometry(to_segment.GetFeatureId());
   auto segmentWeight = m_estimator->CalcSegmentWeight(to_segment, to_road, purpose);
+  bool const trace = std::getenv("CB6_F20_WEIGHT_TRACE") != nullptr;
+  if (trace && purpose == EdgeEstimator::Purpose::Weight) ++f20Counters.calls;
   if (purpose == EdgeEstimator::Purpose::Weight && to_segment.IsRealSegment() &&
       m_avoidRoutingOptions.Has(RoutingOptions::Toll) &&
       !m_avoidRoutingOptions.Has(RoutingOptions::Motorway) && cb6::direct_fare::g_lookup)
   {
     auto const evidence = cb6::direct_fare::g_lookup(to_segment);
+    if (trace) ++f20Counters.eligible;
     if (evidence.legal && cb6::direct_fare::Resolve(evidence.fare) == cb6::direct_fare::Fare::Ordinary)
+    {
       segmentWeight *= 1.10;
+      if (trace) ++f20Counters.ordinary;
+    }
+    else if (trace)
+    {
+      if (!evidence.legal) ++f20Counters.illegal;
+      else if (evidence.motorway) ++f20Counters.motorway;
+      else ++f20Counters.other;
+    }
   }
   auto const weight = RouteWeight(segmentWeight).WithElapsedSeconds(
       m_estimator->CalcSegmentWeight(to_segment, to_road, EdgeEstimator::Purpose::ETA));
