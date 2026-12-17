@@ -341,6 +341,12 @@ void IndexGraph::ReconstructJointSegment(astar::VertexData<JointSegment, RouteWe
     auto const increment = [currentPointId, lastPointId](uint32_t pointId)
     { return currentPointId < lastPointId ? pointId + 1 : pointId - 1; };
 
+    // Reverse search has no departure-relative arrival time. Fail closed on conditional roads.
+    if (!isOutgoing && (m_roadAccess.GetWayToAccessConditional().count(firstChild.GetFeatureId()) ||
+                        m_roadAccess.GetWayToAccessConditional().count(parent.GetFeatureId()) ||
+                        m_roadAccess.GetPointToAccessConditional().count(parent.GetRoadPoint(isOutgoing))))
+      continue;
+
     if (IsAccessNoForSure(firstChild.GetFeatureId(), weightTimeToParent, true /* useAccessConditional */))
       continue;
 
@@ -366,7 +372,8 @@ void IndexGraph::ReconstructJointSegment(astar::VertexData<JointSegment, RouteWe
     bool noRoadAccess = false;
     do
     {
-      if (IsAccessNoForSure(current.GetRoadPoint(isOutgoing), elapsedToCurrent, true /* useAccessConditional */))
+      if ((!isOutgoing && m_roadAccess.GetPointToAccessConditional().count(current.GetRoadPoint(isOutgoing))) ||
+          IsAccessNoForSure(current.GetRoadPoint(isOutgoing), elapsedToCurrent, true /* useAccessConditional */))
       {
         noRoadAccess = true;
         break;
@@ -406,6 +413,12 @@ void IndexGraph::GetNeighboringEdge(astar::VertexData<Segment, RouteWeight> cons
     return;
 
   if (IsRestricted(from, from.GetFeatureId(), to.GetFeatureId(), isOutgoing, parents))
+    return;
+
+  if (!isOutgoing && useAccessConditional &&
+      (m_roadAccess.GetWayToAccessConditional().count(from.GetFeatureId()) ||
+       m_roadAccess.GetWayToAccessConditional().count(to.GetFeatureId()) ||
+       m_roadAccess.GetPointToAccessConditional().count(from.GetRoadPoint(isOutgoing))))
     return;
 
   if (IsAccessNoForSure(to.GetFeatureId(), weightToFrom, useAccessConditional))
