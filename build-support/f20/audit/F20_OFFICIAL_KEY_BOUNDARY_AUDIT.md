@@ -1,0 +1,6 @@
+# F20 read-only audit
+Official free union 798, paid 39, overlap 0, 116 region-feature pairs. All 798 found uniquely in existing tariff rows: East 369 free, West 206 free, North 181 free, Sapporo 42 paid (official override). TSV SHA256 dbf4985ee32ed54b3c5097d7e469d854e010d634719861d8029325d2a6a601e4. This is a tariff join, not MWM topology verification.
+Joint boundary: single_vehicle_world_graph.cpp:41-86 CheckAndProcessTransitFeatures calls currentIndexGraph.GetJointEdgeByLastPoint after twin fare check; index_graph.cpp:199-215 passes VertexData::Zero to ReconstructJointSegment, losing departure-relative elapsed input. Parent weights copied from original edge. Destination graph conditional validation not established.
+Fake mapping: index_graph_starter.cpp:101-104 ConvertToReal uses FindReal; AddEnding:347-435 distinguishes PureFake and PartOfReal, registers real direction. Final audit index_router.cpp:704 skips conversion failures without explicit type check. Completeness not proven.
+Final ETA: index_router.cpp:1699-1737 calls CalculateETA then ReconstructRoute; index_graph_starter.cpp:302-345 has no cumulative arrival parameter. No explicit final time-dependent legality check in these functions. Transitive audit pending.
+No engine changes, no AST regeneration, no route tests. Actual MWM connectivity and free candidate exclusion cause remain unresolved.
