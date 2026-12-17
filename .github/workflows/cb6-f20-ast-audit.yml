@@ -43,12 +43,17 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out
+          set -x
           cmp handoff/build-support/f20/audit/defines.hpp comaps/defines.hpp
           UTF8_HEADER="$(find comaps/3party -path '*/utf8/unchecked.h' -print -quit)"
           test -n "$UTF8_HEADER"
           UTF8_INCLUDE="$(dirname "$(dirname "$UTF8_HEADER")")"
           CXX="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++"
+          if [[ ! -x "$CXX" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
           test -x "$CXX"
+          "$CXX" --version
           for variant in standard cb6; do
             if [[ "$variant" == cb6 ]]; then
               cp handoff/build-support/f20/{index_graph.cpp,index_router.cpp,index_graph_starter.cpp,single_vehicle_world_graph.cpp,world_graph.cpp,cb6_direct_fare_policy.hpp,cb6_direct_fare_joint.hpp,cb6_direct_fare_graph.hpp,cb6_direct_fare_reader.hpp,cb6_direct_fare_reader.cpp,cb6_direct_fare_source.hpp,cb6_direct_fare_runtime.hpp,route_weight.hpp,route_weight.cpp,road_access.cpp} comaps/libs/routing/
@@ -59,6 +64,7 @@ jobs:
           done
           sha256sum out/*.ast > out/SHA256SUMS
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: CB6_F20_SEMANTIC_AST
           path: out/
