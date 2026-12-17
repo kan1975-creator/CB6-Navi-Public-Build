@@ -1,0 +1,207 @@
+--- a/libs/routing/index_router.cpp
++++ b/libs/routing/index_router.cpp
+@@ -1519,6 +1519,15 @@
+     // Generated joins must not introduce a highway reversal. A native
+     // seed or separate checkpoint legs can require legal backtracking.
+     bool generated = false, evaluatedJoin = false;
++    std::optional<double> directEta;
++    size_t singlesPruned = 0, singleCalls = 0;
++    // Screening only. Never add the direction preference to the time estimate.
++    auto plausible = [&](Segment const & v) {
++      if (!directEta) return true;
++      double const via = starter.HeuristicCostEstimate(starter.GetStartSegment(), v).GetWeight() +
++                         starter.HeuristicCostEstimate(v, starter.GetFinishSegment()).GetWeight();
++      return !std::isfinite(via) || via * 0.8 <= *directEta;
++    };
+     auto const highwayReturn = [&](auto const & path) {
+       std::set<Segment> seen;
+       for (auto v : path)
+@@ -1570,7 +1579,7 @@
+       {
+         evaluatedJoin |= generated;
+         auto const score = metrics(candidate);
+-        double const ordinary = metrics(fallback).first;
++        double const ordinary = *directEta;
+         LOG(LINFO, ("F19M whole ETA, adjusted, direct", score.first, score.second, ordinary));
+         if (!std::isfinite(score.second) || score.second > ordinary)
+           return std::chrono::steady_clock::now() >= phaseDeadline;
+@@ -1578,6 +1587,7 @@
+       if (!toll && !certified && (!fallbackAvailable || candidate.m_distance < fallback.m_distance))
+       {
+         fallback = std::move(candidate);
++        directEta = metrics(fallback).first;
+         fallbackAvailable = true;
+       }
+       if (m_cb6CaptureAlternatives && certified && !toll)
+@@ -1686,6 +1696,7 @@
+         auto const & v = item.second;
+         if (covered.count(v)) continue;
+         if (tried.count(v)) continue;
++        if (!plausible(v)) { ++singlesPruned; continue; }
+         auto const featureDirection = std::make_tuple(v.GetMwmId(), v.GetFeatureId(), v.IsForward());
+         if (diverse && triedDirectedFeatures.count(featureDirection)) continue;
+         tried.emplace(v);
+@@ -1693,9 +1704,12 @@
+         typename Algo::template Params<> left(starter, starter.GetStartSegment(), v, delegate.GetCancellable());
+         typename Algo::template Params<> right(starter, v, starter.GetFinishSegment(), delegate.GetCancellable());
+         RoutingResult<Vertex, Weight> first, second;
++        ++singleCalls;
+         auto const l = Algo().FindPathBidirectional(left, first);
+         starter.DropAStarParents();
+         if (l != Algo::Result::OK || first.m_path.empty()) continue;
++        if (std::chrono::steady_clock::now() >= phaseDeadline || delegate.GetCancellable().IsCancelled()) break;
++        ++singleCalls;
+         auto const r = Algo().FindPathBidirectional(right, second);
+         starter.DropAStarParents();
+         if (r != Algo::Result::OK || second.m_path.empty() ||
+@@ -1714,6 +1728,7 @@
+           Cb6DiverseOrdinaryGraph graph(starter, blocked, true);
+           typename Algo::template Params<> alternate(graph, v, starter.GetFinishSegment(), delegate.GetCancellable());
+           RoutingResult<Vertex, Weight> replacement;
++          ++singleCalls;
+           auto const status = Algo().FindPathBidirectional(alternate, replacement);
+           starter.DropAStarParents();
+           if (status == Algo::Result::Cancelled) { historyCancelled = true; break; }
+@@ -1751,10 +1766,14 @@
+       return RouterResultCode::Cancelled;
+     // Walk beyond the sparse toll-exemption keys on legal motorway
+     // edges. An intermediate off-ramp counts even if the mainline continues.
++    // F19N: cache outgoing edges only for ranking. Final paths still come
++    // from native A* and pass the ordered-history and fare guards.
++    struct Arc { Segment to; double eta; };
++    std::map<Segment, std::vector<Arc>> arcs;
+     std::set<Segment> eligible, entries, exits;
+     std::vector<Segment> queue;
+     for (auto const & item : targets)
+-      if (eligible.insert(item.second).second) queue.push_back(item.second);
++      if (plausible(item.second) && eligible.insert(item.second).second) queue.push_back(item.second);
+     auto const active = [&] {
+       return !delegate.GetCancellable().IsCancelled() &&
+              std::chrono::steady_clock::now() < phaseDeadline;
+@@ -1765,18 +1784,24 @@
+       IndexGraphStarter::EdgeListT in, out;
+       starter.GetIngoingEdgesList({v, Weight(0.0)}, in);
+       starter.GetOutgoingEdgesList({v, Weight(0.0)}, out);
+-      auto visit = [&](auto const & edges, auto & ports) {
++      auto visit = [&](auto const & edges, auto & ports, bool outgoing) {
+         for (auto const & edge : edges)
+         {
+           auto const next = edge.GetTarget();
+           if (!next.IsRealSegment() || Cb6F10Paid(next, m_dataSource)) continue;
+           if (starter.GetRoutingOptions(next).Has(RoutingOptions::Option::Toll) && !member(next)) continue;
+           if (!motorway(next)) ports.insert(v);
+-          else if (eligible.insert(next).second) queue.push_back(next);
++          else if (next != v.GetReversed() && plausible(next))
++          {
++            if (eligible.insert(next).second) queue.push_back(next);
++            if (!outgoing) continue;
++            auto const dt = starter.CalculateETA(v, next);
++            if (std::isfinite(dt) && dt >= 0) arcs[v].push_back({next,dt});
++          }
+         }
+       };
+-      visit(in, entries);
+-      visit(out, exits);
++      visit(in, entries, false);
++      visit(out, exits, true);
+     }
+     using Port = std::pair<double, Segment>;
+     std::vector<Port> ordered;
+@@ -1791,36 +1816,57 @@
+     for (auto const & origin : ordered)
+     {
+       if (!active() || work >= 16384) break;
+-      std::vector<Segment> reach{origin.second};
+-      std::set<Segment> visited{origin.second};
+-      for (size_t i=0; i<reach.size() && work<16384 && active(); ++i, ++work)
++      // Settle the shortest motorway walk per vertex. A key on a
++      // longer loop cannot turn an ordinary walk into a qualifying pair.
++      using Label = std::tuple<double,Segment,bool>;
++      std::set<Label> frontier{{0.0,origin.second,!member(origin.second)}};
++      std::set<Segment> settled;
++      while (!frontier.empty() && work < 16384 && active())
+       {
+-        auto const v = reach[i];
+-        if (i && exits.count(v))
+-          pairs.emplace_back(origin.first + estimate(origin.second,v) +
+-                             estimate(v,starter.GetFinishSegment()), origin.second,v);
+-        IndexGraphStarter::EdgeListT edges;
+-        starter.GetOutgoingEdgesList({v, Weight(0.0)}, edges);
+-        for (auto const & e : edges)
+-          if (eligible.count(e.GetTarget()) && visited.insert(e.GetTarget()).second)
+-            reach.push_back(e.GetTarget());
++        auto const [seconds,v,missing] = *frontier.begin();
++        frontier.erase(frontier.begin());
++        if (!settled.insert(v).second) continue;
++        ++work;
++        if (!missing && v != origin.second && exits.count(v))
++          pairs.emplace_back(origin.first + seconds + estimate(v,starter.GetFinishSegment()),origin.second,v);
++        auto const found = arcs.find(v);
++        if (found == arcs.end()) continue;
++        for (auto const & arc : found->second)
++          if (!settled.count(arc.to))
++            frontier.emplace(seconds+arc.eta,arc.to,missing && !member(arc.to));
+       }
+     }
+     std::sort(pairs.begin(),pairs.end());
+     LOG(LINFO, ("F19M entry exit pairs work",entries.size(),exits.size(),pairs.size(),work));
+-    size_t pairAttempts = 0;
++    // Reuse identical portal legs. Spend at most the previous 4 x 3
++    // searches, including failures, and cap memory per routing request.
++    using LegKey = std::pair<Segment,Segment>;
++    std::map<LegKey,RoutingResult<Vertex,Weight>> legs;
++    size_t pairAttempts = 0, calls = 0, hits = 0, cached = 0, complete = 0;
+     for (auto const & pair : pairs)
+     {
+-        if (pairAttempts >= 4 || !active()) break;
++        if (calls >= 12 || !active()) break;
+         Port const entry{0, std::get<1>(pair)}, exit{0, std::get<2>(pair)};
+         ++pairAttempts;
+         RoutingResult<Vertex, Weight> joined, middle, tail;
+         auto leg = [&](Segment const & from, Segment const & to, auto & route) {
++          LegKey const key{from,to};
++          auto const it = legs.find(key);
++          if (it != legs.end()) { ++hits; route = it->second; return true; }
++          if (calls >= 12 || !active()) return false;
++          ++calls;
+           typename Algo::template Params<> p(starter, from, to, delegate.GetCancellable());
+           auto const status = Algo().FindPathBidirectional(p, route);
+           starter.DropAStarParents();
+-          return status == Algo::Result::OK && !route.m_path.empty() &&
+-                 route.m_path.front() == from && route.m_path.back() == to;
++          if (status != Algo::Result::OK || route.m_path.empty() ||
++              route.m_path.front() != from || route.m_path.back() != to) return false;
++          if ((from == starter.GetStartSegment() || to == starter.GetFinishSegment()) &&
++              cached + route.m_path.size() <= 8192)
++          {
++            cached += route.m_path.size();
++            legs.emplace(key,route);
++          }
++          return true;
+         };
+         if (!leg(entry.second, exit.second, middle) ||
+             !std::all_of(middle.m_path.begin(), middle.m_path.end(), [&](auto seg) {
+@@ -1835,19 +1881,20 @@
+           joined.m_path.insert(joined.m_path.end(), std::next(part->m_path.begin()), part->m_path.end());
+           joined.m_distance += part->m_distance;
+         }
+-        if (starter.CheckLength(joined.m_distance)) emit(std::move(joined));
++        if (starter.CheckLength(joined.m_distance)) { ++complete; emit(std::move(joined)); }
+         if (historyCancelled || delegate.GetCancellable().IsCancelled())
+           return RouterResultCode::Cancelled;
+     }
+-    LOG(LINFO, ("F19H corridor pair attempts", pairAttempts));
++    LOG(LINFO, ("F19N pairs attempts calls hits complete",pairs.size(),pairAttempts,calls,hits,complete));
+     // Use the remaining original attempt/time budget, without a boundary
+     // prefix or feature-level exclusion of remaining directed segments.
+     trySingles(8, true);
+     trySingles(8, false);
++    LOG(LINFO, ("F19N single calls pruned",singleCalls,singlesPruned));
+     if (historyCancelled || delegate.GetCancellable().IsCancelled())
+       return RouterResultCode::Cancelled;
+     LOG(LINFO, ("F19 official targets", targets.size(), "attempted features", tried.size(), "accepted", accepted));
+-    auto const status = (accepted || (evaluatedJoin && fallbackAvailable)) ? Algo::Result::OK : Cb6FindHistoryPaths(starter, delegate.GetCancellable(), seed.m_path, member, emit, true, phaseDeadline);
++    auto const status = (accepted || ((evaluatedJoin || (tried.empty() && singlesPruned)) && fallbackAvailable)) ? Algo::Result::OK : Cb6FindHistoryPaths(starter, delegate.GetCancellable(), seed.m_path, member, emit, true, phaseDeadline);
+     LOG(LINFO, ("F09U candidates", fallbackAvailable, accepted));
+     result = ConvertResult<Vertex, Edge, Weight>(status);
+     if (accepted && status != Algo::Result::Cancelled) result = RouterResultCode::NoError;
