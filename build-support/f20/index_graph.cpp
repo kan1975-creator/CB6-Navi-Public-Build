@@ -265,14 +265,16 @@ void IndexGraph::GetNeighboringEdges(astar::VertexData<Segment, RouteWeight> con
   auto const & from = fromVertexData.m_vertex;
   if ((isOutgoing || bidirectional) && rp.GetPointId() + 1 < road.GetPointsCount())
   {
-    GetNeighboringEdge(fromVertexData, Segment(from.GetMwmId(), rp.GetFeatureId(), rp.GetPointId(), isOutgoing),
-                       isOutgoing, edges, parents, useAccessConditional);
+    Segment const candidate(from.GetMwmId(), rp.GetFeatureId(), rp.GetPointId(), isOutgoing);
+    if (!useRoutingOptions || cb6::direct_fare::SegmentAllowed(candidate, m_avoidRoutingOptions))
+      GetNeighboringEdge(fromVertexData, candidate, isOutgoing, edges, parents, useAccessConditional);
   }
 
   if ((!isOutgoing || bidirectional) && rp.GetPointId() > 0)
   {
-    GetNeighboringEdge(fromVertexData, Segment(from.GetMwmId(), rp.GetFeatureId(), rp.GetPointId() - 1, !isOutgoing),
-                       isOutgoing, edges, parents, useAccessConditional);
+    Segment const candidate(from.GetMwmId(), rp.GetFeatureId(), rp.GetPointId() - 1, !isOutgoing);
+    if (!useRoutingOptions || cb6::direct_fare::SegmentAllowed(candidate, m_avoidRoutingOptions))
+      GetNeighboringEdge(fromVertexData, candidate, isOutgoing, edges, parents, useAccessConditional);
   }
 }
 
@@ -413,8 +415,6 @@ void IndexGraph::GetNeighboringEdge(astar::VertexData<Segment, RouteWeight> cons
 {
   auto const & from = fromVertexData.m_vertex;
   auto const & weightToFrom = fromVertexData.m_realDistance;
-  if (!cb6::direct_fare::SegmentAllowed(to, m_avoidRoutingOptions))
-    return;
 
   if (IsUTurn(from, to) && IsUTurnAndRestricted(from, to, isOutgoing))
     return;
@@ -573,3 +573,4 @@ RouteWeight IndexGraph::getTurnPenalty(EdgeEstimator::Purpose purpose, Segment c
   return {m_estimator->GetTurnPenalty(purpose, signed_angle, from_road, to_road, m_isLeftHandTraffic), 0, 0, 0, 0};
 }
 }  // namespace routing
+

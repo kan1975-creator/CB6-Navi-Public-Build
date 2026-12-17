@@ -1,0 +1,75 @@
+name: F20 direct fare source integration ARM64
+on:
+  push:
+    branches: [cb6-f19l-loop-isolated]
+    paths: ['.github/workflows/cb6-f20-source.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      COMAPS_SHA: 7113ccb5f086183f8884b2aa4e58c987466b6704
+      SKIP_MAP_DOWNLOAD: '1'
+      SKIP_GENERATE_SYMBOLS: '1'
+      SKIP_GENERATE_DRULES: '1'
+      SKIP_GENERATE_JSON_STRINGS: '1'
+      SKIP_GENERATE_STRINGS: '1'
+      SKIP_GENERATE_SERBIAN_LATIN_STRINGS: '1'
+      SKIP_PYTHON_VENV: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: handoff
+          sparse-checkout: build-support
+          persist-credentials: false
+      - name: Fixed source and dependencies (no map distributor or index generation)
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps config remote.origin.promisor true
+          git -C comaps config remote.origin.partialclonefilter blob:none
+          git -C comaps config core.sparseCheckout true
+          printf '/*\n!*.mwm\n' > comaps/.git/info/sparse-checkout
+          git -C comaps fetch --filter=blob:none --depth=1 origin "$COMAPS_SHA"
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = "$COMAPS_SHA"
+          git -C comaps submodule sync --recursive
+          git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C comaps submodule update --init --recursive --depth=1 --jobs=4
+          mkdir -p arm64
+          (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          git -C comaps submodule status --recursive > arm64/submodules.txt
+          if grep -E '^[+U-]' arm64/submodules.txt; then exit 1; fi
+      - name: Compile changed F20 source and routing units
+        run: |
+          set -euo pipefail
+          cp handoff/build-support/f20/{index_graph.cpp,index_router.cpp,index_graph_starter.cpp,single_vehicle_world_graph.cpp,world_graph.cpp,cb6_direct_fare_policy.hpp,cb6_direct_fare_joint.hpp,cb6_direct_fare_graph.hpp,cb6_direct_fare_reader.hpp,cb6_direct_fare_reader.cpp,cb6_direct_fare_source.hpp} comaps/libs/routing/
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
+          CXX="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++"
+          UTF8_HEADER="$(find comaps/3party -path '*/utf8/unchecked.h' -print -quit)"
+          test -n "$UTF8_HEADER"
+          UTF8_INCLUDE="$(dirname "$(dirname "$UTF8_HEADER")")"
+          for unit in cb6_direct_fare_reader index_graph index_graph_starter single_vehicle_world_graph world_graph index_router; do
+            "$CXX" -I"$UTF8_INCLUDE" -std=c++23 -O1 -DNDEBUG -Icomaps/libs -Icomaps -Icomaps/3party/boost -Icomaps/3party -c "comaps/libs/routing/$unit.cpp" -o "arm64/$unit.o" 2>&1 | tee "arm64/$unit.compile.log"
+            readelf -h "arm64/$unit.o" | tee "arm64/$unit.elf.txt"
+            grep -q AArch64 "arm64/$unit.elf.txt"
+          done
+          cp handoff/build-support/f20/{cb6_direct_fare_reader.hpp,cb6_direct_fare_reader.cpp,cb6_direct_fare_source.hpp,cb6_direct_fare_graph.hpp,index_graph.cpp,index_graph_starter.cpp,single_vehicle_world_graph.cpp,world_graph.cpp,index_router.cpp} arm64/
+          (cd arm64 && sha256sum *.o *.hpp *.cpp > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F20_SOURCE_ARM64
+          path: arm64/
+          retention-days: 90
