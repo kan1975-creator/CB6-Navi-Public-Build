@@ -18,6 +18,7 @@ if not loader.is_file():
 if not loader.is_file(): raise SystemExit('Bundled dynamic loader missing')
 cpu=min(os.sched_getaffinity(0))
 env=dict(os.environ,LD_LIBRARY_PATH=str((a.portable/'lib').resolve()))
+env['CB6_F20_WEIGHT_TRACE']='1'
 results=[]
 for mode in a.mode or (1,2):
  out=(a.output/f'mode{mode}').resolve()
@@ -35,12 +36,16 @@ for mode in a.mode or (1,2):
   _,status,usage=os.wait4(proc.pid,0)
   proc.returncode=os.waitstatus_to_exitcode(status)
  data={'mode':mode,'exit':proc.returncode,'wall_seconds':time.monotonic()-start,'peak_rss_kib':usage.ru_maxrss,'cpu':cpu}
+ data['weight_trace']=[line.strip() for line in (out/'run.log').open() if line.startswith('F20_WEIGHT ')]
  summary=out/'route_summary.tsv'
  if proc.returncode==0 and summary.exists():
   data['summary']=list(csv.DictReader(summary.open(),delimiter='\t'))
   seg=out/'route_segments.tsv'
   if any(r['status']=='0' and r['valid']=='1' for r in data['summary']) and seg.exists():
    rows=list(csv.DictReader(seg.open(),delimiter='\t'))
+   data['route_real_segments']=len(rows)
+   data['route_real_metres']=sum(float(r['interval_metres']) for r in rows)
+   data['route_real_seconds']=sum(float(r['interval_seconds']) for r in rows)
    keys={(r['region'],r['feature'],r['segment'],r['forward']) for r in rows}
    data['reverse_physical_overlap']=sum((r,f,s,'0' if d=='1' else '1') in keys for r,f,s,d in keys)//2
    with (out/'independent_audit.log').open('w') as log:
