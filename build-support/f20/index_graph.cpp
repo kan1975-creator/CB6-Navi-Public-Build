@@ -376,7 +376,15 @@ void IndexGraph::ReconstructJointSegment(astar::VertexData<JointSegment, RouteWe
       continue;
 
     if (IsRestricted(parentJoint, parent.GetFeatureId(), firstChild.GetFeatureId(), isOutgoing, parents))
+    {
+      if (cb6::direct_fare::TraceCandidates())
+      {
+        ++cb6::direct_fare::g_trace.restricted;
+        if (cb6::direct_fare::g_lookup)
+          cb6::direct_fare::TraceEvidence("restricted", firstChild, cb6::direct_fare::g_lookup(firstChild), false);
+      }
       continue;
+    }
 
     if (!cb6::direct_fare::JointAllowed(firstChild, lastPointId, isOutgoing, m_avoidRoutingOptions))
       continue;
