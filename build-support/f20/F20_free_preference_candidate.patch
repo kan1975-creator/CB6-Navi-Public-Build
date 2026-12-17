@@ -1,0 +1,21 @@
+--- a/libs/routing/index_graph.cpp
++++ b/libs/routing/index_graph.cpp
+@@ -549,7 +549,17 @@
+   auto const & to_segment = isOutgoing ? to : from;
+   auto const & from_segment = isOutgoing ? from : to;
+   auto const & to_road = GetRoadGeometry(to_segment.GetFeatureId());
+-  auto const weight = RouteWeight(m_estimator->CalcSegmentWeight(to_segment, to_road, purpose));
++  auto segmentWeight = m_estimator->CalcSegmentWeight(to_segment, to_road, purpose);
++  // Experimental preference: never lower the original heuristic bound or change ETA.
++  if (purpose == EdgeEstimator::Purpose::Weight && to_segment.IsRealSegment() &&
++      m_avoidRoutingOptions.Has(RoutingOptions::Toll) &&
++      !m_avoidRoutingOptions.Has(RoutingOptions::Motorway) && cb6::direct_fare::g_lookup)
++  {
++    auto const evidence = cb6::direct_fare::g_lookup(to_segment);
++    if (evidence.legal && cb6::direct_fare::Resolve(evidence.fare) == cb6::direct_fare::Fare::Ordinary)
++      segmentWeight *= 1.10;
++  }
++  auto const weight = RouteWeight(segmentWeight);
+   auto const penalties = GetPenalties(purpose, isOutgoing ? from : to, isOutgoing ? to : from, prevWeight);
+   auto const turn_penalty = getTurnPenalty(purpose, from_segment, to_segment);
+   return weight + penalties + turn_penalty;
