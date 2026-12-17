@@ -1,0 +1,119 @@
+#pragma once
+#include "cb6_direct_fare_source.hpp"
+#include "coding/sha1.hpp"
+#include <algorithm>
+#include <array>
+#include <filesystem>
+#include <cstdlib>
+#include <iterator>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <regex>
+#include <set>
+#include <sstream>
+#include <tuple>
+#include <zlib.h>
+
+namespace routing::cb6::direct_fare {
+namespace fs=std::filesystem;
+struct RegionIdentity { std::string_view name, mapSha, tariffSha; uint64_t bytes; };
+inline constexpr std::array<RegionIdentity,4> kRegions={{
+ {"Japan_Hokkaido Region_East","5cb9fa4ceffe85be935e21a8ebe9fa2aacd4617c","fa25b3d739d43ddcd1c1884285d89cd343f7a117",40435132},
+ {"Japan_Hokkaido Region_North","8daa87aae6aa67886fbc11bb404948e88d9f85fa","ee8ee3c407f650eddc2294ce9f2191e4f9ee62b3",53294712},
+ {"Japan_Hokkaido Region_Sapporo","3fd6e8e9dc78ae120f3a2ebce64864ff4e954963","690f7cd6f0a30d66aa51b39d9b6e09b1f999c015",76435111},
+ {"Japan_Hokkaido Region_West","15fad70d7a12811acc741586e91c464ffa605ed0","f8b5ca80ffffe6357d00a9ca54cde91a8c32a33f",36546843}
+}};
+inline std::string Sha1Hex(std::string const & path) {
+  auto const hash=coding::SHA1::Calculate(path);
+  std::string out; out.reserve(40);
+  for(auto b:hash) {out+="0123456789abcdef"[b>>4];out+="0123456789abcdef"[b&15];}
+  return out;
+}
+inline bool VerifiedMapFile(std::string_view region,std::string const & path,int64_t version) {
+  auto it=std::find_if(kRegions.begin(),kRegions.end(),[&](auto const & r){return r.name==region;});
+  if(it==kRegions.end() || version!=261101) return false;
+  std::error_code ec; auto size=fs::file_size(path,ec);
+  return !ec && size==it->bytes && Sha1Hex(path)==it->mapSha;
+}
+class RuntimeSource {
+  using Key=std::tuple<std::string,uint32_t,uint32_t,bool>;
+  using LocalKey=std::tuple<uint32_t,uint32_t,bool>;
+  fs::path m_root;
+  std::set<Key> m_free,m_paid;
+  std::unique_ptr<FareReader> m_reader;
+  static Key Own(NamedKey const & k) {return {std::string(k.region),k.feature,k.segment,k.forward};}
+  static std::string Read(fs::path const & path,std::string_view sha) {
+    if(!fs::is_regular_file(path) || Sha1Hex(path.string())!=sha) throw std::runtime_error("unverified official fare file");
+    std::ifstream in(path); if(!in) throw std::runtime_error("missing official fare file");
+    return std::string(std::istreambuf_iterator<char>(in),{});
+  }
+  static void ParseOfficial(std::string const & text,std::set<Key> & keys) {
+    static std::regex const re(R"CB6(\{"([^"]+)",([0-9]+),([0-9]+),(true|false)\})CB6");
+    for(std::sregex_iterator i(text.begin(),text.end(),re),end;i!=end;++i) {
+      auto f=std::stoul((*i)[2]),s=std::stoul((*i)[3]); if(f>UINT32_MAX||s>UINT32_MAX) throw std::runtime_error("official key overflow");
+      if(!keys.emplace((*i)[1].str(),uint32_t(f),uint32_t(s),(*i)[4]=="true").second) throw std::runtime_error("duplicate official key");
+    }
+  }
+  explicit RuntimeSource(fs::path root):m_root(std::move(root)) {
+    for(auto const & r:kRegions) {
+      auto p=m_root/std::string(r.name)/"tariff.tsv.gz";
+      if(!fs::is_regular_file(p) || Sha1Hex(p.string())!=r.tariffSha) throw std::runtime_error("invalid tariff source");
+    }
+    ParseOfficial(Read(m_root/"F07R_membership.txt","88ac4fd57f31ea78f0eb4742799d63701507f793"),m_free);
+    auto f10=Read(m_root/"cb6_f10_fare.hpp","755efcf0bea76eeab263887f5a08f62f890c8b7e");
+    auto f=f10.find("kF10Free[]"),p=f10.find("kF10Paid[]");
+    if(f==std::string::npos||p==std::string::npos||p<=f) throw std::runtime_error("official table structure");
+    ParseOfficial(f10.substr(f,p-f),m_free);ParseOfficial(f10.substr(p),m_paid);
+    if(m_free.size()!=798||m_paid.size()!=39) throw std::runtime_error("official count");
+    std::vector<NamedKey> free,paid;
+    for(auto const & [r,f,s,d]:m_free) {if(m_paid.count({r,f,s,d})) throw std::runtime_error("official conflict");free.push_back({r,f,s,d});}
+    for(auto const & [r,f,s,d]:m_paid) paid.push_back({r,f,s,d});
+    m_reader=std::make_unique<FareReader>(m_root.string(),261101,free,paid);
+  }
+public:
+  static std::shared_ptr<RuntimeSource const> Open(fs::path const & root) {
+    static std::mutex mutex;static std::shared_ptr<RuntimeSource const> cached;
+    std::lock_guard lock(mutex);
+    if(!cached || cached->m_root!=root) cached=std::shared_ptr<RuntimeSource const>(new RuntimeSource(root));
+    return cached;
+  }
+  // Audit original rows separately (no FareReader lookup, no generated index).
+  bool Audit(std::vector<NamedKey> const & route) const {
+    if(route.empty()) return false;
+    std::map<std::string,std::map<LocalKey,bool>> wanted;
+    for(auto const & k:route) {
+      auto own=Own(k); if(m_paid.count(own)) return false;
+      wanted[std::string(k.region)].emplace(LocalKey{k.feature,k.segment,k.forward},m_free.count(own)!=0);
+    }
+    for(auto & [region,keys]:wanted) {
+      auto ri=std::find_if(kRegions.begin(),kRegions.end(),[&](auto const & r){return r.name==region;});
+      if(ri==kRegions.end()) return false;
+      auto p=m_root/region/"tariff.tsv.gz";
+      if(Sha1Hex(p.string())!=ri->tariffSha) return false;
+      auto closer=[](gzFile_s * f){gzclose(f);};
+      std::unique_ptr<gzFile_s,decltype(closer)> in(gzopen(p.string().c_str(),"rb"),closer);
+      if(!in) return false;
+      char line[4096]; if(!gzgets(in.get(),line,sizeof line))return false;
+      while(!keys.empty() && gzgets(in.get(),line,sizeof line)) {
+        // Only parse the expensive status token for requested keys.
+        char * end=nullptr; auto f=std::strtoul(line,&end,10); if(end==line) return false;
+        char * start=end; auto s=std::strtoul(start,&end,10); if(end==start)return false;
+        start=end;auto d=std::strtoul(start,&end,10);if(end==start||d>1||f>UINT32_MAX||s>UINT32_MAX)return false;
+        auto it=keys.find({uint32_t(f),uint32_t(s),d!=0});if(it==keys.end())continue;
+        std::istringstream row(line);std::string way,orientation,status;unsigned ff,ss,dd;
+        if(!(row>>ff>>ss>>dd>>way>>orientation>>status))return false;
+        if(!it->second && status!="ordinary")return false;
+        keys.erase(it);
+      }
+      if(!keys.empty())return false;
+    }
+    return true;
+  }
+  RouteSource Bind(std::set<std::string> const & verified) const {
+    return {*m_reader,[verified](std::string_view region){return std::any_of(verified.begin(),verified.end(),[&](auto const & name){return name==region;});},
+      [this](auto const & route){return Audit(route);}};
+  }
+};
+}

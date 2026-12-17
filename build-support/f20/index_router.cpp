@@ -1,5 +1,7 @@
 #include "routing/index_router.hpp"
-#include "routing/cb6_direct_fare_source.hpp"
+#include "routing/cb6_direct_fare_runtime.hpp"
+#include "platform/platform.hpp"
+#include <optional>
 
 #include "routing/base/astar_progress.hpp"
 #include "routing/car_directions.hpp"
@@ -355,6 +357,38 @@ RouterResultCode IndexRouter::CalculateRoute(Checkpoints const & checkpoints, m2
   try
   {
     SCOPE_GUARD(featureRoadGraphClear, [this] { ClearState(); });
+    using namespace cb6::direct_fare;
+    std::shared_ptr<RuntimeSource const> nativeSource;
+    std::optional<RouteSource> nativeBinding;
+    std::optional<ScopedSource> sourceScope;
+    auto const root = fs::path(GetPlatform().WritableDir()) / "cb6-f20-fare-261101";
+    if (!g_source && m_vehicleType == VehicleType::Car &&
+        RoutingOptions::LoadOptionsFromSettings(m_vehicleType).Has(RoutingOptions::Toll) && fs::exists(root))
+    {
+      try
+      {
+        nativeSource = RuntimeSource::Open(root);
+        std::set<std::string> verified;
+        for (auto const & region : kRegions)
+        {
+          platform::CountryFile country(std::string(region.name));
+          auto const id = m_dataSource.GetMwmIdByCountryFile(country);
+          if (!id.IsAlive()) continue;
+          auto const & file = id.GetInfo()->GetLocalFile();
+          if (VerifiedMapFile(region.name, file.GetPath(MapFileType::Map), file.GetVersion()))
+            verified.insert(std::string(region.name));
+        }
+        if (verified.empty()) return RouterResultCode::RouteNotFound;
+        nativeBinding.emplace(nativeSource->Bind(verified));
+        sourceScope.emplace(*nativeBinding);
+      }
+      catch (std::exception const & e)
+      {
+        LOG(LERROR, ("CB6 F20 verified source failed:", e.what()));
+        return RouterResultCode::RouteNotFound;
+      }
+    }
+
 
     if (!cb6::direct_fare::g_source && adjustToPrevRoute && m_lastRoute && m_lastFakeEdges && finalPoint == m_lastRoute->GetFinish())
     {
