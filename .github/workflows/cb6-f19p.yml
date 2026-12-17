@@ -1,0 +1,337 @@
+name: F19P diversified portal sampling ARM64 and host
+on:
+  push:
+    branches: [cb6-f19l-loop-isolated]
+    paths: ['.github/workflows/cb6-f19p.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      COMAPS_SHA: 7113ccb5f086183f8884b2aa4e58c987466b6704
+      SKIP_MAP_DOWNLOAD: '1'
+      SKIP_GENERATE_SYMBOLS: '1'
+      SKIP_GENERATE_DRULES: '1'
+      SKIP_GENERATE_JSON_STRINGS: '1'
+      SKIP_GENERATE_STRINGS: '1'
+      SKIP_GENERATE_SERBIAN_LATIN_STRINGS: '1'
+      SKIP_PYTHON_VENV: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: handoff
+          sparse-checkout: build-support
+          persist-credentials: false
+      - name: Restore existing saved source only (no MWM files)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out arm64 f14 f19e
+          fetch() { curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/$1/zip" -o "$2"; }
+          fetch 16752542197 f14.zip
+          echo '0c677b225b9e8b3ffb0e8db2248c6a7a1277cb02ba27a19c7591f6e285f7ba8b  f14.zip' | sha256sum -c -
+          unzip -q f14.zip -d f14
+          fetch 16859631756 prior.zip
+          echo 'bb98aecd47b2e0c91e6e260a46870f2655955f751ebd458b18e9c9d9cc38153c  prior.zip' | sha256sum -c -
+          unzip -p prior.zip F19E_PRODUCT_CHANGED_SOURCE.zip > f19e.zip
+          echo 'fc78ff87df95fae577971d504765662819ef3bdfff5dde5069e65d8c57c0eee1  f19e.zip' | sha256sum -c -
+      - name: Fixed source and dependencies (no map distributor or index generation)
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps config remote.origin.promisor true
+          git -C comaps config remote.origin.partialclonefilter blob:none
+          git -C comaps config core.sparseCheckout true
+          printf '/*\n!*.mwm\n' > comaps/.git/info/sparse-checkout
+          git -C comaps fetch --filter=blob:none --depth=1 origin "$COMAPS_SHA"
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = "$COMAPS_SHA"
+          git -C comaps submodule sync --recursive
+          git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C comaps submodule update --init --recursive --depth=1 --jobs=4
+          python3 - <<'PY'
+          import pathlib,zipfile
+          for archive in ['f14/F14_PRODUCT_MODE1_SOURCE_CANDIDATE.zip','f19e.zip']:
+            with zipfile.ZipFile(archive) as z:
+              for n in z.namelist():
+                if n.startswith('libs/routing/') and not n.endswith('/'):
+                  p=pathlib.Path('comaps')/n
+                  p.parent.mkdir(parents=True,exist_ok=True)
+                  p.write_bytes(z.read(n))
+          PY
+          echo '2e073000cda52dd4012084592e1c53d0907d7ce4d7e0ee8ee4d7c39735ceae88  comaps/libs/routing/index_router.cpp' | sha256sum -c -
+          echo 'aba87a1c9139c0015ac94901908aa1f37b5e5ffd5e003c5fa29eaff5372648fd  comaps/libs/routing/index_graph.cpp' | sha256sum -c -
+          echo '1cab0f39f2fedc6c5cd495688a447874d5cf5b949565ccd170529bd7b40f70c0  comaps/libs/routing/cb6_f10_fare.hpp' | sha256sum -c -
+          echo 'e4bf40977db06e8f9cfe0af23a0180ceba5cdd0fbc88e01a69ba96d9d299b5fd  comaps/libs/routing/geometry.cpp' | sha256sum -c -
+          echo '536e8dc9792da3fa5841d586908d6b4435dd7fef3c86ecc310fe8fa3fbc63883  handoff/build-support/f19h/F19H_joint_fare.patch' | sha256sum -c -
+          echo 'b58c0ce79ecc36ef6da7b73905feb607b7251dd40c84ba2b7d0089315a0b6f2c  handoff/build-support/f19h/F19H_speed_fallback.patch' | sha256sum -c -
+          echo '5c2e9d2d4db4d661acc85b2b00a91a00b816dd850833b5791ee55aac32fa36bb  handoff/build-support/f19h/F19H_motorway_ref_speed.patch' | sha256sum -c -
+          for patch in F19H_joint_fare.patch F19H_speed_fallback.patch F19H_motorway_ref_speed.patch; do
+            git -C comaps apply --check "../handoff/build-support/f19h/$patch"
+            git -C comaps apply "../handoff/build-support/f19h/$patch"
+          done
+          # Restore the previously registered F19H IC search changes omitted in F19J.
+          echo '98f79c44e7c964afe61a010627326a61c186b2b02ad559b5dd9ee5b5301e1cea  handoff/build-support/f19h/F19H_partial.patch' | sha256sum -c -
+          echo '0604d796967211cc5f7e6e79afcd50c9d41ea767a4a729b5b1bff4914c12d658  handoff/build-support/f19h/F19H_additional.patch' | sha256sum -c -
+          echo '59fbb70e9f1b7bed141496808e56a2d34d7e044be48a5145718012faa1695e31  handoff/build-support/f19h/F19H_pairs.patch' | sha256sum -c -
+          for patch in F19H_partial.patch F19H_additional.patch F19H_pairs.patch; do
+            git -C comaps apply --check "../handoff/build-support/f19h/$patch"
+            git -C comaps apply "../handoff/build-support/f19h/$patch"
+          done
+          echo '6e8b247ca7d4475d1e4c9eff9fd3548f17fcf60c0ca2cadf9ee099a7e51a88d4  comaps/libs/routing/index_router.cpp' | sha256sum -c -
+          echo 'a28a9a39b50a3e9f11ffc807289b2631829fcbcc4bce449a7e9c731ae50a516d  comaps/libs/routing/index_graph.cpp' | sha256sum -c -
+          echo '226910f3b87ac735f07323b9fa9f70d629c747459a503ad6bb37dcc8678b273a  comaps/libs/routing/geometry.cpp' | sha256sum -c -
+          cp comaps/libs/routing/geometry.cpp arm64/F19H_geometry.cpp
+          cp handoff/build-support/f19h/F19H_motorway_ref_speed.patch arm64/
+          printf '%s\n' 'Inherited ARM64 joint Run49505909515 and speed Run49605810475; no earlier validation cases rerun.' > arm64/INHERITED.txt
+          (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          git -C comaps submodule status --recursive > arm64/submodules.txt
+          if grep -E '^[+U-]' arm64/submodules.txt; then exit 1; fi
+      - name: Apply F19N IC evaluation and compile only changed product ARM64 unit
+        run: |
+          set -euo pipefail
+          echo 'f4ab3c3994cd592b5056fa86ef69454255e8113078125acc304cadb512c3f640  handoff/build-support/f19k/F19K_candidate_order.patch' | sha256sum -c -
+          git -C comaps apply --check ../handoff/build-support/f19k/F19K_candidate_order.patch
+          git -C comaps apply ../handoff/build-support/f19k/F19K_candidate_order.patch
+          echo '8159631a0702e666f102f5c145d9f2f96a1f5ffca05aa95b1aea304b690ba825  comaps/libs/routing/index_router.cpp' | sha256sum -c -
+          git -C comaps apply --check ../handoff/build-support/f19l/F19L.patch
+          git -C comaps apply ../handoff/build-support/f19l/F19L.patch
+          git -C comaps apply ../handoff/build-support/f19m/F19M.patch
+          echo '9c2794572c705ad87aa358c9bb29f24715912ad529c849fff10c811dc0782554  comaps/libs/routing/index_router.cpp' | sha256sum -c -
+          cp handoff/build-support/f19m/F19M.patch arm64/
+          git -C comaps apply ../handoff/build-support/f19n/F19N.patch
+          echo 'ca9873e1e7986722e63dc1da08d3d81192c8cada9a2509173b4c40644510a6f4  comaps/libs/routing/index_router.cpp' | sha256sum -c -
+          cp handoff/build-support/f19n/F19N.patch arm64/
+          git -C comaps apply ../handoff/build-support/f19n/F19N2.patch
+          echo '12da6b117a33e7b9b4f365c205ba14ba992cf8dcca76feef787d4d945e209029  comaps/libs/routing/index_router.cpp' | sha256sum -c -
+          cp handoff/build-support/f19n/F19N2.patch arm64/
+          git -C comaps apply ../handoff/build-support/f19o/F19O_candidate.patch
+          cp handoff/build-support/f19o/F19O_candidate.patch arm64/
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('comaps/libs/routing/index_router.cpp')
+          s=p.read_text()
+          old='    std::sort(pairs.begin(),pairs.end());'
+          new="""    std::sort(pairs.begin(),pairs.end());
+              pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
+              // F19P: sample different directed portal features before adjacent
+              // segment variants. Preserve all variants for the second pass.
+              using PortalGroup = std::tuple<NumMwmId, uint32_t, bool>;
+              auto group = [](Segment const & v) {
+                return PortalGroup{v.GetMwmId(), v.GetFeatureId(), v.IsForward()};
+              };
+              std::set<PortalGroup> firstEntries, firstExits;
+              decltype(pairs) diversePairs, remainingPairs;
+              for (auto const & pair : pairs)
+              {
+                auto const a = group(std::get<1>(pair));
+                auto const b = group(std::get<2>(pair));
+                if (!firstEntries.count(a) && !firstExits.count(b))
+                {
+                  firstEntries.insert(a);
+                  firstExits.insert(b);
+                  diversePairs.push_back(pair);
+                }
+                else remainingPairs.push_back(pair);
+              }
+              LOG(LINFO, ("F19P diverse portal groups", diversePairs.size(), remainingPairs.size()));
+              diversePairs.insert(diversePairs.end(), remainingPairs.begin(), remainingPairs.end());
+              pairs.swap(diversePairs);"""
+          assert s.count(old)==1
+          s=s.replace(old,new)
+          old='    for (auto const & pair : pairs)\n    {\n        if (calls >= 12 || !active()) break;'
+          new='    std::set<std::vector<Segment>> emittedPairPaths;\n'+old
+          assert s.count(old)==1
+          s=s.replace(old,new)
+          old='        if (starter.CheckLength(joined.m_distance)) { ++complete; emit(std::move(joined)); }'
+          new='        if (starter.CheckLength(joined.m_distance) && emittedPairPaths.insert(joined.m_path).second) { ++complete; emit(std::move(joined)); }'
+          assert s.count(old)==1
+          s=s.replace(old,new)
+          p.write_text(s)
+          PY
+
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          cp f14/compile-arm-mode1.sh .
+          bash -x compile-arm-mode1.sh libs/routing/index_router.cpp 2>&1 | tee arm64/compile.log
+          cp deliver/objects/index_router.o arm64/F19P_index_router_arm64.o
+          cp comaps/libs/routing/index_router.cpp arm64/
+          cp handoff/build-support/f19k/F19K_candidate_order.patch arm64/
+          cp handoff/build-support/f19l/F19L.patch arm64/
+          readelf -h arm64/F19P_index_router_arm64.o | tee arm64/elf.txt
+          grep -q AArch64 arm64/elf.txt
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -C arm64/F19P_index_router_arm64.o > arm64/symbols.txt
+          grep -q 'CalculateSubrouteNoLeapsMode' arm64/symbols.txt
+          (cd arm64 && sha256sum F19P_index_router_arm64.o index_router.cpp F19K_candidate_order.patch F19L.patch F19M.patch F19N.patch F19N2.patch F19O_candidate.patch > SHA256SUMS)
+          echo 'PASS: F19P candidate product index_router.cpp Android ARM64 compile; inherited fare and speed PASS unchanged.' | tee arm64/RESULT.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F19P_ARM64
+          path: arm64/
+          if-no-files-found: error
+          retention-days: 90
+      - name: Apply final-path ETA and IC candidate instrumentation only
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/f19k/instrument_final.py comaps
+      - name: Host-only compiler dependencies for corrected route replay
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          python3 -m venv "$RUNNER_TEMP/cb6-python"
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3
+          echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
+      - name: Build corrected isolated host route diagnostic (no map access on runner)
+        run: |
+          set -euo pipefail
+          cat > replay.cpp <<'CPP'
+          #include "routing/index_router.hpp"
+          #include "routing/checkpoints.hpp"
+          #include "routing/router_delegate.hpp"
+          #include "routing/route.hpp"
+          #include "routing/routing_options.hpp"
+          #include "indexer/data_source.hpp"
+          #include "indexer/classificator_loader.hpp"
+          #include "platform/platform.hpp"
+          #include "platform/local_country_file.hpp"
+          #include "storage/country_info_getter.hpp"
+          #include "traffic/traffic_cache.hpp"
+          #include "geometry/mercator.hpp"
+          #include <filesystem>
+          #include <iostream>
+          #include <string>
+          #include <vector>
+          #include <set>
+          #include <iomanip>
+          #include <fstream>
+          #include <iterator>
+          #include <stdexcept>
+          
+          int main(int argc, char **argv) {
+            // map-directory, resource-directory, private-settings/output-directory,
+            // policy (-1 initial alternatives or explicit 1), pairs of lat/lon checkpoints.
+            if(argc<9 || (argc-5)%2) { std::cerr<<"usage: trace maps resources output policy lat lon [lat lon ...]\n";return 2; }
+            namespace fs=std::filesystem;
+            auto dir=fs::absolute(argv[3]);fs::create_directories(dir);
+            GetPlatform().SetResourceDir(fs::absolute(argv[2]).string()+"/");
+            GetPlatform().SetWritableDirForTests(dir.string()+"/");
+            GetPlatform().SetSettingsDir(dir.string()+"/");
+            auto readResource=[&](char const * name) {
+              std::ifstream in(fs::path(argv[2])/name,std::ios::binary);
+              if(!in) throw std::runtime_error(std::string("Missing resource: ")+name);
+              return std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>());
+            };
+            classificator::LoadTypes(readResource("classificator.txt"),readResource("types.txt"));
+            auto info=storage::CountryInfoReader::CreateCountryInfoGetter(GetPlatform());
+            if(!info) return 3;
+            FrozenDataSource ds;
+            auto ids=std::make_shared<routing::NumMwmIds>();
+            auto tree=std::make_unique<m4::Tree<routing::NumMwmId>>();
+            std::set<std::string> names;
+            for(auto const & entry:fs::recursive_directory_iterator(argv[1])) {
+              auto path=entry.path();
+              if(path.extension()!=".mwm") continue;
+              auto name=path.stem().string();
+              platform::CountryFile country(name);
+              platform::LocalCountryFile file(path.parent_path().string(),country,261101);
+              file.SyncWithDisk();
+              auto id=ds.RegisterMap(file).first;
+              if(!id.IsAlive() || id.GetInfo()->m_version.GetVersion()!=261101) return 4;
+              ids->RegisterFile(country);tree->Add(ids->GetId(country),info->GetLimitRectForLeaf(name));
+              names.insert(name);std::cerr<<"registered "<<name<<" 261101\n";
+            }
+            if(names!=std::set<std::string>{"Japan_Hokkaido Region_Sapporo","Japan_Hokkaido Region_West","Japan_Hokkaido Region_North","Japan_Hokkaido Region_East"})return 5;
+            routing::RoutingOptions options;
+            options.Add(routing::RoutingOptions::Toll);options.Add(routing::RoutingOptions::Ferry);
+            options.Add(routing::RoutingOptions::Dirty);options.Remove(routing::RoutingOptions::Motorway);
+            routing::RoutingOptions::SaveOptionsToSettings(options);
+            traffic::TrafficCache traffic;
+            routing::IndexRouter router(routing::VehicleType::Car,false,
+              [](std::string const & n) {return n=="Japan"?std::string():std::string("Japan");},
+              [&](m2::PointD const & p) {return info->GetRegionCountryId(p);},
+              [&](std::string const & n) {return info->GetLimitRectForLeaf(n);},
+              ids,std::move(tree),traffic,ds);
+            std::vector<m2::PointD> points;
+            for(int i=5;i<argc;i+=2)points.push_back(mercator::FromLatLon(std::stod(argv[i]),std::stod(argv[i+1])));
+            routing::RouterDelegate delegate; routing::Route route("f19h-diagnostic",0);
+            route.SetCb6Policy(std::stoi(argv[4]));
+            auto code=router.CalculateRoute(routing::Checkpoints(std::move(points)),m2::PointD::Zero(),false,delegate,route);
+            std::ofstream result(dir/"route_summary.tsv"),segments(dir/"route_segments.tsv");
+            std::ofstream routeNames(dir/"route_names.tsv");
+            routeNames<<"route\tordinal\treal\tregion\tfeature\tsegment\tforward\tis_link\tname\tjunction_ref\tinterval_seconds\n";
+            result<<"route\tstatus\tvalid\tpolicy\tmask\tcertified\tmetres\tseconds\tsegments\n";
+            segments<<"route\tordinal\tregion\tfeature\tsegment\tforward\troad_options\tcumulative_metres\tcumulative_seconds\tinterval_metres\tinterval_seconds\n";
+            auto record=[&](std::string const & label, routing::Route const & current) {
+              result<<label<<'\t'<<static_cast<int>(code)<<'\t'<<current.IsValid()<<'\t'<<current.GetCb6Policy()<<'\t'
+                <<current.GetCb6PolicyMask()<<'\t'<<current.HasCb6CertifiedFree()<<'\t'
+                <<std::setprecision(12)<<current.GetTotalDistanceMeters()<<'\t'<<current.GetTotalTimeSec()<<'\t'
+                <<current.GetRouteSegments().size()<<'\n';
+              unsigned ordinal=0;
+              double prevMetres=0, prevSeconds=0;
+              for(auto const & r:current.GetRouteSegments()) {
+                auto const & s=r.GetSegment(); ++ordinal;
+                double const dm=r.GetDistFromBeginningMeters()-prevMetres;
+                double const dt=r.GetTimeFromBeginningSec()-prevSeconds;
+                prevMetres=r.GetDistFromBeginningMeters(); prevSeconds=r.GetTimeFromBeginningSec();
+                auto const & ni=r.GetRoadNameInfo();
+                bool const real=s.IsRealSegment() && ids->ContainsFileForMwm(s.GetMwmId());
+                routeNames<<label<<'\t'<<ordinal<<'\t'<<real<<'\t'
+                     <<(real?ids->GetFile(s.GetMwmId()).GetName():std::string())<<'\t'
+                     <<s.GetFeatureId()<<'\t'<<s.GetSegmentIdx()<<'\t'<<s.IsForward()<<'\t'
+                     <<ni.m_isLink<<'\t'<<std::quoted(ni.m_name)<<'\t'<<std::quoted(ni.m_junction_ref)<<'\t'
+                     <<std::setprecision(12)<<dt<<'\n';
+                if(!s.IsRealSegment()||!ids->ContainsFileForMwm(s.GetMwmId()))continue;
+                segments<<label<<'\t'<<ordinal<<'\t'<<ids->GetFile(s.GetMwmId()).GetName()<<'\t'
+                  <<s.GetFeatureId()<<'\t'<<s.GetSegmentIdx()<<'\t'<<s.IsForward()<<'\t'
+                  <<unsigned(r.GetRoadTypes().GetOptions())<<'\t'<<std::setprecision(12)<<r.GetDistFromBeginningMeters()<<'\t'<<r.GetTimeFromBeginningSec()<<'\t'<<dm<<'\t'<<dt<<'\n';
+              }
+            };
+            record("primary",route);
+            auto alternatives=route.TakeCb6Alternatives();
+            for(size_t i=0;i<alternatives.size();++i) record("alternative"+std::to_string(i),*alternatives[i]);
+            std::cout<<"diagnostic result "<<static_cast<int>(code)<<" valid "<<route.IsValid()<<" alternatives "<<alternatives.size()<<std::endl;
+            // RouteNotFound is meaningful diagnostic data and must not be concealed.
+            return 0;
+          }
+          CPP
+          cat >> comaps/libs/routing/CMakeLists.txt <<EOF
+          # This compile definition is limited to the corrected host diagnostic process.
+          target_compile_definitions(routing PRIVATE CB6_F13_PRODUCT_ROUTE_READY=1)
+          add_executable(f19h_exit_trace "$PWD/replay.cpp")
+          target_link_libraries(f19h_exit_trace PRIVATE routing storage)
+          EOF
+          (cd comaps && ./tools/unix/generate_desktop_ui_strings.sh)
+          cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
+          cmake --build native-build --target f19h_exit_trace --parallel 3
+          mkdir -p out/portable/lib
+          cp native-build/f19h_exit_trace out/portable/
+          ldd native-build/f19h_exit_trace | tee out/ldd.txt
+          while read -r f; do cp -L "$f" out/portable/lib/; done < <(ldd native-build/f19h_exit_trace | grep -oE '/[^ ]+\.so[^ ]*' | sort -u)
+          cp replay.cpp out/
+          cp handoff/build-support/f19k/instrument_final.py out/
+          mkdir -p out/diagnostic_source
+          cp comaps/libs/routing/{index_router.cpp,index_graph.cpp,index_graph_starter.cpp,geometry.cpp,geometry.hpp,edge_estimator.cpp,f19k_trace.hpp} out/diagnostic_source/
+          cp arm64/INHERITED.txt out/
+          printf '%s\n' 'Host link success; F19H IC candidate chain restored; final ETA telemetry requires new local diagnostic. No MWM/index is downloaded, rebuilt or uploaded.' > out/RESULT.txt
+          sha256sum out/portable/f19h_exit_trace > out/HOST_SHA256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F19P_HOST
+          path: out/
+          if-no-files-found: error
+          retention-days: 90
