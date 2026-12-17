@@ -549,10 +549,25 @@ RouteWeight IndexGraph::CalculateEdgeWeight(EdgeEstimator::Purpose purpose, bool
   auto const & to_segment = isOutgoing ? to : from;
   auto const & from_segment = isOutgoing ? from : to;
   auto const & to_road = GetRoadGeometry(to_segment.GetFeatureId());
-  auto const weight = RouteWeight(m_estimator->CalcSegmentWeight(to_segment, to_road, purpose));
+  auto segmentWeight = m_estimator->CalcSegmentWeight(to_segment, to_road, purpose);
+  if (purpose == EdgeEstimator::Purpose::Weight && to_segment.IsRealSegment() &&
+      m_avoidRoutingOptions.Has(RoutingOptions::Toll) &&
+      !m_avoidRoutingOptions.Has(RoutingOptions::Motorway) && cb6::direct_fare::g_lookup)
+  {
+    auto const evidence = cb6::direct_fare::g_lookup(to_segment);
+    if (evidence.legal && cb6::direct_fare::Resolve(evidence.fare) == cb6::direct_fare::Fare::Ordinary)
+      segmentWeight *= 1.10;
+  }
+  auto const weight = RouteWeight(segmentWeight).WithElapsedSeconds(
+      m_estimator->CalcSegmentWeight(to_segment, to_road, EdgeEstimator::Purpose::ETA));
   auto const penalties = GetPenalties(purpose, isOutgoing ? from : to, isOutgoing ? to : from, prevWeight);
   auto const turn_penalty = getTurnPenalty(purpose, from_segment, to_segment);
-  return weight + penalties + turn_penalty;
+  auto const etaPenalties = purpose == EdgeEstimator::Purpose::ETA ? penalties :
+      GetPenalties(EdgeEstimator::Purpose::ETA, isOutgoing ? from : to, isOutgoing ? to : from, prevWeight);
+  auto const etaTurn = purpose == EdgeEstimator::Purpose::ETA ? turn_penalty :
+      getTurnPenalty(EdgeEstimator::Purpose::ETA, from_segment, to_segment);
+  return (weight + penalties + turn_penalty).WithElapsedSeconds(
+      weight.GetElapsedSeconds() + etaPenalties.GetWeight() + etaTurn.GetWeight());
 }
 
 RouteWeight IndexGraph::getTurnPenalty(EdgeEstimator::Purpose purpose, Segment const & from, Segment const & to) const
