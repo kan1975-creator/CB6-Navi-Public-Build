@@ -1,4 +1,4 @@
-name: F20 joint and reverse guard isolated validation
+name: F20 weight trace isolated validation
 on:
   push:
     branches: [cb6-f20-preference-isolated]
@@ -203,7 +203,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: CB6_F20_JOINT_HOST_ARM64
+          name: CB6_F20_WEIGHT_TRACE_HOST_ARM64
           path: out/
           if-no-files-found: error
           retention-days: 90
