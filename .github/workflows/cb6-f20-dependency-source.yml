@@ -1,0 +1,34 @@
+name: F20 dependency source supplement
+on:
+  push:
+    branches: [cb6-f20-preference-isolated]
+    paths: ['.github/workflows/cb6-f20-dependency-source.yml']
+permissions:
+  contents: read
+jobs:
+  supplement:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Retrieve missing source only
+        run: |
+          set -euo pipefail
+          git init upstream
+          git -C upstream remote add origin https://github.com/comaps/comaps.git
+          git -C upstream fetch --depth=1 --filter=blob:none origin 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C upstream sparse-checkout init --cone
+          git -C upstream sparse-checkout set 3party/ankerl 3party/succinct 3party/skarupke 3party/opening_hours 3party/kdtree++ 3party/just_gtfs 3party/harfbuzz 3party/boost generator
+          git -C upstream checkout --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C upstream submodule update --init --depth=1 -- 3party/just_gtfs 3party/harfbuzz/harfbuzz 3party/boost
+          mkdir -p out
+          git -C upstream submodule status --recursive > out/submodules.txt
+          tar --exclude=.git --exclude='*.mwm' -czf out/dependency-source.tar.gz -C upstream 3party generator
+          split -b 80000000 out/dependency-source.tar.gz out/dependency.part
+          sha256sum out/dependency-source.tar.gz out/dependency.part* > out/SHA256SUMS
+          rm out/dependency-source.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_F20_DEPENDENCY_SOURCE
+          path: out/
