@@ -357,46 +357,29 @@ void IndexGraph::ReconstructJointSegment(astar::VertexData<JointSegment, RouteWe
       continue;
 
     RouteWeight summaryWeight;
-    // Check current JointSegment for bad road access between segments.
-    RoadPoint rp = firstChild.GetRoadPoint(isOutgoing);
-    uint32_t start = currentPointId;
-    bool noRoadAccess = false;
-    do
-    {
-      // This is optimization: we calculate accesses of road points before calculating weight of
-      // segments between these road points. Because of that we make fewer calculations when some
-      // points have RoadAccess::Type::No.
-      // And using |weightTimeToParent| is not fair in fact, because we should calculate weight
-      // until this |rp|. But we assume that segments have small length and inaccuracy will not
-      // affect user.
-      if (IsAccessNoForSure(rp, weightTimeToParent, true /* useAccessConditional */))
-      {
-        noRoadAccess = true;
-        break;
-      }
-
-      start = increment(start);
-      rp.SetPointId(start);
-    }
-    while (start != lastPointId);
-
-    if (noRoadAccess)
-      continue;
-
     bool forward = currentPointId < lastPointId;
     Segment current = firstChild;
     Segment prev = parent;
 
+    RouteWeight elapsedToCurrent = weightTimeToParent;
+    RouteWeight firstWeight;
+    bool noRoadAccess = false;
     do
     {
+      if (IsAccessNoForSure(current.GetRoadPoint(isOutgoing), elapsedToCurrent, true /* useAccessConditional */))
+      {
+        noRoadAccess = true;
+        break;
+      }
       RouteWeight const weight =
-          CalculateEdgeWeight(EdgeEstimator::Purpose::Weight, isOutgoing, prev, current, weightTimeToParent);
+          CalculateEdgeWeight(EdgeEstimator::Purpose::Weight, isOutgoing, prev, current, elapsedToCurrent);
 
+      elapsedToCurrent += weight;
       if (isOutgoing || prev != parent)
         summaryWeight += weight;
 
       if (prev == parent)
-        parentWeights.emplace_back(weight);
+        firstWeight = weight;
 
       prev = current;
       current.Next(forward);
@@ -404,6 +387,9 @@ void IndexGraph::ReconstructJointSegment(astar::VertexData<JointSegment, RouteWe
     }
     while (currentPointId != lastPointId);
 
+    if (noRoadAccess)
+      continue;
+    parentWeights.emplace_back(firstWeight);
     jointEdges.emplace_back(isOutgoing ? JointSegment(firstChild, prev) : JointSegment(prev, firstChild),
                             summaryWeight);
   }
