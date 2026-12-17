@@ -12,6 +12,10 @@ p.add_argument('--audit',type=Path,required=True)
 p.add_argument('--mode',type=int,choices=(1,2),action='append')
 a=p.parse_args()
 binary=(a.portable/'f19h_exit_trace').resolve()
+loader=a.portable/'lib'/'ld-linux-x86-64.so.2'
+if not loader.is_file():
+ loader=a.portable/'ld-linux-x86-64.so.2'
+if not loader.is_file(): raise SystemExit('Bundled dynamic loader missing')
 cpu=min(os.sched_getaffinity(0))
 env=dict(os.environ,LD_LIBRARY_PATH=str((a.portable/'lib').resolve()))
 results=[]
@@ -22,7 +26,7 @@ for mode in a.mode or (1,2):
  target=out/'cb6-f20-fare-261101'
  if not target.exists():
   shutil.copytree(a.fare,target,copy_function=os.link)
- cmd=[str(binary),str(a.maps.resolve()),str(a.resources.resolve()),str(out),str(mode),
+ cmd=[str(loader.resolve()),'--library-path',str((a.portable/'lib').resolve()),str(binary),str(a.maps.resolve()),str(a.resources.resolve()),str(out),str(mode),
       '43.06866','141.35076','43.9409','141.6370']
  start=time.monotonic()
  with (out/'run.log').open('w') as log:
