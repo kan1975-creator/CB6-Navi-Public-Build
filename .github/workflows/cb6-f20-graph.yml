@@ -57,7 +57,10 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
           fi
           CXX="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++"
-          "$CXX" -std=c++23 -O1 -DNDEBUG -Icomaps/libs -Icomaps -Icomaps/3party/boost -Icomaps/3party -c comaps/libs/routing/index_graph.cpp -o arm64/index_graph.o 2>&1 | tee arm64/compile.log
+          UTF8_HEADER="$(find comaps/3party -path '*/utf8/unchecked.h' -print -quit)"
+          test -n "$UTF8_HEADER"
+          UTF8_INCLUDE="$(dirname "$(dirname "$UTF8_HEADER")")"
+          "$CXX" -I"$UTF8_INCLUDE" -std=c++23 -O1 -DNDEBUG -Icomaps/libs -Icomaps -Icomaps/3party/boost -Icomaps/3party -c comaps/libs/routing/index_graph.cpp -o arm64/index_graph.o 2>&1 | tee arm64/compile.log
           readelf -h arm64/index_graph.o | tee arm64/elf.txt
           grep -q AArch64 arm64/elf.txt
           cp comaps/libs/routing/{index_graph.cpp,cb6_direct_fare_policy.hpp,cb6_direct_fare_joint.hpp,cb6_direct_fare_graph.hpp} arm64/
