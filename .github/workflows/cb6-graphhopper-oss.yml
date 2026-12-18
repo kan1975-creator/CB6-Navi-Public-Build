@@ -26,6 +26,7 @@ jobs:
           graphhopper:
             datareader.file: hokkaido.pbf
             graph.location: graph-cache
+            import.osm.ignored_highways: footway,construction,cycleway,path,steps
             graph.encoded_values: car_access,car_average_speed,road_access,road_class,road_class_link,road_environment,max_speed,toll,osm_way_id,roundabout,country,ferry_speed,track_type
             profiles:
               - name: car
