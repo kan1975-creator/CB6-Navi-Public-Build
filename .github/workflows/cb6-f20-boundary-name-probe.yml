@@ -1,0 +1,155 @@
+name: F20 named boundary spatial probe
+on:
+  push:
+    branches: [cb6-f20-preference-isolated]
+    paths: ['.github/workflows/cb6-f20-boundary-name-probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      COMAPS_SHA: 7113ccb5f086183f8884b2aa4e58c987466b6704
+      SKIP_MAP_DOWNLOAD: '1'
+      SKIP_GENERATE_SYMBOLS: '1'
+      SKIP_GENERATE_DRULES: '1'
+      SKIP_GENERATE_JSON_STRINGS: '1'
+      SKIP_GENERATE_STRINGS: '1'
+      SKIP_GENERATE_SERBIAN_LATIN_STRINGS: '1'
+      SKIP_PYTHON_VENV: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: handoff
+          sparse-checkout: build-support
+          persist-credentials: false
+      - name: Fixed source and dependencies (no map distributor or index generation)
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps config remote.origin.promisor true
+          git -C comaps config remote.origin.partialclonefilter blob:none
+          git -C comaps config core.sparseCheckout true
+          printf '/*\n!*.mwm\n' > comaps/.git/info/sparse-checkout
+          git -C comaps fetch --filter=blob:none --depth=1 origin "$COMAPS_SHA"
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = "$COMAPS_SHA"
+          git -C comaps submodule sync --recursive
+          git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C comaps submodule update --init --recursive --depth=1 --jobs=4
+          mkdir -p out
+          (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+      - name: Host-only compiler dependencies for corrected route replay
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          python3 -m venv "$RUNNER_TEMP/cb6-python"
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3
+          echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
+      - name: Build independent graph reader
+        run: |
+          set -euo pipefail
+          cat > probe.cpp <<'CPP'
+          #include "routing/index_graph_loader.hpp"
+          #include "indexer/feature.hpp"
+          #include "indexer/classificator.hpp"
+          #include <iomanip>
+          #include "geometry/mercator.hpp"
+          #include "indexer/data_source.hpp"
+          #include "routing/cross_mwm_graph.hpp"
+          #include "storage/country_info_getter.hpp"
+          #include "routing/data_source.hpp"
+          #include "routing/traffic_stash.hpp"
+          #include "routing_common/car_model.hpp"
+          #include "indexer/classificator_loader.hpp"
+          #include "platform/platform.hpp"
+          #include "platform/local_country_file.hpp"
+          #include "traffic/traffic_cache.hpp"
+          #include <filesystem>
+          #include <fstream>
+          #include <iostream>
+          #include <sstream>
+          #include <set>
+          using namespace routing;
+          int main(int argc,char **argv) {
+           if(argc!=5)return 2;
+           namespace fs=std::filesystem;
+           GetPlatform().SetResourceDir(fs::absolute(argv[2]).string()+"/");
+           auto read=[&](char const*n){std::ifstream f(fs::path(argv[2])/n);if(!f)throw std::runtime_error(n);return std::string(std::istreambuf_iterator<char>(f),{});};
+           classificator::LoadTypes(read("classificator.txt"),read("types.txt"));
+           FrozenDataSource ds; auto ids=std::make_shared<NumMwmIds>(); std::set<std::string> names;
+           for(auto const&e:fs::recursive_directory_iterator(argv[1])){auto p=e.path();if(p.extension()!=".mwm")continue;auto n=p.stem().string();platform::CountryFile c(n);platform::LocalCountryFile f(p.parent_path().string(),c,261101);f.SyncWithDisk();auto id=ds.RegisterMap(f).first;if(!id.IsAlive()||id.GetInfo()->m_version.GetVersion()!=261101)return 3;ids->RegisterFile(c);names.insert(n);}
+           if(names.size()!=4)return 4;
+           MwmDataSource source(ds,ids);
+           auto info=storage::CountryInfoReader::CreateCountryInfoGetter(GetPlatform());
+           if(!info)return 8;
+           auto tree=std::make_shared<m4::Tree<NumMwmId>>();
+           for(auto const& n:names)tree->Add(ids->GetId(platform::CountryFile(n)),info->GetLimitRectForLeaf(n));
+           CountryRectFn rect=[&](std::string const& n){return info->GetLimitRectForLeaf(n);};
+           CrossMwmGraph cross(ids,tree,VehicleType::Car,rect,source);
+           auto factory=std::make_shared<CarModelFactory>([](std::string const&n){return n=="Japan"?std::string():std::string("Japan");});
+           traffic::TrafficCache traffic;auto stash=std::make_shared<TrafficStash>(traffic,ids);
+           auto estimator=EdgeEstimator::Create(VehicleType::Car,*factory->GetVehicleModel(),stash,&ds,ids);
+           RoutingOptions opts;opts.Add(RoutingOptions::Ferry);opts.Add(RoutingOptions::Dirty);
+           auto loader=IndexGraphLoader::Create(VehicleType::Car,false,factory,estimator,source,opts);
+           if(std::string(argv[3])=="--names"){
+           std::ofstream out(argv[4]); if(!out)return 5;
+           out<<"region\tfeature\tlat\tlon\tname\ttypes\n";
+           ds.ForEachInScale([&](FeatureType & ft){
+             std::string name;
+             for(int lang=0;lang<64;++lang){auto n=ft.GetName(lang);if(!n.empty()){name+=std::string(n);name+="|";}}
+             bool hit=false;for(auto s:{"本別","深川西","沼ノ端西","余市","黒松内","比布","帯広","Honbetsu","Fukagawa","Numanohata","Yoichi","Kuromatsunai","Pippu","Obihiro"})if(name.find(s)!=std::string::npos)hit=true;
+             if(!hit)return;
+             auto ll=mercator::ToLatLon(ft.GetCenter());
+             for(auto &c:name)if(c=='\t'||c=='\n'||c=='\r')c=' ';
+             out<<ft.GetID().m_mwmId.GetInfo()->GetCountryFileName()<<'\t'<<ft.GetID().m_index<<'\t'<<std::setprecision(12)<<ll.m_lat<<'\t'<<ll.m_lon<<'\t'<<name<<'\t';
+             ft.ForEachType([&](uint32_t t){out<<classif().GetReadableObjectName(t)<<";";});out<<'\n';
+           },17);return 0;
+           }
+           std::ifstream in(argv[3]);std::ofstream out(argv[4]);if(!in||!out)return 5;
+           out<<"region\tfeature\tsegment\tforward\tkind\tdata\n";
+           std::string line;std::getline(in,line);unsigned count=0;
+           while(std::getline(in,line)){std::istringstream ss(line);std::string region;std::getline(ss,region,'\t');unsigned f;ss>>f;if(!ss||!names.count(region))return 6;
+           auto mid=ids->GetId(platform::CountryFile(region));auto &g=loader->GetIndexGraph(mid);
+           auto ft=source.GetFeature(FeatureID(source.GetMwmId(mid),f));if(!ft)return 9;
+           auto clean=[](std::string s){for(auto &c:s)if(c=='\t'||c=='\n'||c=='\r')c=' ';return s;};
+           auto prefix=[&](unsigned s,bool d,char const*k){out<<region<<'\t'<<f<<'\t'<<s<<'\t'<<d<<'\t'<<k<<'\t';};
+           prefix(0,false,"types");ft->ForEachType([&](uint32_t t){out<<classif().GetReadableObjectName(t)<<";";});out<<'\n';
+           prefix(0,false,"name");out<<clean(std::string(ft->GetName(0)))<<'\n';
+           prefix(0,false,"ref");out<<clean(ft->GetRef())<<'\n';
+           auto const&road=g.GetRoadGeometry(f);auto n=road.GetPointsCount();bool one=road.IsOneWay();
+           for(unsigned p=0;p<n;++p){auto const&ll=road.GetPoint(p);prefix(p,false,"point");out<<std::setprecision(12)<<ll.m_lat<<","<<ll.m_lon<<'\n';}
+           for(unsigned s=0;s+1<n;++s)for(bool d:{false,true}){if(!d&&one)continue;Segment seg(mid,f,s,d);
+             for(bool side:{false,true}){bool tr=cross.IsTransition(seg,side);prefix(s,d,side?"exit_transition":"enter_transition");out<<tr<<'\n';
+             if(tr){std::vector<Segment> twins;cross.GetTwins(seg,side,twins);prefix(s,d,side?"exit_twin_count":"enter_twin_count");out<<twins.size()<<'\n';for(auto const&t:twins){prefix(s,d,"twin");out<<ids->GetFile(t.GetMwmId()).GetName()<<'|'<<t.GetFeatureId()<<'|'<<t.GetSegmentIdx()<<'|'<<t.IsForward()<<'\n';}}
+             IndexGraph::SegmentEdgeListT edges;g.GetEdgeList(seg,side,true,edges);for(auto const&e:edges){auto t=e.GetTarget();prefix(s,d,side?"out_edge":"in_edge");out<<t.GetFeatureId()<<'|'<<t.GetSegmentIdx()<<'|'<<t.IsForward()<<'\n';}
+             }}
+           ++count;
+           }return count>0?0:7;
+          }
+          
+          CPP
+          cat >> comaps/libs/routing/CMakeLists.txt <<EOF
+          add_executable(f20_boundary_name_probe "$PWD/probe.cpp")
+          target_link_libraries(f20_boundary_name_probe PRIVATE routing storage)
+          EOF
+          (cd comaps && ./tools/unix/generate_desktop_ui_strings.sh)
+          cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
+          cmake --build native-build --target f20_boundary_name_probe --parallel 3
+          mkdir -p out/portable/lib
+          cp native-build/f20_boundary_name_probe out/portable/
+          ldd native-build/f20_boundary_name_probe | tee out/ldd.txt
+          while read -r f; do cp -L "$f" out/portable/lib/; done < <(ldd native-build/f20_boundary_name_probe | grep -oE '/[^ ]+\.so[^ ]*' | sort -u)
+          cp probe.cpp out/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F20_BOUNDARY_NAME_PROBE
+          path: out/
