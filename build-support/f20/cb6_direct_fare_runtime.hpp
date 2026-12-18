@@ -259,6 +259,19 @@ class RuntimeSource {
           if(m_paid.count(key) || !m_free.insert(key).second)
             throw std::runtime_error("fixed E62 continuous membership conflict");
         }
+    // Candidate fixed ramp membership: five E62 components with only
+    // registered free mainline and trunk endpoints, no raw toll tag.
+    // Isolated validation only; independent boundary audit still required.
+    for (auto const & [feature,count,mask] : std::array<std::tuple<uint32_t,uint32_t,unsigned>,33>{{
+      {15410,16,2},{15411,4,3},{15412,1,2},{15413,1,2},{15414,1,2},{15415,1,2},{15416,7,2},{15417,7,2},{15418,1,2},{15419,1,2},{15420,2,2},{15421,2,2},{15422,10,2},{15522,9,2},{15523,8,2},{15524,3,2},{15525,1,2},{15526,1,2},{15527,1,2},{15528,2,2},{15529,2,2},{15530,6,2},{15531,4,2},{15532,9,2},{15533,9,2},{15534,3,2},{15535,4,2},{15644,1,2},{15645,1,2},{15732,13,2},{15733,12,2},{15734,1,2},{15735,5,2}
+    }})
+      for(uint32_t segment=0;segment<count;++segment)
+        for(bool forward : {false,true}) {
+          if(!(mask & (forward ? 2u : 1u))) continue;
+          Key key{"Japan_Hokkaido Region_Sapporo",feature,segment,forward};
+          if(m_paid.count(key) || !m_free.insert(key).second)
+            throw std::runtime_error("fixed ramp membership conflict");
+        }
     std::vector<NamedKey> free,paid;
     for(auto const & [r,f,s,d]:m_free) {if(m_paid.count({r,f,s,d})) throw std::runtime_error("official conflict");free.push_back({r,f,s,d});}
     for(auto const & [r,f,s,d]:m_paid) paid.push_back({r,f,s,d});
