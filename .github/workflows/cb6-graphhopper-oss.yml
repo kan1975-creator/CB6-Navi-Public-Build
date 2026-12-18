@@ -1,0 +1,87 @@
+name: CB6 GraphHopper OSS validation
+on:
+  push:
+    branches: [cb6-graphhopper-oss-validation]
+    paths: ['.github/workflows/cb6-graphhopper-oss.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Import and route
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          curl -fL --retry 2 https://repo.maven.apache.org/maven2/com/graphhopper/graphhopper-web/11.1/graphhopper-web-11.1.jar -o gh.jar
+          curl -fL --retry 2 https://download.geofabrik.de/asia/japan/hokkaido-latest.osm.pbf -o hokkaido.pbf
+          sha256sum gh.jar hokkaido.pbf > results/input-sha256.txt
+          cat > config.yml <<'EOF'
+          graphhopper:
+            datareader.file: hokkaido.pbf
+            graph.location: graph-cache
+            graph.encoded_values: car_access,car_average_speed,road_access,road_class,road_class_link,road_environment,max_speed,toll,osm_way_id,roundabout,country,ferry_speed,track_type
+            profiles:
+              - name: car
+                turn_costs:
+                  vehicle_types: [motorcar, motor_vehicle]
+                  u_turn_costs: 60
+                custom_model_files: [car.json]
+            profiles_ch: []
+            profiles_lm: []
+          server:
+            application_connectors:
+              - type: http
+                port: 8989
+                bind_host: localhost
+            admin_connectors:
+              - type: http
+                port: 8990
+                bind_host: localhost
+          EOF
+          cp config.yml results/
+          java -Xmx5g -jar gh.jar server config.yml > results/server.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          for i in $(seq 1 180); do
+            if curl -fsS http://localhost:8989/info > results/info.json; then break; fi
+            kill -0 "$pid" || { tail -100 results/server.log; exit 1; }
+            sleep 10
+          done
+          python - <<'PY'
+          import json,urllib.request,urllib.error,time
+          points=[[141.3508,43.0687],[141.6411,43.9410]]
+          base=dict(profile="car",points=points,points_encoded=False,details=["toll","road_class","road_class_link","osm_way_id","street_name"],instructions=True)
+          models={"standard":None,"no_toll":{"priority":[{"if":"toll == ALL","multiply_by":"0"}]},"free_preferred":{"priority":[{"if":"toll == ALL","multiply_by":"0"},{"else_if":"road_class != MOTORWAY","multiply_by":"0.8"}]},"strict_known":{"priority":[{"if":"toll == ALL || (road_class == MOTORWAY && toll == MISSING)","multiply_by":"0"}]}}
+          summary={}
+          for name,model in models.items():
+              for alt in (False,True):
+                  label=name+("_alternatives" if alt else "")
+                  body=dict(base)
+                  if model: body["custom_model"]=model
+                  if alt: body.update(algorithm="alternative_route",**{"alternative_route.max_paths":3})
+                  open("results/"+label+".request.json","w").write(json.dumps(body))
+                  start=time.monotonic()
+                  try:
+                      req=urllib.request.Request("http://localhost:8989/route",json.dumps(body).encode(),{"Content-Type":"application/json"})
+                      with urllib.request.urlopen(req,timeout=180) as r: data=json.load(r)
+                  except urllib.error.HTTPError as e: data={"error":e.code,"body":e.read().decode()}
+                  except Exception as e: data={"error":str(e)}
+                  open("results/"+label+".json","w").write(json.dumps(data,ensure_ascii=False))
+                  summary[label]={"wall_seconds":time.monotonic()-start,"paths":[{"distance_m":p["distance"],"time_ms":p["time"],"toll":p.get("details",{}).get("toll")} for p in data.get("paths",[])],"error":data.get("error")}
+          open("results/summary.json","w").write(json.dumps(summary,indent=2))
+          print(json.dumps(summary,indent=2))
+          if not summary["free_preferred"]["paths"]: raise SystemExit("free preferred route unavailable")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6-GRAPHHOPPER-OSS-VALIDATION
+          path: results/
+          retention-days: 14
