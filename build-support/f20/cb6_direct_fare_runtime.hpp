@@ -78,6 +78,21 @@ class RuntimeSource {
           if(m_paid.count(key) || !m_free.insert(key).second)
             throw std::runtime_error("fixed membership conflict");
         }
+    // Fixed MWM 261101 E62 mainline north of Fukagawa-nishi IC.
+    // Counts and legal directions from saved spatial graph; no ramp inference.
+    for (auto const & [feature,count,both] :
+         std::array<std::tuple<uint32_t,uint32_t,bool>,14>{{
+           {3466,3,false},{3467,2,false},{3468,2,false},{3471,2,false},
+           {3472,2,false},{3501,1,false},{3504,1,false},{3505,1,false},
+           {3508,2,false},{3509,1,false},{3510,3,false},{3511,3,false},
+           {3512,3,true},{3515,14,true}}})
+      for(uint32_t segment=0;segment<count;++segment)
+        for(bool forward : {false,true}) {
+          if(!forward && !both) continue;
+          Key key{"Japan_Hokkaido Region_Sapporo",feature,segment,forward};
+          if(m_paid.count(key) || !m_free.insert(key).second)
+            throw std::runtime_error("fixed E62 membership conflict");
+        }
     std::vector<NamedKey> free,paid;
     for(auto const & [r,f,s,d]:m_free) {if(m_paid.count({r,f,s,d})) throw std::runtime_error("official conflict");free.push_back({r,f,s,d});}
     for(auto const & [r,f,s,d]:m_paid) paid.push_back({r,f,s,d});
