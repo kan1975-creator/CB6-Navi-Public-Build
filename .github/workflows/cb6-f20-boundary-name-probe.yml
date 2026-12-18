@@ -109,7 +109,7 @@ jobs:
              if(!hit)return;
              auto ll=mercator::ToLatLon(ft.GetCenter());
              for(auto &c:name)if(c=='\t'||c=='\n'||c=='\r')c=' ';
-             out<<ft.GetID().m_mwmId.GetInfo()->GetCountryFileName()<<'\t'<<ft.GetID().m_index<<'\t'<<std::setprecision(12)<<ll.m_lat<<'\t'<<ll.m_lon<<'\t'<<name<<'\t';
+             out<<ft.GetID().m_mwmId.GetInfo()->GetCountryName()<<'\t'<<ft.GetID().m_index<<'\t'<<std::setprecision(12)<<ll.m_lat<<'\t'<<ll.m_lon<<'\t'<<name<<'\t';
              ft.ForEachType([&](uint32_t t){out<<classif().GetReadableObjectName(t)<<";";});out<<'\n';
            },17);return 0;
            }
