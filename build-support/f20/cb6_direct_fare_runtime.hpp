@@ -67,6 +67,17 @@ class RuntimeSource {
     if(f==std::string::npos||p==std::string::npos||p<=f) throw std::runtime_error("official table structure");
     ParseOfficial(f10.substr(f,p-f),m_free);ParseOfficial(f10.substr(p),m_paid);
     if(m_free.size()!=798||m_paid.size()!=39) throw std::runtime_error("official count");
+    // F20 fixed MWM 261101 mainline membership: Honbetsu IC east side
+    // (1586, five segments) and Obihiro mainline tollgate south side
+    // (781, three segments). Existing map and tariff identity guards apply.
+    // Do not infer ramp membership or override protected paid keys.
+    for (auto const & [feature, count] : std::array<std::pair<uint32_t,uint32_t>,2>{{{1586,5},{781,3}}})
+      for (uint32_t segment=0; segment<count; ++segment)
+        for (bool forward : {false,true}) {
+          Key key{"Japan_Hokkaido Region_East",feature,segment,forward};
+          if(m_paid.count(key) || !m_free.insert(key).second)
+            throw std::runtime_error("fixed membership conflict");
+        }
     std::vector<NamedKey> free,paid;
     for(auto const & [r,f,s,d]:m_free) {if(m_paid.count({r,f,s,d})) throw std::runtime_error("official conflict");free.push_back({r,f,s,d});}
     for(auto const & [r,f,s,d]:m_paid) paid.push_back({r,f,s,d});
