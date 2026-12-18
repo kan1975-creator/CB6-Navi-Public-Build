@@ -1,0 +1,11 @@
+route	boundary	paid_side	other_side	status	publisher	url	section	publication_or_effective_date	checked	mwm
+E38	本別IC	池田	釧路	OFFICIAL_SECTION_CONFIRMED	NEXCO東日本	https://www.e-nexco.co.jp/special/hokkaido4lane/map/index.html	道東自動車道の概要	undated	2026-12-18	pending
+E38	阿寒IC～釧路西IC		無料	OFFICIAL_FREE_SECTION	北海道開発局	https://www.hkd.mlit.go.jp/ks/douro_keikaku/c86hsb000000hohm-att/c86hsb000000hyw9.pdf#page=1	開通案内	2024-12-22	2026-12-18	pending
+E62	深川西IC	深川JCT	留萌	INHERITED_BOUNDARY	NEXCO東日本	https://www.mlit.go.jp/unyuanzen/content/001970021.pdf#page=67	管理区間一覧	undated	2026-12-18	pending
+E63	沼ノ端西IC	苫小牧東	日高	PAID_ENDPOINT_FREE_SIDE_PENDING	国土交通省	https://www.mlit.go.jp/unyuanzen/content/001970021.pdf#page=67	管理区間一覧	undated	2026-12-18	pending
+E5	士別剣淵IC	旭川	名寄	OPEN_STATUS_PENDING	北海道開発局	https://www.hkd.mlit.go.jp/as/douro_keikaku/vkvvn80000000q8s.html	事業概要	undated	2026-12-18	pending
+E5	大沼公園IC	森	七飯	OPEN_STATUS_PENDING	北海道開発局	https://www.hkd.mlit.go.jp/hk/douro/mt6nfj000000egeh.html	事業概要	undated	2026-12-18	pending
+E61	足寄IC	本別JCT	北見	OPEN_STATUS_PENDING	NEXCO東日本	https://www.e-nexco.co.jp/special/hokkaido4lane/map/index.html	道東自動車道の概要	undated	2026-12-18	pending
+E5A	余市IC	小樽	倶知安	OPEN_STATUS_PENDING	NEXCO東日本	https://www.e-nexco.co.jp/pressroom/hokkaido/2018/1107/00001917.html	開通日時及び料金表	2018-12-08	2026-12-18	pending
+ALL	管理区分	NEXCO	北海道開発局	OFFICIAL_GENERAL_RULE	北海道開発局	https://www.hkd.mlit.go.jp/ky/ki/kouhou/ud49g7000000gxn6.html	道路Q9	undated	2026-12-18	pending
+ALL	全道総数			NOT_CONFIRMED			未開通・接続・方向別例外の確認が必要		2026-12-18	pending
