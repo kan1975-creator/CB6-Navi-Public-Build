@@ -1,0 +1,11 @@
+boundary	route	paid_side	free_side	status	url	mwm
+本別IC	E38	池田	釧路	inherited	https://www.hkd.mlit.go.jp/ob/douro_keikaku/douro/fns6al0000004zv9.html	pending
+深川西IC	E62	深川JCT	留萌	inherited	https://www.hkd.mlit.go.jp/rm/douro_keikaku/f6h4sv0000000e48.html	pending
+沼ノ端西IC	E63	苫小牧東	日高	inherited_boundary_area_exact_location_pending	https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html	pending
+余市IC	E5A	小樽	仁木	confirmed_2025-03-23	https://www.hkd.mlit.go.jp/ot/release/juthpp0000007420-att/iutadl00000007dp.pdf#page=6	pending
+黒松内料金所	E5A/E5	黒松内JCT	黒松内南IC	confirmed	https://www.hkd.mlit.go.jp/ot/vu2tjq00000012lk-att/vu2tjq00000015gw.pdf#page=2	pending
+比布JCT料金所	E5/E39	道央道	比布北方面	management_connection_confirmed	https://www.hkd.mlit.go.jp/as/release/a079ll000000b6t2-att/a079ll000000c94m.pdf#page=2	pending
+比布JCT料金所	E5/E39	道央道	比布北方面	corroborating_tollgate	https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html	pending
+足寄IC	E61	本別JCT	陸別	gap_excluded	https://www.hkd.mlit.go.jp/ob/douro_keikaku/douro/fns6al0000004zv9.html	pending
+士別剣淵IC	E5	旭川	名寄	construction_gap_candidate_exclusion	https://www.hkd.mlit.go.jp/as/douro_keikaku/vkvvn80000000q8s.html	pending
+ALL	ALL			6_known_complexes_not_exhaustive_check_other_junctions_including_obihiro	 https://www.pref.hokkaido.lg.jp/kn/ddr/koukikaku.html	pending
