@@ -1,0 +1,8 @@
+boundary	page	url	new_evidence	key_status
+Kuromatsunai	2	https://www.hkd.mlit.go.jp/ot/vu2tjq00000012lk-att/vu2tjq00000015gw.pdf	Free 4.7 km from Kuromatsunai IC to tollgate; paid 0.4 km from tollgate to JCT; Minami IC ramps on free side. Prior assumed compass direction not proof.	1152:1:1->1149:0:1 and 1150:3:1->1153:0:1 remain unverified
+Yoichi	6	https://www.hkd.mlit.go.jp/ot/release/juthpp0000007420-att/iutadl00000007dp.pdf	Directional paid shading begins after last free exit toward Otaru; free-side entrance and exit separate from paid-side ramps.	2751:9:1->2753:0:1 remains candidate
+Pippu	2	https://www.hkd.mlit.go.jp/as/release/a079ll000000b6t2-att/a079ll000000c94m.pdf	E39 management begins adjacent to E5 JCT; schematic not exact tollgate geometry.	unverified
+Honbetsu	HTML	https://www.hkd.mlit.go.jp/ob/douro_keikaku/douro/fns6al0000004zv9.html	Project extent only in retrieved text.	unverified
+Fukagawa	HTML	https://www.hkd.mlit.go.jp/rm/douro_keikaku/f6h4sv0000000e48.html	Route overview only in retrieved text.	unverified
+Numanohata	HTML	https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html	Tollgate list not georeferenced diagram.	unverified
+Obihiro	HTML	https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html	Tollgate list not georeferenced diagram.	unverified
