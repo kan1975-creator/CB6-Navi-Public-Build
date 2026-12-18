@@ -1,0 +1,12 @@
+boundary	status
+本別IC	unmapped
+深川西IC	unmapped
+沼ノ端西IC付近	unmapped
+余市IC	unmapped
+黒松内料金所	unmapped
+比布JCT料金所	unmapped
+帯広JCT料金所	unmapped
+# 261101 existing maps; official key seed features 122; extracted rows 4773; local directed adjacency rows 1897; tariff matched 1082/1082; raw free-paid adjacency 0 (not official overlay proof).
+# Probe exit 7 due to fixed expected 54 features; independently checked 122/122 feature coverage. Tariff parsing corrected to whitespace. No exact named boundary mapping or fare change authorized.
+# ZIP SHA256 64f6a0b07889cf98df6e91a81613a53ea9e0695ba4fdc8105b891d2aa25eb532
+# Drive ID 1KwVX2fUexh2EeZZalvEeKS2n_cVNKdX-
