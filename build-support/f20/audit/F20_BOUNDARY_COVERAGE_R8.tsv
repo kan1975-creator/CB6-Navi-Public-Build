@@ -8,4 +8,6 @@ boundary	route	paid_side	free_side	status	url	mwm
 比布JCT料金所	E5/E39	道央道	比布北方面	corroborating_tollgate	https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html	pending
 足寄IC	E61	本別JCT	陸別	gap_excluded	https://www.hkd.mlit.go.jp/ob/douro_keikaku/douro/fns6al0000004zv9.html	pending
 士別剣淵IC	E5	旭川	名寄	construction_gap_candidate_exclusion	https://www.hkd.mlit.go.jp/as/douro_keikaku/vkvvn80000000q8s.html	pending
-ALL	ALL			6_known_complexes_not_exhaustive_check_other_junctions_including_obihiro	 https://www.pref.hokkaido.lg.jp/kn/ddr/koukikaku.html	pending
+帯広JCT料金所	E38/E60	道東道	帯広広尾道	confirmed_NEXCO_route_2026-12-16	https://www.driveplaza.com/dp/SearchQuick?arrivePlaceKana=%E5%A4%A7%E6%B2%BC%E5%85%AC%E5%9C%92&startPlaceKana=%E8%8A%BD%E5%AE%A4%E5%B8%AF%E5%BA%83	pending
+帯広JCT料金所	E38/E60	道東道	帯広広尾道	corroborating_tollgate_05-396	https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html	pending
+ALL	ALL			7_known_complexes_not_exhaustively_verified	https://www.driveplaza.com/assets/pdf/search/e_tolls/hokkaido_all_distance.pdf#page=1	pending
