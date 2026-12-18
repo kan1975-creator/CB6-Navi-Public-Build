@@ -113,6 +113,19 @@ jobs:
              ft.ForEachType([&](uint32_t t){out<<classif().GetReadableObjectName(t)<<";";});out<<'\n';
            },17);return 0;
            }
+           if(std::string(argv[3])=="--spatial"){
+           std::ofstream out(argv[4]); if(!out)return 5;
+           out<<"region\tfeature\n";
+           std::set<std::pair<std::string,unsigned>> seen;
+           for(auto const & p: {std::pair<double,double>{43.1068669159,143.573868599},{43.1070451144,143.580504384},{43.9150345304,142.469646055},{43.924203953,142.468017954},{43.6692949831,142.024640754},{42.6905557876,141.693567646},{43.7006142772,142.006211296},{43.7080620096,142.001959994},{42.6440801487,140.437574986},{43.1845337808,140.834769911},{43.174695607,140.812947458},{43.1831002053,140.828118032},{42.9660595327,143.097535097}}){
+           ds.ForEachInRect([&](FeatureType & ft){
+           bool road=false;ft.ForEachType([&](uint32_t t){auto n=classif().GetReadableObjectName(t);if(n=="highway-motorway"||n=="highway-motorway_link"||n=="highway-trunk"||n=="highway-trunk_link")road=true;});
+           if(road)seen.emplace(ft.GetID().m_mwmId.GetInfo()->GetCountryName(),ft.GetID().m_index);
+           },mercator::MetersToXY(p.second,p.first,2000.0),17);
+           }
+           for(auto const & k:seen)out<<k.first<<'\t'<<k.second<<'\n';
+           return seen.empty()?10:0;
+           }
            std::ifstream in(argv[3]);std::ofstream out(argv[4]);if(!in||!out)return 5;
            out<<"region\tfeature\tsegment\tforward\tkind\tdata\n";
            std::string line;std::getline(in,line);unsigned count=0;
