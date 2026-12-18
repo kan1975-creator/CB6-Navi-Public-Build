@@ -1,0 +1,207 @@
+name: F20 fixed membership native and host build
+on:
+  push:
+    branches: [cb6-f20-preference-isolated]
+    paths: ['.github/workflows/cb6-f20-fixed-membership.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      COMAPS_SHA: 7113ccb5f086183f8884b2aa4e58c987466b6704
+      SKIP_MAP_DOWNLOAD: '1'
+      SKIP_GENERATE_SYMBOLS: '1'
+      SKIP_GENERATE_DRULES: '1'
+      SKIP_GENERATE_JSON_STRINGS: '1'
+      SKIP_GENERATE_STRINGS: '1'
+      SKIP_GENERATE_SERBIAN_LATIN_STRINGS: '1'
+      SKIP_PYTHON_VENV: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: handoff
+          sparse-checkout: build-support
+          persist-credentials: false
+      - name: Fixed source and dependencies (no map distributor or index generation)
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps config remote.origin.promisor true
+          git -C comaps config remote.origin.partialclonefilter blob:none
+          git -C comaps config core.sparseCheckout true
+          printf '/*\n!*.mwm\n' > comaps/.git/info/sparse-checkout
+          git -C comaps fetch --filter=blob:none --depth=1 origin "$COMAPS_SHA"
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = "$COMAPS_SHA"
+          git -C comaps submodule sync --recursive
+          git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C comaps submodule update --init --recursive --depth=1 --jobs=4
+          mkdir -p out
+          (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+      - name: Install prior verified overlay and compile only newly changed ARM64 unit
+        run: |
+          set -euo pipefail
+          cp handoff/build-support/f20/{index_graph.cpp,index_router.cpp,index_graph_starter.cpp,single_vehicle_world_graph.cpp,world_graph.cpp,cb6_direct_fare_policy.hpp,cb6_direct_fare_joint.hpp,cb6_direct_fare_graph.hpp,cb6_direct_fare_reader.hpp,cb6_direct_fare_reader.cpp,cb6_direct_fare_source.hpp,cb6_direct_fare_runtime.hpp} comaps/libs/routing/
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
+          fi
+          CXX="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++"
+          UTF8_HEADER="$(find comaps/3party -path '*/utf8/unchecked.h' -print -quit)"
+          test -n "$UTF8_HEADER"
+          UTF8_INCLUDE="$(dirname "$(dirname "$UTF8_HEADER")")"
+          mkdir -p out/arm64
+          "$CXX" -I"$UTF8_INCLUDE" -std=c++23 -O1 -DNDEBUG -Icomaps/libs -Icomaps -Icomaps/3party/boost -Icomaps/3party -c comaps/libs/routing/index_router.cpp -o out/arm64/index_router.o 2>&1 | tee out/arm64/index_router.compile.log
+          readelf -h out/arm64/index_router.o | tee out/arm64/index_router.elf.txt
+          grep -q AArch64 out/arm64/index_router.elf.txt
+          cp handoff/build-support/f20/routing_CMakeLists.txt comaps/libs/routing/CMakeLists.txt
+      - name: Host-only compiler dependencies for corrected route replay
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev libfreetype-dev libharfbuzz-dev libicu-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          python3 -m venv "$RUNNER_TEMP/cb6-python"
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3
+          echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
+      - name: Build corrected isolated host route diagnostic (no map access on runner)
+        run: |
+          set -euo pipefail
+          cat > replay.cpp <<'CPP'
+          #include "routing/index_router.hpp"
+          #include "routing/checkpoints.hpp"
+          #include "routing/router_delegate.hpp"
+          #include "routing/route.hpp"
+          #include "routing/routing_options.hpp"
+          #include "indexer/data_source.hpp"
+          #include "indexer/classificator_loader.hpp"
+          #include "platform/platform.hpp"
+          #include "platform/local_country_file.hpp"
+          #include "storage/country_info_getter.hpp"
+          #include "traffic/traffic_cache.hpp"
+          #include "geometry/mercator.hpp"
+          #include <filesystem>
+          #include <iostream>
+          #include <string>
+          #include <vector>
+          #include <set>
+          #include <iomanip>
+          #include <fstream>
+          #include <iterator>
+          #include <stdexcept>
+          
+          int main(int argc, char **argv) {
+            // map-directory, resource-directory, private-settings/output-directory,
+            // policy 1: strict toll avoidance; 2: strict toll + motorway avoidance.
+            if(argc<9 || (argc-5)%2) { std::cerr<<"usage: trace maps resources output policy lat lon [lat lon ...]\n";return 2; }
+            namespace fs=std::filesystem;
+            auto dir=fs::absolute(argv[3]);fs::create_directories(dir);
+            GetPlatform().SetResourceDir(fs::absolute(argv[2]).string()+"/");
+            GetPlatform().SetWritableDirForTests(dir.string()+"/");
+            GetPlatform().SetSettingsDir(dir.string()+"/");
+            auto readResource=[&](char const * name) {
+              std::ifstream in(fs::path(argv[2])/name,std::ios::binary);
+              if(!in) throw std::runtime_error(std::string("Missing resource: ")+name);
+              return std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>());
+            };
+            classificator::LoadTypes(readResource("classificator.txt"),readResource("types.txt"));
+            auto info=storage::CountryInfoReader::CreateCountryInfoGetter(GetPlatform());
+            if(!info) return 3;
+            FrozenDataSource ds;
+            auto ids=std::make_shared<routing::NumMwmIds>();
+            auto tree=std::make_unique<m4::Tree<routing::NumMwmId>>();
+            std::set<std::string> names;
+            for(auto const & entry:fs::recursive_directory_iterator(argv[1])) {
+              auto path=entry.path();
+              if(path.extension()!=".mwm") continue;
+              auto name=path.stem().string();
+              platform::CountryFile country(name);
+              platform::LocalCountryFile file(path.parent_path().string(),country,261101);
+              file.SyncWithDisk();
+              auto id=ds.RegisterMap(file).first;
+              if(!id.IsAlive() || id.GetInfo()->m_version.GetVersion()!=261101) return 4;
+              ids->RegisterFile(country);tree->Add(ids->GetId(country),info->GetLimitRectForLeaf(name));
+              names.insert(name);std::cerr<<"registered "<<name<<" 261101\n";
+            }
+            if(names!=std::set<std::string>{"Japan_Hokkaido Region_Sapporo","Japan_Hokkaido Region_West","Japan_Hokkaido Region_North","Japan_Hokkaido Region_East"})return 5;
+            routing::RoutingOptions options;
+            int const policy=std::stoi(argv[4]); if(policy!=1 && policy!=2) return 6;
+            if(!fs::is_directory(dir/"cb6-f20-fare-261101")) return 7;
+            options.Add(routing::RoutingOptions::Toll);options.Add(routing::RoutingOptions::Ferry);
+            options.Add(routing::RoutingOptions::Dirty);if(policy==2)options.Add(routing::RoutingOptions::Motorway);else options.Remove(routing::RoutingOptions::Motorway);
+            routing::RoutingOptions::SaveOptionsToSettings(options);
+            traffic::TrafficCache traffic;
+            routing::IndexRouter router(routing::VehicleType::Car,false,
+              [](std::string const & n) {return n=="Japan"?std::string():std::string("Japan");},
+              [&](m2::PointD const & p) {return info->GetRegionCountryId(p);},
+              [&](std::string const & n) {return info->GetLimitRectForLeaf(n);},
+              ids,std::move(tree),traffic,ds);
+            std::vector<m2::PointD> points;
+            for(int i=5;i<argc;i+=2)points.push_back(mercator::FromLatLon(std::stod(argv[i]),std::stod(argv[i+1])));
+            routing::RouterDelegate delegate; routing::Route route("f19h-diagnostic",0);
+            (void)argv[4];
+            auto code=router.CalculateRoute(routing::Checkpoints(std::move(points)),m2::PointD::Zero(),false,delegate,route);
+            std::ofstream result(dir/"route_summary.tsv"),segments(dir/"route_segments.tsv");
+            std::ofstream routeNames(dir/"route_names.tsv");
+            routeNames<<"route\tordinal\treal\tregion\tfeature\tsegment\tforward\tis_link\tname\tjunction_ref\tinterval_seconds\n";
+            result<<"route\tstatus\tvalid\tpolicy\tmask\tcertified\tmetres\tseconds\tsegments\n";
+            segments<<"route\tordinal\tregion\tfeature\tsegment\tforward\troad_options\tcumulative_metres\tcumulative_seconds\tinterval_metres\tinterval_seconds\n";
+            auto record=[&](std::string const & label, routing::Route const & current) {
+              result<<label<<'\t'<<static_cast<int>(code)<<'\t'<<current.IsValid()<<'\t'<<policy<<'\t'<<unsigned(options.GetOptions())<<'\t'<<(code==routing::RouterResultCode::NoError && current.IsValid())<<'\t'<<std::setprecision(12)<<current.GetTotalDistanceMeters()<<'\t'<<current.GetTotalTimeSec()<<'\t'<<current.GetRouteSegments().size()<<'\n';
+              unsigned ordinal=0;
+              double prevMetres=0, prevSeconds=0;
+              for(auto const & r:current.GetRouteSegments()) {
+                auto const & s=r.GetSegment(); ++ordinal;
+                double const dm=r.GetDistFromBeginningMeters()-prevMetres;
+                double const dt=r.GetTimeFromBeginningSec()-prevSeconds;
+                prevMetres=r.GetDistFromBeginningMeters(); prevSeconds=r.GetTimeFromBeginningSec();
+                auto const & ni=r.GetRoadNameInfo();
+                bool const real=s.IsRealSegment() && ids->ContainsFileForMwm(s.GetMwmId());
+                routeNames<<label<<'\t'<<ordinal<<'\t'<<real<<'\t'
+                     <<(real?ids->GetFile(s.GetMwmId()).GetName():std::string())<<'\t'
+                     <<s.GetFeatureId()<<'\t'<<s.GetSegmentIdx()<<'\t'<<s.IsForward()<<'\t'
+                     <<ni.m_isLink<<'\t'<<std::quoted(ni.m_name)<<'\t'<<std::quoted(ni.m_junction_ref)<<'\t'
+                     <<std::setprecision(12)<<dt<<'\n';
+                if(!s.IsRealSegment()||!ids->ContainsFileForMwm(s.GetMwmId()))continue;
+                segments<<label<<'\t'<<ordinal<<'\t'<<ids->GetFile(s.GetMwmId()).GetName()<<'\t'
+                  <<s.GetFeatureId()<<'\t'<<s.GetSegmentIdx()<<'\t'<<s.IsForward()<<'\t'
+                  <<unsigned(r.GetRoadTypes().GetOptions())<<'\t'<<std::setprecision(12)<<r.GetDistFromBeginningMeters()<<'\t'<<r.GetTimeFromBeginningSec()<<'\t'<<dm<<'\t'<<dt<<'\n';
+              }
+            };
+            record("primary",route);
+            std::cout<<"diagnostic result "<<static_cast<int>(code)<<" valid "<<route.IsValid()<<std::endl;
+            // RouteNotFound is meaningful diagnostic data and must not be concealed.
+            return 0;
+          }
+          CPP
+          cat >> comaps/libs/routing/CMakeLists.txt <<EOF
+          # This compile definition is limited to the corrected host diagnostic process.
+          add_executable(f19h_exit_trace "$PWD/replay.cpp")
+          target_link_libraries(f19h_exit_trace PRIVATE routing storage)
+          EOF
+          (cd comaps && ./tools/unix/generate_desktop_ui_strings.sh)
+          cmake -S comaps -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DUSE_CCACHE=OFF -DCMAKE_UNITY_BUILD=OFF
+          cmake --build native-build --target f19h_exit_trace --parallel 3
+          mkdir -p out/portable/lib
+          cp native-build/f19h_exit_trace out/portable/
+          ldd native-build/f19h_exit_trace | tee out/ldd.txt
+          while read -r f; do cp -L "$f" out/portable/lib/; done < <(ldd native-build/f19h_exit_trace | grep -oE '/[^ ]+\.so[^ ]*' | sort -u)
+          cp replay.cpp out/
+          mkdir -p out/diagnostic_source
+          cp comaps/libs/routing/{index_router.cpp,index_graph.cpp,index_graph_starter.cpp,cb6_direct_fare_runtime.hpp,cb6_direct_fare_reader.cpp,cb6_direct_fare_reader.hpp} out/diagnostic_source/
+          git -C comaps rev-parse HEAD > out/BASE_COMMIT.txt
+          sha256sum out/portable/f19h_exit_trace > out/HOST_SHA256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_F20_FIXED_MEMBERSHIP_HOST_ARM64
+          path: out/
+          if-no-files-found: error
+          retention-days: 90
