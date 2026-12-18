@@ -1,0 +1,2 @@
+# F20 road identity review
+Existing 28 candidates joined to saved attributes, compared with F20_BOUNDARY_COVERAGE_R8.tsv. Exclude Honbetsu E61 edges 1578->9405 and 9403->1578 from E38 boundary candidate set only. Remaining 15 mainline candidates and 11 unresolved ramp candidates. No exact official directional boundary certified; no tariff overrides. No extraction or compilation repeated. ZIP SHA256 cac588ee20231dec7ba825cb80c22938393efe392e3a93d339b7f89d5b4b2579. Drive ID 1E4dGsjBHFzL700iDJySCfkPXyM7UaZBs
