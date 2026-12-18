@@ -1,0 +1,4 @@
+# F20 spatial measurement
+Run 50216683536 / Job 154874029882 / Artifact 17192315549; source commit 51a3f1f72817f9e60e92185961eef5647e09ad15.
+Artifact SHA256 d119934283b51c8d6649761b1a8e4af3086981e96a17b0108ac3fa6928c40acc verified locally. Both spatial and graph extraction exited 0 using existing four MWM 261101 maps. 322 features (139 motorway,64 motorway_link,110 trunk,9 trunk_link); 21299 rows; 10289 adjacency rows; 4724 unique direction keys, 4724 tariff matches, 0 missing. No twin rows. Existing name extraction not repeated. Candidate radius 2000m, not a certified boundary. Exact seven official directional boundaries and ramp membership remain unresolved. No product routing or MWM modifications.
+Measurement ZIP SHA256 ebaf20ab661c63a607f70080e468783c9a58b56635db14b895df89357b8e4eea; Drive ID 1g0AeXRT9LYCVq9Y_nBFu5Mn0rD7MIBF4. Contains candidates, raw geometry/edges, joined tariff rows, attributes, audit script and logs.
