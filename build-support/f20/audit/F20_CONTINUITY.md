@@ -1,0 +1,2 @@
+# F20 continuity
+15 mainline candidates traversed upstream/downstream on stored directed adjacency, exact matching nonempty ref and motorway type, excluding immediate same-segment reversal. 70 paid and 106 unknown candidate-side key occurrences, zero overlap per candidate. Not independent official anchor tracing: no verified directional anchor mapping available. No fare promotions, ramp membership remains unresolved. Existing extraction not repeated. ZIP SHA256 d70c8c1b65c25349fcf4d5237fabceb8bb5f8b90bb6bacf5730ef2ae6e6e2b11. Drive ID 1RB-_HeakaMhLB17TR3QOCQ2AruFQEao6
