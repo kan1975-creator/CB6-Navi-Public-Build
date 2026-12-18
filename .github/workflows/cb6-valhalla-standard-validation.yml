@@ -1,0 +1,32 @@
+name: CB6 Valhalla standard baseline
+on:
+  push:
+    branches: [cb6-valhalla-standard-validation]
+    paths: ['.github/workflows/cb6-valhalla-standard-validation.yml']
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Fetch public upstream inputs
+        run: |
+          mkdir -p "$RUNNER_TEMP/valhalla"
+          curl --fail --location --retry 2 https://download.geofabrik.de/asia/japan/hokkaido-latest.osm.pbf -o "$RUNNER_TEMP/valhalla/hokkaido.osm.pbf"
+          docker pull ghcr.io/valhalla/valhalla:latest
+          docker image inspect ghcr.io/valhalla/valhalla:latest --format '{{json .RepoDigests}}'
+      - name: Build unmodified standard graph and route baseline
+        run: |
+          docker run --rm --entrypoint /bin/bash -v "$RUNNER_TEMP/valhalla:/data" ghcr.io/valhalla/valhalla:latest -ec '
+            valhalla_build_config --mjolnir-tile-dir /data/tiles --mjolnir-tile-extract /data/tiles.tar --mjolnir-concurrency 1 > /data/config.json
+            valhalla_build_tiles -c /data/config.json /data/hokkaido.osm.pbf
+            valhalla_service /data/config.json route "{\"locations\":[{\"lat\":43.0618,\"lon\":141.3545},{\"lat\":43.9409,\"lon\":141.6369}],\"costing\":\"auto\",\"costing_options\":{\"auto\":{\"use_tolls\":0,\"use_highways\":1}},\"alternates\":2}" | tee /data/baseline.json
+          '
+      - name: Save baseline only (not formal fare validation)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cb6-valhalla-baseline
+          path: ${{ runner.temp }}/valhalla/baseline.json
+          if-no-files-found: warn
