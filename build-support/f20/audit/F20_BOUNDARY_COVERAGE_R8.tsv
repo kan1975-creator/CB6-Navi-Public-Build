@@ -11,3 +11,14 @@ boundary	route	paid_side	free_side	status	url	mwm
 帯広JCT料金所	E38/E60	道東道	帯広広尾道	confirmed_NEXCO_route_2026-12-16	https://www.driveplaza.com/dp/SearchQuick?arrivePlaceKana=%E5%A4%A7%E6%B2%BC%E5%85%AC%E5%9C%92&startPlaceKana=%E8%8A%BD%E5%AE%A4%E5%B8%AF%E5%BA%83	pending
 帯広JCT料金所	E38/E60	道東道	帯広広尾道	corroborating_tollgate_05-396	https://www.driveplaza.com/etc/etc_guide/etc_area/hokkaido.html	pending
 ALL	ALL			7_known_complexes_not_exhaustively_verified	https://www.driveplaza.com/assets/pdf/search/e_tolls/hokkaido_all_distance.pdf#page=1	pending
+札幌JCT	E5/E5A	道央道	札樽道	paid_paid	https://www.driveplaza.com/traffic/tolls_etc/e_tolls/pdf/hokkaido_all_distance.pdf#page=1	not_applicable
+小樽JCT	E5A	札樽道	後志道	paid_paid	https://www.driveplaza.com/traffic/tolls_etc/e_tolls/pdf/hokkaido_all_distance.pdf#page=1	not_applicable
+千歳恵庭JCT	E5/E38	道央道	道東道	paid_paid	https://www.driveplaza.com/traffic/tolls_etc/e_tolls/pdf/hokkaido_all_distance.pdf#page=1	not_applicable
+深川JCT	E5/E62	道央道	深川留萌道	paid_paid	https://www.driveplaza.com/traffic/tolls_etc/e_tolls/pdf/hokkaido_all_distance.pdf#page=1	not_applicable
+本別JCT	E38/E61	道東道	足寄支線	paid_paid	https://www.driveplaza.com/traffic/tolls_etc/e_tolls/pdf/hokkaido_all_distance.pdf#page=1	not_applicable
+苫小牧東IC	E5/E63	道央道	日高道	paid_paid	https://www.driveplaza.com/traffic/tolls_etc/e_tolls/pdf/hokkaido_all_distance.pdf#page=1	not_applicable
+小樽IC	E5A	札樽道	一般道	ordinary_exit	https://www.driveplaza.com/traffic/tolls_etc/e_tolls/pdf/hokkaido_all_distance.pdf#page=1	not_applicable
+大沼公園IC	E5	道央道	函館方面	gap_inferred	https://www.driveplaza.com/traffic/tolls_etc/e_tolls/pdf/hokkaido_all_distance.pdf#page=1	not_applicable
+士別剣淵IC	E5	道央道	名寄方面	gap_inferred	https://www.driveplaza.com/traffic/tolls_etc/e_tolls/pdf/hokkaido_all_distance.pdf#page=1	not_applicable
+足寄IC	E61	道東道	陸別方面	gap_inferred	https://www.driveplaza.com/traffic/tolls_etc/e_tolls/pdf/hokkaido_all_distance.pdf#page=1	not_applicable
+ALL	ALL			7_inherited_no_additional_boundary_in_reviewed_nodes_not_full_topology_proof_2026-12-18	https://www.pref.hokkaido.lg.jp/kn/ddr/koukikaku.html	pending
