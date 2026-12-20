@@ -1,0 +1,162 @@
+{
+  "stage": "CB6 Navi Valhalla Mobile 0.6.2 isolated Android product compile",
+  "branch": "cb6-valhalla-mobile-062-isolated",
+  "base": "e9bee2c129e6058afb87117c48a5b72055a10b58",
+  "original_patch": {
+    "path": "build-support/valhalla-mobile-062/F19G-JNI-062.patch",
+    "sha256": "19588b3e51fb90da705e23786c110aa1e0a7005c59718b2105eb7f3dfba9fb7d",
+    "transfer_receipt": "prior PASS inherited; unchanged"
+  },
+  "prior_governance": {
+    "commit": "06498ee4432552db08dd056a07690cae9e7553fe",
+    "run": 50583388224,
+    "inherited": true
+  },
+  "runs": [
+    {
+      "run": 50583907017,
+      "job": 156082834602,
+      "commit": "a7e65902fa833dfcfd0ddba4932975f908e749ca",
+      "conclusion": "failure",
+      "source_apply": "PASS step 6",
+      "arm64": "PASS step 7; each changed unit compiled; readelf AArch64 enforced",
+      "java_failure": "Step 10 manifest minSdk 21 < library minSdk 24",
+      "governance": "PASS step 11, incomplete handover",
+      "artifact": {
+        "id": 17349305929,
+        "name": "CB6_VALHALLA_062_PRODUCT_COMPILE_RECEIPTS",
+        "size_in_bytes": 19224,
+        "sha256_metadata": "sha256:b694cc3267383e731e48b1f19c82a85e3b5a216293601d1cf0dac0251aab76c7",
+        "retention_expiry": "2027-03-20T05:03:33Z",
+        "run": 50583907017,
+        "download_url": "https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/17349305929/zip",
+        "verification": "GitHub Actions artifact metadata; archive bytes not downloaded/rehashed in this chat"
+      },
+      "evidence": [
+        "2026-12-20T05:08:05.1103740Z PASS libs/map/routing_manager.cpp",
+        "2026-12-20T05:08:13.8536400Z PASS android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp",
+        "2026-12-20T05:09:30.7786636Z > Manifest merger failed : uses-sdk:minSdkVersion 21 cannot be smaller than version 24 declared in library [io.github.rallista:valhalla-mobile:0.6.2] /home/runner/.gradle/caches/8.14.4/transforms/c80e916fef6d63b3a308a618e19d610e/transformed/valhalla-mobile-0.6.2/AndroidManifest.xml as the library might be using APIs not available in 21",
+        "2026-12-20T05:09:31.1724603Z {\"errors\": []}"
+      ]
+    },
+    {
+      "run": 50584533251,
+      "job": 156084773703,
+      "commit": "a4b1998fa937ed8ac5f87b312d84d4e3e1f74546",
+      "conclusion": "failure",
+      "correction": "app minSdk 24 only, applied step 6",
+      "java_failure": "Step 9 repository HTTP 429 before javac; no repeat of ARM64",
+      "governance": "PASS step 10, incomplete handover",
+      "artifact": {
+        "id": 17349336093,
+        "name": "CB6_VALHALLA_062_JAVA_MINSDK24_CORRECTION_RECEIPTS",
+        "size_in_bytes": 4488,
+        "sha256_metadata": "sha256:8177fe24f7ca8221ae345fd49be64aeb4fd1e63cc59d59f6db2d48fba0938085",
+        "retention_expiry": "2027-03-20T05:10:38Z",
+        "run": 50584533251,
+        "download_url": "https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/17349336093/zip",
+        "verification": "GitHub Actions artifact metadata; archive bytes not downloaded/rehashed in this chat"
+      }
+    },
+    {
+      "run": 50584672871,
+      "job": 156085199056,
+      "commit": "c15a9f2acfefeb0167a1fc21cef588f06f7929ba",
+      "conclusion": "success",
+      "correction": "Maven Central repo1 alternate endpoint; unchanged versions; minSdk24 inherited",
+      "arm64": "inherited PASS, not rerun",
+      "java": "PASS step 9, :app:compileWebDebugJavaWithJavac; successful manifest process, APK/native task guard, no .apk output check",
+      "governance": "PASS step 10, errors=[]",
+      "artifact": {
+        "id": 17348809002,
+        "name": "CB6_VALHALLA_062_JAVA_MAVEN_ENDPOINT_CORRECTION_RECEIPTS",
+        "size_in_bytes": 8757,
+        "sha256_metadata": "sha256:bf90fe9eec5e841a0ce890f8f2dba331d87f4c7b5c8923a1b6bee6b25aa88d41",
+        "retention_expiry": "2027-03-20T05:12:11Z",
+        "run": 50584672871,
+        "download_url": "https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/17348809002/zip",
+        "verification": "GitHub Actions artifact metadata; archive bytes not downloaded/rehashed in this chat"
+      },
+      "evidence": [
+        "2026-12-20T05:14:23.5361027Z > Task :app:processWebDebugMainManifest",
+        "2026-12-20T05:14:31.0351958Z > Task :app:compileWebDebugJavaWithJavac",
+        "2026-12-20T05:14:36.0358656Z BUILD SUCCESSFUL in 1m 59s",
+        "2026-12-20T05:14:36.3753406Z {\"errors\": []}",
+        "2026-12-20T05:14:37.7432753Z Artifact CB6_VALHALLA_062_JAVA_MAVEN_ENDPOINT_CORRECTION_RECEIPTS.zip successfully finalized. Artifact ID 17348809002"
+      ]
+    }
+  ],
+  "required": [
+    "isolated_source_and_dependency_integration",
+    "initial_fare_guidance_gate",
+    "ARM64_changed_native_compile",
+    "Java_app_compile",
+    "governance_verification",
+    "result_persistence"
+  ],
+  "operations": [
+    {
+      "action": "integrate_source",
+      "outcome": "isolated_source_and_dependency_integration",
+      "state": "PASS",
+      "receipt": "50583907017 step 6 and 50584672871 step 6",
+      "acceptance": "exact registered patch applied, Valhalla dependency pinned, minSdk corrected"
+    },
+    {
+      "action": "integrate_fare_gate",
+      "outcome": "initial_fare_guidance_gate",
+      "state": "PASS",
+      "receipt": "50583907017 step 6, 50584672871 steps 6/9",
+      "acceptance": "initial native/Java entry point guard compiled; not real device acceptance"
+    },
+    {
+      "action": "arm64_compile",
+      "outcome": "ARM64_changed_native_compile",
+      "state": "PASS",
+      "receipt": "50583907017 step 7 / artifact 17349305929",
+      "acceptance": "two changed native files PASS, AArch64 readelf checks enforced"
+    },
+    {
+      "action": "java_compile",
+      "outcome": "Java_app_compile",
+      "state": "PASS",
+      "receipt": "50584672871 step 9 / artifact 17348809002",
+      "acceptance": "actual :app:compileWebDebugJavaWithJavac and BUILD SUCCESSFUL, no APK"
+    },
+    {
+      "action": "governance_verification",
+      "outcome": "governance_verification",
+      "state": "PASS",
+      "receipt": "50584672871 step 10 log {errors:[]}",
+      "acceptance": "original registered verify_execution.py validates new stage record"
+    },
+    {
+      "action": "artifact_persistence",
+      "outcome": "result_persistence",
+      "state": "PASS",
+      "receipt": "50584672871 step 11, artifact 17348809002; ARM64 17349305929",
+      "acceptance": "both named artifacts present and unexpired; metadata digest recorded; workflow/source reconstruction recipe versioned"
+    }
+  ],
+  "complete": true,
+  "persisted": true,
+  "durable_receipt": {
+    "arm64_artifact": 17349305929,
+    "java_artifact": 17348809002,
+    "correction_workflow_commit": "c15a9f2acfefeb0167a1fc21cef588f06f7929ba"
+  },
+  "restrictions": [
+    "no Work",
+    "no charge",
+    "no APK generation",
+    "no prior PASS retest",
+    "no ACTIVE changes",
+    "no private material published"
+  ],
+  "limitations": [
+    "Compile-only acceptance; complete product native linking, actual Android guidance, on-road route selection and automatic rerouting not tested.",
+    "Original ARM64 artifact upload reported case-insensitive duplicate ARM64_status.txt/ARM64_STATUS.txt; both actual unit PASS log lines retained above. Archive bytes not independently hashed here; GitHub artifact digest metadata copied.",
+    "Artifact contains receipts/logs and SHA manifests, not an installable package or permanent binary archive; retained per Actions expiry. Commit persists evidence beyond artifact expiry.",
+    "Java web debug compile validated; not a release APK or release packaging."
+  ]
+}
