@@ -1,0 +1,122 @@
+name: CB6 062 supplemental route quality Java delta
+on:
+  push:
+    branches: [cb6-valhalla-062-supplement-isolated-20261220]
+    paths: ['.github/workflows/cb6-valhalla-062-supplement-quality.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  delta:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            build-support/valhalla-mobile-062
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 06498ee4432552db08dd056a07690cae9e7553fe
+          path: governance
+          sparse-checkout: |
+            docs/governance/self-correction
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Extract immutable public Java inputs and apply the single-file delta
+        id: source
+        run: |
+          set -euo pipefail
+          mkdir -p out reconstructed api android-classes host-classes
+          echo '19588b3e51fb90da705e23786c110aa1e0a7005c59718b2105eb7f3dfba9fb7d  build-support/valhalla-mobile-062/F19G-JNI-062.patch' | sha256sum -c -
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          s=Path('build-support/valhalla-mobile-062/F19G-JNI-062.patch').read_text()
+          found=set()
+          rx=r'^--- /dev/null\n\+\+\+ b/(android/app/src/main/java/app/organicmaps/(?:Cb6Engine|Cb6Fare|Cb6Pending|Cb6ValhallaChoices)\.java)\n@@ -0,0 \+1,(\d+) @@\n'
+          for m in re.finditer(rx,s,re.M):
+              p=Path('reconstructed')/m[1]
+              n=int(m[2])
+              lines=s[m.end():].splitlines(keepends=True)[:n]
+              assert len(lines)==n and all(x.startswith('+') for x in lines),p
+              p.parent.mkdir(parents=True,exist_ok=True)
+              p.write_text(''.join(x[1:] for x in lines))
+              found.add(p.name)
+          assert found=={'Cb6Engine.java','Cb6Fare.java','Cb6Pending.java','Cb6ValhallaChoices.java'},found
+          PY
+          src=reconstructed/android/app/src/main/java/app/organicmaps
+          sha256sum "$src"/Cb6Fare.java "$src"/Cb6Pending.java "$src"/Cb6ValhallaChoices.java > out/unchanged_dependencies.sha256
+          patch --batch --fuzz=0 -p1 -d reconstructed < build-support/valhalla-mobile-062/initial-candidate-supplement-quality.patch
+          sha256sum -c out/unchanged_dependencies.sha256
+          sha256sum "$src/Cb6Engine.java" > out/changed_engine.sha256
+          echo 'Single public Java delta applied; original public patch and three reference sources unchanged' > out/SOURCE_STATUS.txt
+      - name: Restore previous official 0.6.2 API evidence and host JSON dependency
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --location -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/17338284742/zip' -o api/official.zip
+          echo 'fb381468ffb73511670ca705719eb623cfabc05965ca5418cfecf0332dab5044  api/official.zip' | sha256sum -c -
+          unzip -p api/official.zip valhalla-mobile.aar > api/valhalla-mobile.aar
+          echo 'ac6d702371b6a0a4bc19f58d0f03d17a7fa7a89d77e997f0042a55618eb11cde  api/valhalla-mobile.aar' | sha256sum -c -
+          unzip -p api/valhalla-mobile.aar classes.jar > api/classes.jar
+          curl --fail --location 'https://maven-central.storage-download.googleapis.com/maven2/org/json/json/20240303/json-20240303.jar' -o api/json.jar
+          sha256sum api/valhalla-mobile.aar api/classes.jar api/json.jar > out/dependencies.sha256
+      - name: Compile only changed Android Java source against official Android and Valhalla APIs
+        id: compile
+        run: |
+          set -euo pipefail
+          root=reconstructed/android/app/src/main/java
+          platform="$ANDROID_HOME/platforms/android-35/android.jar"
+          test -s "$platform"
+          javac --release 11 -implicit:none -cp "$platform:api/classes.jar" -sourcepath "$root" -d android-classes "$root/app/organicmaps/Cb6Engine.java" 2>&1 | tee out/android_delta_compile.log
+          test -f android-classes/app/organicmaps/Cb6Engine.class
+          find android-classes -type f | sort | tee out/compiled_files.txt
+          test -z "$(find android-classes -type f ! -name 'Cb6Engine*.class' -print -quit)"
+          echo 'Changed Cb6Engine.java only, compiled against Android API 35 and original Valhalla 0.6.2 AAR; no APK or native build' > out/ANDROID_DELTA_STATUS.txt
+      - name: Run only new synthetic supplement quality checks
+        id: tests
+        run: |
+          set -euo pipefail
+          src=reconstructed/android/app/src/main/java/app/organicmaps
+          javac -cp api/classes.jar:api/json.jar -d host-classes "$src/Cb6Engine.java" "$src/Cb6Fare.java" "$src/Cb6Pending.java" "$src/Cb6ValhallaChoices.java" build-support/valhalla-mobile-062/SupplementQualityContract.java
+          java -cp host-classes:api/classes.jar:api/json.jar app.organicmaps.SupplementQualityContract | tee out/new_supplement_contract.log
+          grep -F 'CB6_NEW_SUPPLEMENT_CONTRACT_PASS count=8' out/new_supplement_contract.log
+          echo '8 new synthetic supplement checks PASS; not real-route or actual JNI evidence' > out/NEW_CONTRACT_STATUS.txt
+          test -z "$(find . -type f -name '*.apk' -print -quit)"
+      - name: Apply original self-correction verifier to incomplete-stage record
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          run='https://github.com/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+os.environ['GITHUB_RUN_ID']
+          names={'candidate_source':'SOURCE_STATUS.txt','changed_java_compile':'ANDROID_DELTA_STATUS.txt','new_supplement_contract':'NEW_CONTRACT_STATUS.txt'}
+          ops=[]
+          for key,file in names.items():
+              if Path('out',file).is_file():
+                  ops.append({'action':key,'outcome':key,'state':'PASS','receipt':run+' '+file,'acceptance':'new operation only; actual receipt present'})
+              else:
+                  ops.append({'action':key,'outcome':key,'state':'NOT_RUN','cause':'receipt absent; inspect failed step','remedy':'correct only failed stage','next_action':'read actual job steps and logs'})
+          for key in ['actual_geographic_quality','android_jni_runtime']:
+              ops.append({'action':key,'outcome':key,'state':'NOT_RUN','cause':'cannot transfer private runtime to public runner; no private execution in this turn','remedy':'approved non-public compatible runtime','next_action':'do not claim synthetic or compile results prove real runtime'})
+          record={'required':list(names)+['actual_geographic_quality','android_jni_runtime'],'operations':ops,'complete':False,'persisted':False,'handover':{'completed':'actual available receipts above','remaining':'geographic quality and JNI; also any missing compile/test receipt','blocker':'private runtime not permitted in public Actions','alternative':'authorized non-public compatible runtime; no APK generation','restrictions':'no Work, charge, APK, original regeneration, existing PASS retest, public disclosure, ACTIVE change'}}
+          Path('out/execution-record.json').write_text(json.dumps(record,indent=2)+'\n')
+          PY
+          python3 governance/docs/governance/self-correction/verify_execution.py out/execution-record.json | tee out/governance_status.json
+      - name: Preserve only public synthetic and compile receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CB6_VALHALLA_062_SUPPLEMENT_QUALITY_RECEIPTS
+          path: out/
+          if-no-files-found: error
+          retention-days: 90
