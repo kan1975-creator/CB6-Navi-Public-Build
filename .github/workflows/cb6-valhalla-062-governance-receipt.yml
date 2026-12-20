@@ -1,0 +1,47 @@
+name: CB6 Valhalla 0.6.2 governance receipt verification
+on:
+  push:
+    branches: [cb6-valhalla-mobile-062-isolated]
+    paths: ['.github/workflows/cb6-valhalla-062-governance-receipt.yml']
+permissions:
+  contents: read
+jobs:
+  new-transfer-receipt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout exact registered transfer and record
+        uses: actions/checkout@v4
+        with:
+          ref: 8eab797e2f3ac1d05fd7d61ff619d7d53e2e3696
+          path: handoff
+          persist-credentials: false
+      - name: Checkout original registered verifiers unchanged
+        uses: actions/checkout@v4
+        with:
+          ref: 06498ee4432552db08dd056a07690cae9e7553fe
+          path: governance
+          persist-credentials: false
+      - name: Verify exact new operation record
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C handoff rev-parse HEAD)" = '8eab797e2f3ac1d05fd7d61ff619d7d53e2e3696'
+          test "$(git -C governance rev-parse HEAD)" = '06498ee4432552db08dd056a07690cae9e7553fe'
+          python3 governance/docs/governance/self-correction/verify_execution.py handoff/build-support/valhalla-mobile-062/governance-transfer-receipt.json
+          echo NEW_EXECUTION_RECORD_PASS
+      - name: Verify new patch against independently observed Drive digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, 'governance/docs/governance/self-correction')
+          from verify_receipt import verify_receipt
+          p = Path('handoff/build-support/valhalla-mobile-062/F19G-JNI-062.patch')
+          if p.stat().st_size != 103314 or not verify_receipt(p, '19588b3e51fb90da705e23786c110aa1e0a7005c59718b2105eb7f3dfba9fb7d'):
+              raise SystemExit('NEW_PATCH_RECEIPT_MISMATCH')
+          print('NEW_PATCH_RECEIPT_PASS')
+          PY
+          test "$(git -C handoff rev-parse HEAD:build-support/valhalla-mobile-062/F19G-JNI-062.patch)" = '5be650f53d0c4b3280d4d81494430707019b247e'
