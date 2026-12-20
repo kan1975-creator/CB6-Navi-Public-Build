@@ -1,0 +1,212 @@
+{
+  "stage": "Valhalla Mobile 0.6.2 Android product integration",
+  "previous_commit": "e9bee2c129e6058afb87117c48a5b72055a10b58",
+  "prior_governance_run": 50583388224,
+  "prior_patch_transfer": "PASS inherited",
+  "branch": "cb6-valhalla-mobile-062-isolated",
+  "workflow_commit": "a7e65902fa833dfcfd0ddba4932975f908e749ca",
+  "workflow_path": ".github/workflows/cb6-valhalla-062-product-compile.yml",
+  "run_id": 50583907017,
+  "job_id": 156082834602,
+  "job_steps": [
+    {
+      "number": 1,
+      "name": "Set up job",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "number": 2,
+      "name": "Run actions/checkout@v4",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "number": 3,
+      "name": "Run actions/checkout@v4",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "number": 4,
+      "name": "Restore only previously saved product sources and compile helper",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "number": 5,
+      "name": "Restore fixed CoMaps sources excluding MWM content",
+      "status": "in_progress",
+      "conclusion": null
+    },
+    {
+      "number": 6,
+      "name": "Apply registered original patch to exact F19G source, integrate Gradle dependency and fare gate",
+      "status": "pending",
+      "conclusion": null
+    },
+    {
+      "number": 7,
+      "name": "Compile changed native product units for ARM64 only",
+      "status": "pending",
+      "conclusion": null
+    },
+    {
+      "number": 8,
+      "name": "Supply only missing pinned AARs from Google Maven",
+      "status": "pending",
+      "conclusion": null
+    },
+    {
+      "number": 9,
+      "name": "Run actions/setup-java@v4",
+      "status": "pending",
+      "conclusion": null
+    },
+    {
+      "number": 10,
+      "name": "Verify no APK tasks; compile only Android Java and resources",
+      "status": "pending",
+      "conclusion": null
+    },
+    {
+      "number": 11,
+      "name": "Record actual new-stage outcomes and validate governance",
+      "status": "pending",
+      "conclusion": null
+    },
+    {
+      "number": 12,
+      "name": "Run actions/upload-artifact@v4",
+      "status": "pending",
+      "conclusion": null
+    },
+    {
+      "number": 23,
+      "name": "Post Run actions/checkout@v4",
+      "status": "pending",
+      "conclusion": null
+    },
+    {
+      "number": 24,
+      "name": "Post Run actions/checkout@v4",
+      "status": "pending",
+      "conclusion": null
+    }
+  ],
+  "required": [
+    "isolated_workflow",
+    "run_started",
+    "source_restore",
+    "patch_and_gradle_integration",
+    "fare_constraint_connection",
+    "arm64_compile",
+    "java_compile",
+    "governance_new_record",
+    "result_persistence"
+  ],
+  "operations": [
+    {
+      "action": "isolated_workflow",
+      "outcome": "isolated_workflow",
+      "state": "PASS",
+      "receipt": "a7e65902fa833dfcfd0ddba4932975f908e749ca",
+      "acceptance": "GitHub create_file and compare, one new workflow only"
+    },
+    {
+      "action": "run_started",
+      "outcome": "run_started",
+      "state": "PASS",
+      "receipt": "Actions run 50583907017, job 156082834602",
+      "acceptance": "run and job ID returned"
+    },
+    {
+      "action": "source_restore",
+      "outcome": "source_restore",
+      "state": "PASS",
+      "receipt": "Actions job 156082834602 step 4 success",
+      "acceptance": "saved F14 and F19G source restore step completed"
+    },
+    {
+      "action": "patch_and_gradle_integration",
+      "outcome": "patch_and_gradle_integration",
+      "state": "NOT_RUN",
+      "cause": "Existing isolated job still in progress, no successful receipt yet",
+      "remedy": "Read job outcome; fix only actual failed step if necessary",
+      "next_action": "Follow job 156082834602; do not start duplicate run"
+    },
+    {
+      "action": "fare_constraint_connection",
+      "outcome": "fare_constraint_connection",
+      "state": "NOT_RUN",
+      "cause": "Existing isolated job still in progress, no successful receipt yet",
+      "remedy": "Read job outcome; fix only actual failed step if necessary",
+      "next_action": "Follow job 156082834602; do not start duplicate run"
+    },
+    {
+      "action": "arm64_compile",
+      "outcome": "arm64_compile",
+      "state": "NOT_RUN",
+      "cause": "Existing isolated job still in progress, no successful receipt yet",
+      "remedy": "Read job outcome; fix only actual failed step if necessary",
+      "next_action": "Follow job 156082834602; do not start duplicate run"
+    },
+    {
+      "action": "java_compile",
+      "outcome": "java_compile",
+      "state": "NOT_RUN",
+      "cause": "Existing isolated job still in progress, no successful receipt yet",
+      "remedy": "Read job outcome; fix only actual failed step if necessary",
+      "next_action": "Follow job 156082834602; do not start duplicate run"
+    },
+    {
+      "action": "governance_new_record",
+      "outcome": "governance_new_record",
+      "state": "NOT_RUN",
+      "cause": "Existing isolated job still in progress, no successful receipt yet",
+      "remedy": "Read job outcome; fix only actual failed step if necessary",
+      "next_action": "Follow job 156082834602; do not start duplicate run"
+    },
+    {
+      "action": "result_persistence",
+      "outcome": "result_persistence",
+      "state": "NOT_RUN",
+      "cause": "Existing isolated job still in progress, no successful receipt yet",
+      "remedy": "Read job outcome; fix only actual failed step if necessary",
+      "next_action": "Follow job 156082834602; do not start duplicate run"
+    }
+  ],
+  "complete": false,
+  "persisted": true,
+  "durable_receipt": {
+    "workflow_commit": "a7e65902fa833dfcfd0ddba4932975f908e749ca",
+    "run_id": 50583907017,
+    "job_id": 156082834602
+  },
+  "handover": {
+    "completed": [
+      "registered isolated workflow",
+      "run started",
+      "saved F14 and F19G source restoration step PASS"
+    ],
+    "remaining": [
+      "fixed CoMaps restore",
+      "original patch apply",
+      "Gradle dependency and fare gate integration",
+      "new ARM64 and Java compilation",
+      "governance record validation",
+      "final result persistence"
+    ],
+    "blocker": "Run is currently executing fixed CoMaps restore; no failure established",
+    "alternative": "Follow existing job and recover only new logs; targeted correction only after actual failure",
+    "restrictions": [
+      "no Work",
+      "no charge",
+      "no APK",
+      "no previous PASS retest",
+      "no ACTIVE changes",
+      "no private asset publication"
+    ]
+  },
+  "qualification": "Initial mobile fare-gated guidance guard added to workflow; actual on-road routing and automatic rerouting are not verified by compilation."
+}
