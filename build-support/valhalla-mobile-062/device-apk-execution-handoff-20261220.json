@@ -1,0 +1,96 @@
+{
+  "schema": "CB6-device-apk-execution-handoff-v1",
+  "complete": false,
+  "product_base": "01731f8c165567f32132f96f63bc9bc5d8689278",
+  "workflow_commit": "46b599f16558c374f5782c3348647280f501c974",
+  "workflow_blob": "67f9f1fad85081cb454d5400d41edd53cd0c437f",
+  "branch": "cb6-valhalla-062-apk-isolated-20261220",
+  "run_id": 50616451476,
+  "job_id": 156184263441,
+  "status": "in_progress",
+  "completed_steps": [
+    {
+      "number": 1,
+      "name": "Set up job"
+    },
+    {
+      "number": 2,
+      "name": "Run actions/checkout@v4"
+    },
+    {
+      "number": 3,
+      "name": "Run actions/checkout@v4"
+    },
+    {
+      "number": 4,
+      "name": "Run actions/checkout@v4"
+    },
+    {
+      "number": 5,
+      "name": "Restore original proven product asset handoff"
+    },
+    {
+      "number": 6,
+      "name": "Restore successful F14 F13 source and R3N signed APK asset originals"
+    },
+    {
+      "number": 7,
+      "name": "Run actions/setup-java@v4"
+    },
+    {
+      "number": 8,
+      "name": "Install Gradle 8.14.4 without setup-gradle action"
+    },
+    {
+      "number": 9,
+      "name": "Run android-actions/setup-android@v3"
+    },
+    {
+      "number": 10,
+      "name": "Install fixed Android tools and host dependencies"
+    }
+  ],
+  "active_steps": [
+    {
+      "number": 11,
+      "name": "Fetch immutable CoMaps source and pinned submodules"
+    }
+  ],
+  "operations": [
+    {
+      "action": "isolated_branch",
+      "state": "PASS",
+      "receipt": "cb6-valhalla-062-apk-isolated-20261220"
+    },
+    {
+      "action": "registered_workflow",
+      "state": "PASS",
+      "receipt": "46b599f16558c374f5782c3348647280f501c974"
+    },
+    {
+      "action": "public_standard_runner",
+      "state": "PASS",
+      "receipt": "50616451476"
+    },
+    {
+      "action": "apk",
+      "state": "NOT_RUN",
+      "cause": "full build is in progress; no APK yet verified",
+      "remedy": "retrieve current job after it finishes",
+      "next_action": "verify actual artifact and signature, then save proof"
+    }
+  ],
+  "authorization": "one-time explicit APK approval only; strict original guard not changed",
+  "private_runtime_transfer": "NOT_RUN",
+  "old_pass_retests": "NOT_RUN",
+  "active_branch_change": "NOT_RUN",
+  "device_acceptance": "NOT_RUN",
+  "next_action": "Fetch existing Run 50616451476 / Job 156184263441; do not dispatch duplicate; diagnose only failures; on success recover APK proof and persist artifact bytes with SHA-256 verification.",
+  "handover": {
+    "completed": "branch and workflow registered; original public product assets restored; run started",
+    "remaining": "full link, APK signature and ABI/JNI checks, final artifact and save",
+    "blocker": "new public runner job in progress",
+    "alternative": "continue the same run; do not recreate source originals",
+    "restrictions": "No Work, charge, old PASS retests, private-data publication, active-infrastructure modification or private runtime transfer."
+  }
+}
