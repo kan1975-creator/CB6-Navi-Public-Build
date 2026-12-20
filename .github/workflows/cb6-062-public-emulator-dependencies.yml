@@ -1,0 +1,43 @@
+name: CB6 public Android JNI compatibility dependencies only
+on:
+  push:
+    branches: [cb6-valhalla-062-jni-deps-isolated-20261220]
+    paths: ['.github/workflows/cb6-062-public-emulator-dependencies.yml']
+permissions:
+  contents: read
+jobs:
+  fetch_public:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Fetch only public pinned Unidbg dependencies
+        run: |
+          set -euo pipefail
+          mkdir -p bundle/lib
+          cat > pom.xml <<'POM'
+          <project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>local</groupId><artifactId>public-jni-deps</artifactId><version>1</version><dependencies>
+          <dependency><groupId>com.github.zhkl0228</groupId><artifactId>unidbg-android</artifactId><version>0.9.9</version></dependency>
+          <dependency><groupId>com.github.zhkl0228</groupId><artifactId>unidbg-unicorn2</artifactId><version>0.9.9</version></dependency>
+          </dependencies></project>
+          POM
+          cat > settings.xml <<'SETTINGS'
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"><mirrors><mirror><id>central-google-mirror</id><mirrorOf>central</mirrorOf><url>https://maven-central.storage-download.googleapis.com/maven2</url></mirror></mirrors></settings>
+          SETTINGS
+          mvn -B -s settings.xml -f pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.8.1:copy-dependencies -DincludeScope=runtime -DoutputDirectory="$PWD/bundle/lib"
+          test -s bundle/lib/unidbg-android-0.9.9.jar
+          test -s bundle/lib/unidbg-unicorn2-0.9.9.jar
+          cp pom.xml bundle/public-dependencies.pom.xml
+          (cd bundle; sha256sum lib/*.jar > SHA256SUMS.txt)
+          ls -lh bundle/lib
+          echo 'Only public Maven dependencies; no source APK, graph, real requests, policy, device or JNI test' > bundle/SCOPE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_PUBLIC_UNIDBG_099_DEPENDENCIES
+          path: bundle/
+          retention-days: 30
+          if-no-files-found: error
