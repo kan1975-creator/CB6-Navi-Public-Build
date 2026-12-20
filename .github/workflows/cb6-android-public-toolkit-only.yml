@@ -1,0 +1,37 @@
+name: CB6 Android public toolchain acquisition only
+on:
+  push:
+    branches: [cb6-valhalla-062-apk-isolated-20261220]
+    paths: ['.github/workflows/cb6-android-public-toolkit-only.yml']
+permissions:
+  contents: read
+jobs:
+  tools-only:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Obtain pinned public Android build-tool executables and API stubs only
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+          mkdir -p public-tools/lib public-tools/lib64
+          t="$ANDROID_HOME/build-tools/35.0.0"
+          cp "$ANDROID_HOME/platforms/android-36/android.jar" public-tools/
+          cp "$t/lib/d8.jar" "$t/lib/apksigner.jar" public-tools/lib/
+          cp "$t/aapt2" "$t/zipalign" "$t/dexdump" public-tools/
+          if [ -d "$t/lib64" ]; then cp -a "$t/lib64/." public-tools/lib64/; fi
+          if [ -f "$t/NOTICE.txt" ]; then cp "$t/NOTICE.txt" public-tools/; fi
+          (cd public-tools && find . -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt)
+          (cd public-tools && sha256sum -c SHA256SUMS.txt)
+          du -sh public-tools
+          echo 'PUBLIC TOOLCHAIN ONLY: no checkout, no product APK, no private runtime, no signing key, no app compilation.'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_PUBLIC_ANDROID_TOOLKIT_35_API36
+          path: public-tools/
+          if-no-files-found: error
+          retention-days: 1
