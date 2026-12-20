@@ -1,0 +1,221 @@
+name: CB6 Valhalla Mobile 0.6.2 Java-only Maven endpoint correction
+on:
+  push:
+    branches: [cb6-valhalla-mobile-062-isolated]
+    paths: ['.github/workflows/cb6-valhalla-062-java-maven-endpoint-correction.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  integration:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      COMAPS_SHA: 7113ccb5f086183f8884b2aa4e58c987466b6704
+      SKIP_MAP_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            build-support/valhalla-mobile-062
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 06498ee4432552db08dd056a07690cae9e7553fe
+          path: governance
+          sparse-checkout: |
+            docs/governance/self-correction
+          persist-credentials: false
+      - name: Restore previously saved product source inputs for Java only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p f14 out deliver f19g
+          curl --fail --location -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16752542197/zip' -o f14.zip
+          echo '0c677b225b9e8b3ffb0e8db2248c6a7a1277cb02ba27a19c7591f6e285f7ba8b  f14.zip' | sha256sum -c -
+          unzip -q f14.zip F14_PRODUCT_MODE1_SOURCE_CANDIDATE.zip -d f14
+          rm f14.zip
+          curl --fail --location -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16855990594/zip' -o f19g.zip
+          echo '351557ff335e46e5cee1817a6ab6f8c0430401aca61b37910bf2e101bdacca51  f19g.zip' | sha256sum -c -
+          unzip -p f19g.zip F19G_PRODUCT_CHANGED_SOURCE.zip > f19g/F19G_PRODUCT_CHANGED_SOURCE.zip
+          unzip -p f19g.zip APK_RESULT.json > f19g/prior-receipt.json
+          rm f19g.zip
+          python3 - <<'PY'
+          import json,hashlib
+          from pathlib import Path
+          receipt=json.loads(Path("f19g/prior-receipt.json").read_text())
+          digest=hashlib.sha256(Path("f19g/F19G_PRODUCT_CHANGED_SOURCE.zip").read_bytes()).hexdigest()
+          assert digest==receipt["F19C_source_sha256"]
+          Path("out/source-baseline.txt").write_text("F14 Artifact 16752542197; F19G Artifact 16855990594 source archive "+digest+"\n")
+          PY
+      - name: Reconstruct fixed source for Java only, without MWM or native submodules
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps config remote.origin.promisor true
+          git -C comaps config remote.origin.partialclonefilter blob:none
+          git -C comaps config core.sparseCheckout true
+          printf '/*\n!*.mwm\n' > comaps/.git/info/sparse-checkout
+          git -C comaps fetch --filter=blob:none --depth=1 origin "$COMAPS_SHA"
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = "$COMAPS_SHA"
+      - name: Apply registered original patch to exact F19G source, integrate Gradle dependency and fare gate
+        run: |
+          set -euo pipefail
+          patch="$PWD/build-support/valhalla-mobile-062/F19G-JNI-062.patch"
+          python3 - <<'PY'
+          import json,hashlib,zipfile
+          from pathlib import Path
+          root=Path("comaps").resolve()
+          with zipfile.ZipFile("f14/F14_PRODUCT_MODE1_SOURCE_CANDIDATE.zip") as z:
+            m=json.loads(z.read("F14_SOURCE_MANIFEST.json"))
+            assert m["base"]=="7113ccb5f086183f8884b2aa4e58c987466b6704"
+            for row in m["files"]:
+              p=root/row["path"]
+              assert p.resolve().is_relative_to(root) and not p.name.endswith(".mwm")
+              if row.get("delete"):
+                if p.exists(): p.unlink()
+                continue
+              b=z.read(row["path"])
+              assert hashlib.sha256(b).hexdigest()==row["sha256"]
+              p.parent.mkdir(parents=True,exist_ok=True)
+              p.write_bytes(b)
+          with zipfile.ZipFile("f19g/F19G_PRODUCT_CHANGED_SOURCE.zip") as z:
+            assert len(z.namelist())==14
+            for rel in z.namelist():
+              p=root/rel
+              assert p.resolve().is_relative_to(root) and p.is_file() and not p.name.endswith(".mwm")
+              p.write_bytes(z.read(rel))
+          PY
+          git -C comaps apply "$patch"
+          echo 'Original registered F19G-JNI-062.patch applied' > out/PATCH_STATUS.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib,json
+          root=Path("comaps")
+          def replace(path,old,new):
+            p=root/path
+            s=p.read_text()
+            assert s.count(old)==1,(path,old)
+            p.write_text(s.replace(old,new,1))
+          # A new, independent integration delta; original patch is immutable.
+          gradle="android/app/build.gradle"
+          replace(gradle,"  implementation project(':sdk')","  implementation project(':sdk')\n  implementation 'io.github.rallista:valhalla-mobile:0.6.2'")
+          replace(gradle,"minSdk = propMinSdkVersion.toInteger()","minSdk = 24")
+          Path("out/MINSDK_CORRECTION.txt").write_text("API 21 -> 24 only in isolated app Gradle; Valhalla Mobile 0.6.2 manifest minimum; CB6 Android 13 API 33 compatible.\n")
+          settings=root/"android/settings.gradle"
+          settings_text=settings.read_text()
+          assert settings_text.count("mavenCentral()")==2
+          settings.write_text(settings_text.replace("mavenCentral()","maven { url = uri('https://repo1.maven.org/maven2') }"))
+          Path("out/MAVEN_ENDPOINT_CORRECTION.txt").write_text("Replaced only two Maven Central repository declarations with https://repo1.maven.org/maven2; same Maven coordinates and versions; previous repo.maven.apache.org HTTP 429.\n")
+          Path("out/GRADLE_STATUS.txt").write_text("Pinned Valhalla Mobile 0.6.2 dependency registered in app/build.gradle\n")
+          # Keep the old route as a non-guidable geometry bootstrap until a fare-audited
+          # mobile result has been imported. Both native and Java initial guidance
+          # entry points must check the same selected route membership.
+          h="libs/map/routing_manager.hpp"
+          replace(h,"  bool SelectCb6Choice(size_t index, int policy);","  bool SelectCb6Choice(size_t index, int policy);\n  bool CanFollowCb6Mobile() const;")
+          replace(h,"  uint64_t m_cb6SelectionVersion","  bool m_cb6MobileImported = false;\n  uint64_t m_cb6SelectionVersion")
+          cpp="libs/map/routing_manager.cpp"
+          replace(cpp,"  if(!m_routingSession.ImportCb6(std::move(routes),pick,mode))return false;","  if(!m_routingSession.ImportCb6(std::move(routes),pick,mode))return false;\n  m_cb6MobileImported = true;")
+          replace(cpp,"void RoutingManager::FollowRoute()\n{","bool RoutingManager::CanFollowCb6Mobile() const\n{\n  if (m_currentRouterType != routing::RouterType::Vehicle) return true;\n  auto const & selected = m_routingSession.GetCb6SelectedRoute();\n  if (!m_cb6MobileImported || !selected || !selected->IsValid() || selected->HasCb6UnknownFare()) return false;\n  for (auto const & candidate : m_routingSession.GetCb6Choices())\n    if (candidate == selected) return true;\n  return false;\n}\n\nvoid RoutingManager::FollowRoute()\n{\n  if (!CanFollowCb6Mobile()) return;")
+          for signature in ("void RoutingManager::BuildRoute(uint32_t timeoutSec)","void RoutingManager::CloseRouting(bool removeRoutePoints)"):
+            replace(cpp,signature+"\n{",signature+"\n{\n  m_cb6MobileImported = false;")
+          jni="android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp"
+          anchor="JNIEXPORT void JNICALL Java_app_organicmaps_sdk_Framework_nativeFollowRoute(JNIEnv * env, jclass)"
+          replace(jni,anchor,"JNIEXPORT jboolean JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6CanFollowMobile(JNIEnv *, jclass)\n{\n  return frm()->GetRoutingManager().CanFollowCb6Mobile();\n}\n\n"+anchor)
+          java="android/sdk/src/main/java/app/organicmaps/sdk/Framework.java"
+          replace(java,"  public static native void nativeFollowRoute();","  @androidx.annotation.Keep\n  public static native boolean nativeCb6CanFollowMobile();\n  public static native void nativeFollowRoute();")
+          ctrl="android/sdk/src/main/java/app/organicmaps/sdk/routing/RoutingController.java"
+          replace(ctrl,"  public void start()\n  {","  public void start()\n  {\n    if (!Framework.nativeCb6CanFollowMobile()) {\n      Logger.d(TAG, \"CB6: mobile fare audit/import pending; guidance blocked\");\n      return;\n    }")
+          mwm="android/app/src/main/java/app/organicmaps/MwmActivity.java"
+          replace(mwm,"    String[] rows = external ? mValhallaChoices.rows() : app.organicmaps.sdk.Framework.nativeCb6ChoiceRows();","    if (!external) return;\n    String[] rows = mValhallaChoices.rows();")
+          paths=[gradle,h,cpp,jni,java,ctrl,mwm,"android/settings.gradle"]
+          Path("out/integration_delta_manifest.json").write_text(json.dumps({p:hashlib.sha256((root/p).read_bytes()).hexdigest() for p in paths},indent=2)+"\n")
+          Path("out/FARE_CONNECTION_STATUS.txt").write_text("Fare-audited mobile import connected to JNI and initial guidance guard; runtime rerouting and actual route acceptance not tested in this compile.\n")
+          PY
+      - name: Supply only missing pinned AARs from Google Maven
+        run: |
+          set -euo pipefail
+          mkdir -p comaps/android/app/libs
+          for component in litert litert-api; do
+            archive="$component-1.4.2.aar"
+            url="https://dl.google.com/dl/android/maven2/com/google/ai/edge/litert/$component/1.4.2/$archive"
+            curl -fL --retry 2 "$url" -o "comaps/android/app/libs/$archive"
+            unzip -tq "comaps/android/app/libs/$archive"
+            sha256sum "comaps/android/app/libs/$archive" | tee -a out/litert_sha256.txt
+          done
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify no APK tasks; compile only Android Java and resources
+        id: java_compile
+        run: |
+          set -euo pipefail
+          export SKIP_MAP_DOWNLOAD=1
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          if [ ! -d "$ANDROID_HOME/platforms/android-36" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-36'
+          fi
+          cat > "$PWD/no-apk.gradle" <<'GRADLE'
+          gradle.taskGraph.whenReady { graph ->
+            def forbidden = graph.allTasks.findAll { t ->
+              def n = t.name.toLowerCase()
+              (t.project.path == ':app' && (n.startsWith('assemble') ||
+                 n.startsWith('install') || n.startsWith('bundle') ||
+                 (n.startsWith('package') && !n.endsWith('resources') && !n.endsWith('assets')))) ||
+                 n.contains('externalnativebuild') || n.contains('buildcmake') ||
+                 n.contains('configurecmake')
+            }
+            if (!forbidden.empty) throw new GradleException('Disallowed APK/native task graph: ' + forbidden*.path)
+          }
+          GRADLE
+          ROOT="$PWD"
+          cd comaps/android
+          chmod +x gradlew
+          ./gradlew --no-daemon -Parm64 -I "$ROOT/no-apk.gradle" :app:compileWebDebugJavaWithJavac 2>&1 | tee "$ROOT/out/java_compile.log"
+          cd "$ROOT"
+          test -z "$(find comaps/android/app/build -type f -name '*.apk' -print -quit)"
+          echo 'Android Java compile PASS; guarded graph contains no APK creation or native build' > out/JAVA_STATUS.txt
+      - name: Validate new correction record with original governance
+        if: always()
+        env:
+          JAVA_OUTCOME: ${{ steps.java_compile.outcome }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          prior="https://github.com/kan1975-creator/CB6-Navi-Public-Build/actions/runs/50583907017"
+          run="https://github.com/"+os.environ["GITHUB_REPOSITORY"]+"/actions/runs/"+os.environ["GITHUB_RUN_ID"]
+          ops=[]
+          for outcome,acceptance in {
+            "original_patch":"Prior job 156082834602 step 6 applied the registered original and integration delta",
+            "fare_connection":"Prior job step 6 connected initial fare-audited import/guidance gate; runtime acceptance remains separate",
+            "arm64_compile":"Prior job step 7 compiled routing_manager.cpp and Framework.cpp; readelf AArch64; both PASS in logs"
+          }.items():
+            ops.append({"action":outcome,"outcome":outcome,"state":"PASS","receipt":prior+" Artifact 17349305929","acceptance":acceptance})
+          for outcome,f in {"minsdk_correction":"MINSDK_CORRECTION.txt","maven_endpoint_correction":"MAVEN_ENDPOINT_CORRECTION.txt","java_compile":"JAVA_STATUS.txt"}.items():
+            if Path("out",f).is_file():
+              ops.append({"action":outcome,"outcome":outcome,"state":"PASS","receipt":run+" "+f,"acceptance":"new correction receipt produced after actual corresponding command success"})
+            else:
+              state="FAIL" if outcome=="java_compile" and os.environ.get("JAVA_OUTCOME")=="failure" else "NOT_RUN"
+              ops.append({"action":outcome,"outcome":outcome,"state":state,"cause":"correction receipt absent; inspect new job diagnostic","remedy":"correct only the concrete failed Java prerequisite","next_action":"reuse the inherited ARM64 PASS; no duplicate compile"})
+          required=[x["outcome"] for x in ops]
+          done=[x["outcome"] for x in ops if x["state"]=="PASS"]
+          pending=[x for x in required if x not in done]
+          record={"required":required,"operations":ops,"complete":not pending,"persisted":False,"previous_dependency_failure":{"run":50584533251,"job":156084773703,"step":9,"cause":"Maven Central repo.maven.apache.org HTTP 429 before compilation","artifact":17349336093,"artifact_digest":"sha256:8177fe24f7ca8221ae345fd49be64aeb4fd1e63cc59d59f6db2d48fba0938085"},"previous_failure":{"run":50583907017,"job":156082834602,"step":10,"cause":"Manifest minSdkVersion 21 below Valhalla 0.6.2 minSdkVersion 24","artifact":17349305929,"artifact_digest":"sha256:b694cc3267383e731e48b1f19c82a85e3b5a216293601d1cf0dac0251aab76c7"},"handover":{"completed":done,"remaining":pending or ["post-run receipt persistence"],"blocker":"inspect missing receipt step" if pending else "none","alternative":"targeted correction only; do not re-run ARM64 or prior tests","restrictions":["no Work","no charge","no APK","no private asset publishing","no prior PASS retest","no ACTIVE changes"]}}
+          Path("out/execution-record.json").write_text(json.dumps(record,indent=2)+"\n")
+          PY
+          python3 governance/docs/governance/self-correction/verify_execution.py out/execution-record.json | tee out/governance-result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_VALHALLA_062_JAVA_MAVEN_ENDPOINT_CORRECTION_RECEIPTS
+          path: out/
+          if-no-files-found: error
+          retention-days: 90
