@@ -1,0 +1,70 @@
+name: CB6 Valhalla 0.6.2 existing APK archive split for durable storage only
+on:
+  push:
+    branches: [cb6-valhalla-062-apk-isolated-20261220]
+    paths: ['.github/workflows/cb6-valhalla-062-apk-storage-split.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  split-existing-artifact:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download exact successful existing artifact and split without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p storage
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/17363275327/zip' -o original.zip
+          test "$(stat -c %s original.zip)" = 121312503
+          echo 'e11fa737c0295342130a7204d7e1db8117fc28e86a713fb60605fb43ae104362  original.zip' | sha256sum -c -
+          split -b 60M -d -a 2 original.zip storage/CB6_VALHALLA_062_ARM64_SIGNED_APK.zip.part-
+          test "$(find storage -name '*.part-*' | wc -l)" = 2
+          cat storage/*.part-?? | sha256sum | grep -F 'e11fa737c0295342130a7204d7e1db8117fc28e86a713fb60605fb43ae104362'
+          python3 - <<'PY'
+          import hashlib,json,zipfile
+          from pathlib import Path
+          def digest(p):
+            with p.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
+          base=Path("storage")
+          parts=[{"file":p.name,"bytes":p.stat().st_size,"sha256":digest(p)} for p in sorted(base.glob("*.part-*"))]
+          assert len(parts)==2 and all(p["bytes"]<100*1024*1024 for p in parts)
+          with zipfile.ZipFile("original.zip") as z:
+            names=z.namelist()
+            apks=[n for n in names if n.endswith("/CB6_Navi_Valhalla_062_ARM64_signed.apk") or n=="CB6_Navi_Valhalla_062_ARM64_signed.apk"]
+            assert len(apks)==1,apks
+            with z.open(apks[0]) as f:d=hashlib.file_digest(f,"sha256").hexdigest()
+            assert z.getinfo(apks[0]).file_size==159779367
+            assert d=="ae3f2a0e5b9a1a73987acc1c157ab98b24bfe85b6b0ac2eedc158f623d5c4cfd"
+          receipt={"source_run":50616451476,"source_artifact":17363275327,
+            "source_archive_name":"CB6_VALHALLA_062_ARM64_SIGNED_APK.zip","source_archive_bytes":121312503,
+            "source_archive_sha256":digest(Path("original.zip")),"parts":parts,
+            "concatenation":"PASS","inner_apk_sha256":d,
+            "build_or_test":"NOT_RUN","private_runtime_transfer":"NOT_RUN"}
+          (base/"RESTORE_MANIFEST.json").write_text(json.dumps(receipt,indent=2)+"\n")
+          (base/"RESTORE.txt").write_text("Extract both part ZIPs into the same folder. Preserve part-00 then part-01 order.\ncat CB6_VALHALLA_062_ARM64_SIGNED_APK.zip.part-00 CB6_VALHALLA_062_ARM64_SIGNED_APK.zip.part-01 > CB6_VALHALLA_062_ARM64_SIGNED_APK.zip\nVerify the restored ZIP SHA-256 against RESTORE_MANIFEST.json, then extract the signed APK.\n")
+          print("CB6_APK_STORAGE_SPLIT_RECEIPT",json.dumps(receipt),flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_VALHALLA_062_ARM64_SIGNED_APK_STORAGE_PART_00
+          path: |
+            storage/*.part-00
+            storage/RESTORE_MANIFEST.json
+            storage/RESTORE.txt
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_VALHALLA_062_ARM64_SIGNED_APK_STORAGE_PART_01
+          path: |
+            storage/*.part-01
+            storage/RESTORE_MANIFEST.json
+            storage/RESTORE.txt
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 90
