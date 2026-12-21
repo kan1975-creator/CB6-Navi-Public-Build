@@ -1,0 +1,13 @@
+diff --git a/android/app/src/main/java/app/organicmaps/Cb6Fare.java b/android/app/src/main/java/app/organicmaps/Cb6Fare.java
+index 6854ef6..ac83acc 100644
+--- a/android/app/src/main/java/app/organicmaps/Cb6Fare.java
++++ b/android/app/src/main/java/app/organicmaps/Cb6Fare.java
+@@ -13,7 +13,7 @@ final class Cb6Fare {
+     if(data.getLong("graph")!=GRAPH)throw new JSONException("graph mismatch");
+     ids(data.getJSONArray("paid"),paid);ids(data.getJSONArray("free"),free);ids(data.getJSONArray("partial"),partial);
+     if(!Collections.disjoint(free,paid) || free.size()!=317 || paid.size()!=7 ||
+-       partial.size()!=5 || data.getJSONArray("access").length()!=6)throw new JSONException("Unverified coverage");
++       partial.size()!=5 || data.getJSONArray("access").length()!=8)throw new JSONException("Unverified coverage");
+     JSONArray access=data.getJSONArray("access");
+     for(int i=0;i<access.length();i++){
+       JSONArray a=access.getJSONObject(i).getJSONArray("chain");
