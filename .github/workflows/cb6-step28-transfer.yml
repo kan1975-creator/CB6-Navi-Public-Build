@@ -1,0 +1,32 @@
+name: CB6 Step28 transfer acceptance
+on:
+  push:
+    branches: [cb6-step28-product-isolated-20261222]
+    paths: ['.github/workflows/cb6-step28-transfer.yml']
+permissions:
+  contents: read
+jobs:
+  transfer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Download authorized transfer copies and verify exact bytes
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/transfer"
+          "$RUNNER_TEMP/transfer/bin/pip" install gdown==5.2.0
+          mkdir -p transfer
+          "$RUNNER_TEMP/transfer/bin/gdown" 1mEZ958RaTkGrQx4ikbNxVsVOmdExaw6I -O transfer/source.zip
+          "$RUNNER_TEMP/transfer/bin/gdown" 1wvl8JaahlglpQ4KkcQmyFzs1JQ2gJVAX -O transfer/runtime.zip
+          test "$(stat -c %s transfer/source.zip)" = 84091
+          test "$(stat -c %s transfer/runtime.zip)" = 90137001
+          echo '2e4551d4dbc8a2f71dfb82e4dcf9985adbb5bd74b54facf127bb19d80ce1d841  transfer/source.zip' | sha256sum -c -
+          echo '22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05  transfer/runtime.zip' | sha256sum -c -
+          unzip -tq transfer/source.zip
+          unzip -tq transfer/runtime.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP28_VERIFIED_TRANSFER
+          path: transfer/
+          if-no-files-found: error
+          retention-days: 90
