@@ -1,0 +1,28 @@
+name: CB6 Step28 read-only cache inventory
+on:
+  push:
+    branches: [cb6-step28-product-isolated-20261222]
+    paths: ['.github/workflows/cb6-step28-cache-inventory.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  inventory:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: List cache metadata only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" > evidence/cache-pages.json
+          jq '[.[].actions_caches[] | {id,key,ref,version,size_in_bytes,created_at,last_accessed_at}]' evidence/cache-pages.json > evidence/cache-inventory.json
+          jq 'length' evidence/cache-inventory.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cb6-step28-cache-inventory
+          path: evidence/cache-inventory.json
+          retention-days: 90
