@@ -1,0 +1,13 @@
+diff --git a/libs/routing/routing_session.hpp b/libs/routing/routing_session.hpp
+index d711b4c..ae80ea9 100644
+--- a/libs/routing/routing_session.hpp
++++ b/libs/routing/routing_session.hpp
+@@ -170,7 +170,7 @@ public:
+   bool SelectCb6Choice(size_t index, int policy);
+   bool ImportCb6(std::vector<std::shared_ptr<Route>> candidates,int pick,int mode)
+   {
+-    if (candidates.size()!=3 || pick<0 || pick>2 || mode<0 || mode>3 ||
++    if (candidates.empty() || candidates.size()>3 || pick<0 || static_cast<size_t>(pick)>=candidates.size() || mode<0 || mode>3 ||
+         m_isFollowing || IsBuilding() || IsFinished() || !m_route || !m_route->IsValid()) return false;
+     for(auto const & c:candidates)
+       if(!c || !c->IsValid() || c->HasCb6UnknownFare()) return false;
