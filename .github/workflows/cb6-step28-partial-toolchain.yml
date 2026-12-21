@@ -15,11 +15,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;35.0.0'
       - name: Verify Android tools
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager 'build-tools;35.0.0'
           BT="$ANDROID_HOME/build-tools/35.0.0"
           mkdir -p evidence
           {
