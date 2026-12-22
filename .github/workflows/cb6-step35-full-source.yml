@@ -1,0 +1,627 @@
+name: CB6 Step35 full product source only
+on:
+  push:
+    branches: [cb6-step34-source-recovery-isolated-20261223]
+    paths: ['.github/workflows/cb6-step35-full-source.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      COMAPS_SHA: 7113ccb5f086183f8884b2aa4e58c987466b6704
+      SKIP_MAP_DOWNLOAD: '1'
+      SKIP_GENERATE_SYMBOLS: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f4469487c7db0c801c21887f6fb861e041603001
+          path: f15-handoff
+          sparse-checkout: |
+            build-support/f15
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 01731f8c165567f32132f96f63bc9bc5d8689278
+          path: valhalla-source
+          sparse-checkout: |
+            build-support/valhalla-mobile-062
+          persist-credentials: false
+      - name: Restore original proven product asset handoff
+        uses: actions/checkout@v4
+        with:
+          ref: 619e2ba9dec577a2f745a8af07f7039c5d745b7b
+          path: handoff
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !*.sqlite
+            !*.sqlite.xz
+            !*.db
+            !*.mwm
+            !*.gph
+            !**/places.bin
+          persist-credentials: false
+      - name: Restore pinned source members only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p f19e-out f14 f13 handoff/build-support/e230-102/out out step28
+          cat > "$RUNNER_TEMP/source_member.py" <<'PY'
+          import io, os, re, sys, urllib.request, urllib.error, zipfile
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          def redirect(artifact):
+              url="https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/"+artifact+"/zip"
+              q=urllib.request.Request(url,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Accept":"application/vnd.github+json"})
+              try:
+                  urllib.request.build_opener(NoRedirect()).open(q,timeout=30)
+                  raise RuntimeError("Expected signed artifact redirect")
+              except urllib.error.HTTPError as e:
+                  if e.code not in (301,302,303,307,308): raise RuntimeError("Artifact API HTTP "+str(e.code)) from None
+                  dest=e.headers["Location"]
+                  assert dest.startswith("https://")
+                  return dest
+          class Range(io.RawIOBase):
+              def __init__(self,url):
+                  self.url=url; self.pos=0
+                  _,self.size=self.fetch(0,0)
+              def fetch(self,a,b):
+                  q=urllib.request.Request(self.url,headers={"Range":f"bytes={a}-{b}","Accept-Encoding":"identity"})
+                  try:
+                      with urllib.request.urlopen(q,timeout=60) as r:
+                          if r.status!=206: raise RuntimeError("Range unsupported; refusing complete mixed artifact")
+                          m=re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)",r.headers["Content-Range"])
+                          assert m and int(m[1])==a and int(m[2])==b
+                          data=r.read(b-a+2)
+                          assert len(data)==b-a+1
+                          return data,int(m[3])
+                  except urllib.error.HTTPError as e:
+                      raise RuntimeError("Artifact storage HTTP "+str(e.code)) from None
+              def seekable(self): return True
+              def readable(self): return True
+              def tell(self): return self.pos
+              def seek(self,off,whence=0):
+                  self.pos=off if whence==0 else (self.pos if whence==1 else self.size)+off
+                  if self.pos<0: raise ValueError("negative seek")
+                  return self.pos
+              def read(self,n=-1):
+                  if self.pos>=self.size or n==0:return b""
+                  if n<0:n=self.size-self.pos
+                  n=min(n,self.size-self.pos)
+                  if n>32*1024*1024: raise RuntimeError("Unexpected large mixed-artifact read")
+                  data,_=self.fetch(self.pos,self.pos+n-1)
+                  self.pos+=len(data)
+                  return data
+          artifact,member,dest=sys.argv[1:]
+          with zipfile.ZipFile(Range(redirect(artifact))) as z:
+              info=z.getinfo(member)
+              assert info.file_size < 32*1024*1024
+              with open(dest,"wb") as f:f.write(z.read(info))
+          print("Source-only member recovered",member)
+          PY
+          python3 "$RUNNER_TEMP/source_member.py" 16752542197 F14_PRODUCT_MODE1_SOURCE_CANDIDATE.zip f14/F14_PRODUCT_MODE1_SOURCE_CANDIDATE.zip
+          python3 "$RUNNER_TEMP/source_member.py" 16752542197 F14_ACTIVATION_RESULT.json f14/F14_ACTIVATION_RESULT.json
+          python3 "$RUNNER_TEMP/source_member.py" 16752542197 F14_FINAL_RESULT.txt f14/F14_FINAL_RESULT.txt
+          python3 "$RUNNER_TEMP/source_member.py" 16752120885 F13_R3N_BASELINE_SOURCES.zip f13/F13_R3N_BASELINE_SOURCES.zip
+          python3 "$RUNNER_TEMP/source_member.py" 16855990594 F19G_PRODUCT_CHANGED_SOURCE.zip f19e-out/F19G_PRODUCT_CHANGED_SOURCE.zip
+          python3 "$RUNNER_TEMP/source_member.py" 16855990594 APK_RESULT.json f19e-out/F19G_RECEIPT.json
+          python3 "$RUNNER_TEMP/source_member.py" 17473443461 source.zip step28/source.zip
+          echo '2e4551d4dbc8a2f71dfb82e4dcf9985adbb5bd74b54facf127bb19d80ce1d841  step28/source.zip' | sha256sum -c -
+          python3 - <<'PY'
+          from pathlib import Path
+          import json,hashlib
+          assert hashlib.sha256(Path("f19e-out/F19G_PRODUCT_CHANGED_SOURCE.zip").read_bytes()).hexdigest()==json.loads(Path("f19e-out/F19G_RECEIPT.json").read_text())["F19C_source_sha256"]
+          PY
+      - name: Fetch immutable CoMaps source and pinned submodules
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps config remote.origin.promisor true
+          git -C comaps config remote.origin.partialclonefilter blob:none
+          git -C comaps config core.sparseCheckout true
+          printf '/*\n!*.mwm\n!*.sqlite\n!*.sqlite.xz\n!*.db\n' > comaps/.git/info/sparse-checkout
+          git -C comaps fetch --filter=blob:none --depth=1 origin "$COMAPS_SHA"
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = "$COMAPS_SHA"
+          git -C comaps ls-files --stage | awk '$1==160000' > out/COMAPS_SUBMODULE_PINS.txt
+      - name: Adapt asset installers to source-only mode
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          base=Path("handoff/build-support/e230-102")
+          # The preserved facility updater checks DB presence only as a staging prerequisite.
+          p=base/"g09-facility-stage/facility-update/apply_facility_update_isolated.py"
+          s=p.read_text()
+          line=" root/'android/app/src/main/assets/cb6_facilities.sqlite',\n"
+          assert s.count(line)==1
+          p.write_text(s.replace(line,""))
+          # Preserve all LiteRT source, dependencies declarations and AI patch; exclude binary data/index and AAR staging.
+          p=base/"litert-offline/stage.py"
+          s=p.read_text()
+          a=s.index("    for n,h in EXPECTED.items():")
+          z=s.index("    patch = HERE",a)
+          s=s[:a]+"""    for n,h in EXPECTED.items():
+                  if n.endswith(('.java','.pom')) and digest(HERE/n)!=h: raise ValueError(n)
+          """+s[z:]
+          a=s.index("    copies=")
+          z=s.index("\n",a)
+          s=s[:a]+"    copies=[(f,java/f.name) for f in HERE.glob('*.java')]"+s[z:]
+          p.write_text(s)
+          # Source phase is independent of the historical APK used by the assets phase.
+          p=Path("f15-handoff/build-support/f15/prepare_product.py")
+          s=p.read_text()
+          a=s.index('results=list(prior.rglob')
+          z=s.index('elif phase=="source":',a)
+          p.write_text(s[:a]+'if phase=="source":'+s[z+len('elif phase=="source":'):])
+          PY
+          # Verify that the two inherited search patch blobs match the recovered originals.
+          test "$(git hash-object handoff/build-support/e230-102/search-stage7/search-db.patch)" = d92796fa2d37798cdc10b4578161e240f8a37cb2
+          test "$(git hash-object handoff/build-support/e230-102/ai-search-stage7/ai-search.patch)" = e2580a92cc036da9e94714dc24b0443c8aead17e
+      - name: Apply successful handoff, overlay136 and 211 candidate in disposable tree
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/apply_handoff.py comaps
+          cp -a handoff/build-support/e230-102/overlay136/. comaps/
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          p = Path('comaps/android/sdk/src/main/cpp/CMakeLists.txt')
+          source = p.read_text()
+          anchor = 'omim_add_library(${PROJECT_NAME} SHARED ${SRC})'
+          marker = '# CB6 Gold correction: organicmaps-only IPO disable'
+          if source.count(anchor) != 1 or marker in source:
+              raise SystemExit('STOP: Gold correction anchor changed')
+          patch = """\nif(ANDROID AND PROJECT_NAME STREQUAL "organicmaps")\n  set_target_properties(${PROJECT_NAME} PROPERTIES\n    INTERPROCEDURAL_OPTIMIZATION FALSE\n    INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO FALSE)\nendif()"""
+          p.write_text(source.replace(anchor, anchor + '\n\n' + marker + patch, 1))
+          PYCODE
+          echo "722fa05ed4de73fcc1b7c47161b66933d88efdd1b99c606195d0746e5933073a" | awk '{print $1 "  handoff/build-support/e230-102/candidate211.zip"}' | sha256sum -c -
+          python3 handoff/build-support/e230-102/apply_211.py handoff/build-support/e230-102/candidate211.zip comaps
+          python3 handoff/build-support/e230-102/stage105/apply_105_after_211.py comaps handoff/build-support/e230-102/stage105/Cb6DataStatusFragment.java
+          python3 handoff/build-support/e230-102/g09-facility-status/apply_facility_status_after_105.py comaps handoff/build-support/e230-102/g09-facility-status/Cb6DataStatusRepository.java
+      - name: Apply isolated E185 E189 E194 candidate after stage105
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/stage207/apply_207.py comaps handoff/build-support/e230-102/stage207/assets
+      - name: Apply E297 JNI no-replace publication candidate after stage207
+        run: |
+          python3 handoff/build-support/e230-102/stage307/apply_307.py comaps handoff/build-support/e230-102/stage307/assets
+      - name: Apply isolated G1 signal representative candidate after stage307
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/stage681/apply_681.py comaps handoff/build-support/e230-102/stage681/assets/stage307_to_candidate.patch
+      - name: Apply offline-only signal provider after stage681
+        run: |
+          python3 handoff/handoff/build-support/e230-102/offline/apply_cb6_offline_after_stage681.py comaps
+      - name: Apply E710 heading-only refresh throttle after offline stage
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/e713/apply_e712_after_offline.py \
+            comaps handoff/build-support/e230-102/e713/CB6_E710_HEADING_REFRESH_MINIMAL.patch
+      - name: Apply E774 four-file signal candidate (fail closed)
+        run: |
+          python3 handoff/handoff/build-support/e230-102/e774/apply_e774.py comaps
+      - name: Apply E856 signal grouping integration (fail closed)
+        run: |
+          python3 handoff/build-support/e230-102/e856/apply_e856.py comaps
+
+      - name: Apply E905 Java and E900 C++ JNI signal candidate (fail closed)
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/e905/apply_e905.py comaps
+
+      - name: Apply offline MWM convenience icons after E905 (fail closed)
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/convenience/apply_convenience_brand_render.py comaps
+
+      - name: Apply G09 integrated SQLite facility source and convenience reset
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/g09/apply_g09_integrated.py comaps
+
+      - name: Stage G09 facility symbols and user-initiated safe updates
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/g09-facility-stage/stage_after_g09_overlay.py comaps
+          python3 handoff/build-support/e230-102/g09-facility-stage/facility-update/apply_facility_update_isolated.py comaps
+          git -C comaps apply ../handoff/build-support/e230-102/position-control/position_control.patch
+          git -C comaps apply ../handoff/build-support/e230-102/position-control/startup_follow_200m.patch
+          git -C comaps apply ../handoff/build-support/e230-102/position-control/comaps_pip_follow_100m.patch
+          git -C comaps apply ../handoff/build-support/e230-102/search-stage7/search-db.patch
+          git -C comaps apply ../handoff/build-support/e230-102/ai-search-stage7/ai-search.patch
+          python3 handoff/build-support/e230-102/litert-offline/stage.py comaps
+          python3 handoff/build-support/e230-102/litert-offline/apply_voice_v3.py comaps
+
+      - name: Restore source-only MapLibre declaration
+        run: |
+          echo 'dependencies { implementation "org.maplibre.gl:android-sdk:11.13.5" }' >> comaps/android/app/build.gradle
+      - name: Integrate JARTIC and disable legacy signal runtime
+        run: |
+          set -euo pipefail
+          p=handoff/build-support/jartic-h63a
+          python3 "$p/apply_camera.py" comaps
+          python3 "$p/apply_activity.py" comaps
+          python3 "$p/disable_legacy.py" comaps
+          python3 "$p/disable_java.py" comaps
+      - name: Apply F14 product mode1 source to assembled original product assets
+        run: |
+          set -euo pipefail
+          python3 f15-handoff/build-support/f15/prepare_product.py source comaps prior-apk f19e-out f14 f13 2>&1 | tee f19e-out/F15_source_apply.log
+          test "$SKIP_MAP_DOWNLOAD" = 1
+          test "$SKIP_GENERATE_SYMBOLS" = 1
+      - name: Apply exact saved F19G product sources and accepted 0.6.2 changes
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 - <<'PY'
+          import hashlib,json,zipfile
+          from pathlib import Path
+          root=Path("comaps").resolve()
+          original=Path("f19e-out/F19G_PRODUCT_CHANGED_SOURCE.zip")
+          expected={
+            "android/app/src/main/java/app/organicmaps/MwmActivity.java",
+            "android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp",
+            "android/sdk/src/main/java/app/organicmaps/sdk/Framework.java",
+            "libs/drape_frontend/color_constants.cpp",
+            "libs/map/framework.cpp",
+            "libs/map/routing_manager.cpp",
+            "libs/map/routing_manager.hpp",
+            "libs/routing/async_router.cpp",
+            "libs/routing/async_router.hpp",
+            "libs/routing/index_router.cpp",
+            "libs/routing/index_router.hpp",
+            "libs/routing/route.hpp",
+            "libs/routing/routing_session.cpp",
+            "libs/routing/routing_session.hpp"
+          }
+          with zipfile.ZipFile(original) as z:
+            assert len(z.namelist())==14 and set(z.namelist())==expected,z.namelist()
+            for p in z.namelist():
+              target=root/p
+              assert target.resolve().is_relative_to(root) and target.is_file() and not target.is_symlink()
+              target.write_bytes(z.read(p))
+          PY
+          test "$(git -C valhalla-source rev-parse HEAD)" = 01731f8c165567f32132f96f63bc9bc5d8689278
+          p="$GITHUB_WORKSPACE/valhalla-source/build-support/valhalla-mobile-062"
+          echo "19588b3e51fb90da705e23786c110aa1e0a7005c59718b2105eb7f3dfba9fb7d  $p/F19G-JNI-062.patch" | sha256sum -c -
+          echo "44ba418120d353938fe70b278c87a9f2595925138d5ebb3701de49c7b14879ae  $p/initial-candidate-supplement-quality.patch" | sha256sum -c -
+          git -C comaps apply "$p/F19G-JNI-062.patch"
+          git -C comaps apply "$p/initial-candidate-supplement-quality.patch"
+          echo '201f9a3843254286bff26deb1ce39a690b4e2fd474c319bbe8f48b25b2bee39f  comaps/android/app/src/main/java/app/organicmaps/Cb6Engine.java' | sha256sum -c -
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib,json
+          root=Path("comaps")
+          def replace(path,old,new):
+            p=root/path
+            s=p.read_text()
+            assert s.count(old)==1,(path,old)
+            p.write_text(s.replace(old,new,1))
+          # A new, independent integration delta; original patch is immutable.
+          gradle="android/app/build.gradle"
+          replace(gradle,"  implementation project(':sdk')","  implementation project(':sdk')\n  implementation 'io.github.rallista:valhalla-mobile:0.6.2'")
+          replace(gradle,"minSdk = propMinSdkVersion.toInteger()","minSdk = 24")
+          Path("out/MINSDK_CORRECTION.txt").write_text("API 21 -> 24 only in isolated app Gradle; Valhalla Mobile 0.6.2 manifest minimum; CB6 Android 13 API 33 compatible.\n")
+          settings=root/"android/settings.gradle"
+          settings_text=settings.read_text()
+          assert settings_text.count("mavenCentral()")==2
+          settings.write_text(settings_text.replace("mavenCentral()","maven { url = uri('https://repo.maven.apache.org/maven2') }"))
+          Path("out/MAVEN_ENDPOINT_CORRECTION.txt").write_text("Replaced only two Maven Central repository declarations with https://repo.maven.apache.org/maven2; same Maven coordinates and versions; Step30 Run50947649414 repo1.maven.org HTTP 429.\n")
+          Path("out/GRADLE_STATUS.txt").write_text("Pinned Valhalla Mobile 0.6.2 dependency registered in app/build.gradle\n")
+          # Keep the old route as a non-guidable geometry bootstrap until a fare-audited
+          # mobile result has been imported. Both native and Java initial guidance
+          # entry points must check the same selected route membership.
+          h="libs/map/routing_manager.hpp"
+          replace(h,"  bool SelectCb6Choice(size_t index, int policy);","  bool SelectCb6Choice(size_t index, int policy);\n  bool CanFollowCb6Mobile() const;")
+          replace(h,"  uint64_t m_cb6SelectionVersion","  bool m_cb6MobileImported = false;\n  uint64_t m_cb6SelectionVersion")
+          cpp="libs/map/routing_manager.cpp"
+          replace(cpp,"  if(!m_routingSession.ImportCb6(std::move(routes),pick,mode))return false;","  if(!m_routingSession.ImportCb6(std::move(routes),pick,mode))return false;\n  m_cb6MobileImported = true;")
+          replace(cpp,"void RoutingManager::FollowRoute()\n{","bool RoutingManager::CanFollowCb6Mobile() const\n{\n  if (m_currentRouterType != routing::RouterType::Vehicle) return true;\n  auto const & selected = m_routingSession.GetCb6SelectedRoute();\n  if (!m_cb6MobileImported || !selected || !selected->IsValid() || selected->HasCb6UnknownFare()) return false;\n  for (auto const & candidate : m_routingSession.GetCb6Choices())\n    if (candidate == selected) return true;\n  return false;\n}\n\nvoid RoutingManager::FollowRoute()\n{\n  if (!CanFollowCb6Mobile()) return;")
+          for signature in ("void RoutingManager::BuildRoute(uint32_t timeoutSec)","void RoutingManager::CloseRouting(bool removeRoutePoints)"):
+            replace(cpp,signature+"\n{",signature+"\n{\n  m_cb6MobileImported = false;")
+          jni="android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp"
+          anchor="JNIEXPORT void JNICALL Java_app_organicmaps_sdk_Framework_nativeFollowRoute(JNIEnv * env, jclass)"
+          replace(jni,anchor,"JNIEXPORT jboolean JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6CanFollowMobile(JNIEnv *, jclass)\n{\n  return frm()->GetRoutingManager().CanFollowCb6Mobile();\n}\n\n"+anchor)
+          java="android/sdk/src/main/java/app/organicmaps/sdk/Framework.java"
+          replace(java,"  public static native void nativeFollowRoute();","  @androidx.annotation.Keep\n  public static native boolean nativeCb6CanFollowMobile();\n  public static native void nativeFollowRoute();")
+          ctrl="android/sdk/src/main/java/app/organicmaps/sdk/routing/RoutingController.java"
+          replace(ctrl,"  public void start()\n  {","  public void start()\n  {\n    if (!Framework.nativeCb6CanFollowMobile()) {\n      Logger.d(TAG, \"CB6: mobile fare audit/import pending; guidance blocked\");\n      return;\n    }")
+          mwm="android/app/src/main/java/app/organicmaps/MwmActivity.java"
+          replace(mwm,"    String[] rows = external ? mValhallaChoices.rows() : app.organicmaps.sdk.Framework.nativeCb6ChoiceRows();","    if (!external) return;\n    String[] rows = mValhallaChoices.rows();")
+          # New correction: native Location routing used to rebuild via the legacy engine,
+          # bypassing the previously compiled initial-follow gate. Stop that path and
+          # queue a fresh planning request; never automatically follow an unaudited route.
+          replace(h,"#include <chrono>","#include <atomic>\n#include <chrono>")
+          replace(h,"  bool CanFollowCb6Mobile() const;","  bool CanFollowCb6Mobile() const;\n  bool ConsumeCb6MobileReplan() { return m_cb6MobileReplanPending.exchange(false); }")
+          replace(h,"  bool m_cb6MobileImported = false;","  bool m_cb6MobileImported = false;\n  std::atomic<bool> m_cb6MobileReplanPending{false};")
+          for signature in ("void RoutingManager::BuildRoute(uint32_t timeoutSec)","void RoutingManager::CloseRouting(bool removeRoutePoints)"):
+            replace(cpp,signature+"\n{\n  m_cb6MobileImported = false;",signature+"\n{\n  m_cb6MobileImported = false;\n  m_cb6MobileReplanPending.store(false);")
+          replace(cpp,"  if (state == SessionState::RouteNeedsRebuild)\n  {\n    m_routingSession.RebuildRoute(","  if (state == SessionState::RouteNeedsRebuild)\n  {\n    if (m_currentRouterType == routing::RouterType::Vehicle)\n    {\n      if (m_cb6MobileImported)\n      {\n        m_cb6MobileImported = false;\n        ++m_cb6SelectionVersion;\n        DisableFollowMode();\n        m_cb6MobileReplanPending.store(true);\n        CallRouteBuilded(RouterResultCode::Cancelled, storage::CountriesSet());\n      }\n      return;  // Never rebuild a vehicle route through the legacy engine.\n    }\n    m_routingSession.RebuildRoute(")
+          replace(cpp,"void RoutingManager::GenerateNotifications(vector<string> & turnNotifications, bool announceStreets)\n{","void RoutingManager::GenerateNotifications(vector<string> & turnNotifications, bool announceStreets)\n{\n  if (!CanFollowCb6Mobile()) { turnNotifications.clear(); return; }")
+          replace(jni,"JNIEXPORT jboolean JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6CanFollowMobile(JNIEnv *, jclass)","JNIEXPORT jboolean JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6ConsumeMobileReplan(JNIEnv *, jclass)\n{\n  return frm()->GetRoutingManager().ConsumeCb6MobileReplan();\n}\n\nJNIEXPORT jboolean JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6CanFollowMobile(JNIEnv *, jclass)")
+          replace(java,"  public static native boolean nativeCb6CanFollowMobile();","  public static native boolean nativeCb6CanFollowMobile();\n  @androidx.annotation.Keep\n  public static native boolean nativeCb6ConsumeMobileReplan();")
+          replace(ctrl,"  private Router mLastRouterType;","  private Router mLastRouterType;\n  @Nullable private LocationHelper mCb6LocationHelper;")
+          replace(ctrl,"  public void initialize(@NonNull LocationHelper locationHelper)\n  {","  public void initialize(@NonNull LocationHelper locationHelper)\n  {\n    mCb6LocationHelper = locationHelper;")
+          replace(ctrl,"      Logger.d(TAG, \"onRoutingEvent(resultCode: \" + resultCode + \")\");","      Logger.d(TAG, \"onRoutingEvent(resultCode: \" + resultCode + \")\");\n      if (Framework.nativeCb6ConsumeMobileReplan()) {\n        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> cb6ReplanFromCurrentPosition());\n        return;\n      }")
+          replace(ctrl,"  private void build()\n  {","  // This starts a fresh planning generation from current position, preserving the\n  // mobile policy in MwmActivity.onStartRouteBuilding(). No auto-follow of the old route.\n  private void cb6ReplanFromCurrentPosition()\n  {\n    if (!isNavigating() || !isVehicleRouterType()) return;\n    final MapObject destination = getEndPoint();\n    final MapObject current = mCb6LocationHelper == null ? null : mCb6LocationHelper.getMyPosition();\n    setState(State.PREPARE);\n    cancelNavigation(false);\n    startPlanning();\n    if (mContainer != null) { mContainer.updateMenu(); mContainer.onResetToPlanningState(); }\n    if (destination == null || current == null || MapObject.same(current, destination)) {\n      setBuildState(BuildState.NONE);\n      updatePlan();\n      return;\n    }\n    setPointsInternal(current, destination);\n    build();\n  }\n\n  private void build()\n  {")
+          Path("out/REROUTE_GUARD_APPLIED.txt").write_text("Vehicle legacy automatic rebuild is blocked; a one-shot native event requests fresh planning from current position; old guidance and notifications are blocked until audited mobile import. Fresh planning preserves previous selected mode. No automatic navigation resume. Runtime device acceptance pending.\n")
+          paths=[gradle,h,cpp,jni,java,ctrl,mwm,"android/settings.gradle"]
+          Path("out/integration_delta_manifest.json").write_text(json.dumps({p:hashlib.sha256((root/p).read_bytes()).hexdigest() for p in paths},indent=2)+"\n")
+          Path("out/FARE_CONNECTION_STATUS.txt").write_text("Fare-audited mobile import connected to JNI and initial guidance guard; runtime rerouting and actual route acceptance not tested in this compile.\n")
+          PY
+      - name: Add on-device private runtime archive picker without touching route or fare implementation
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import json,hashlib
+          root=Path("comaps/android/app/src/main/java/app/organicmaps")
+          runtime=root/"Cb6Runtime.java"
+          activity=root/"MwmActivity.java"
+          def insert(path,anchor,replacement):
+            s=path.read_text()
+            assert s.count(anchor)==1,(str(path),anchor)
+            path.write_text(s.replace(anchor,replacement,1))
+          anchor="  static synchronized void prepare(File dir)throws Exception {"
+          insert(runtime,anchor,'''  // Android Storage Access Framework: validate the user-selected original locally.
+            static synchronized void importArchive(File dir, InputStream in)throws Exception {
+              if(dir.exists()){prepare(dir);return;}
+              if(in==null)throw new IOException("No archive");
+              File tmp=File.createTempFile("cb6-private-", ".zip", dir.getParentFile());
+              try {
+                try(OutputStream out=new FileOutputStream(tmp)){
+                  byte[] buf=new byte[65536]; long total=0;
+                  for(int n;(n=in.read(buf))!=-1;){
+                    total+=n;
+                    if(total>128L*1024*1024)throw new IOException("Archive too large");
+                    out.write(buf,0,n);
+                  }
+                }
+                install(dir,tmp,SHA,MANIFEST,419);
+                ready=dir;
+              }finally{tmp.delete();}
+            }
+          '''+anchor)
+          anchor="  private long mCb6RequestedGeneration = -1;"
+          insert(activity,anchor,'''  private boolean mCb6RuntimeImportPending;
+            private final androidx.activity.result.ActivityResultLauncher<String[]> mCb6RuntimePicker =
+                registerForActivityResult(new androidx.activity.result.contract.ActivityResultContracts.OpenDocument(), uri -> {
+                  if(uri==null){mCb6RuntimeImportPending=false;return;}
+                  mCb6RuntimeImportPending=true;
+                  new Thread(() -> {
+                    boolean success=false;
+                    try(java.io.InputStream in=getContentResolver().openInputStream(uri)){
+                      Cb6Runtime.importArchive(new java.io.File(getFilesDir(),"cb6-vh-50466133612"),in);
+                      success=true;
+                    } catch(Exception e) {
+                      android.util.Log.w("CB6Valhalla","Runtime import rejected: "+e.getClass().getSimpleName());
+                    }
+                    final boolean ok=success;
+                    runOnUiThread(() -> {
+                      mCb6RuntimeImportPending=false;
+                      if(!isFinishing()&&!isDestroyed())
+                        android.widget.Toast.makeText(this,ok?"経路探索データを登録しました。もう一度ルートを検索してください。":"データ登録失敗。指定の正規ZIPを選択してください。",android.widget.Toast.LENGTH_LONG).show();
+                    });
+                  },"cb6-runtime-import").start();
+                });
+            private void cb6OfferRuntimeImport() {
+              if(mCb6RuntimeImportPending || isFinishing() || isDestroyed())return;
+              new androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("CB6 経路探索データ")
+                .setMessage("非公開の正規ランタイムZIPを端末から選択してください。データは端末内だけに保存されます。")
+                .setNegativeButton(android.R.string.cancel,null)
+                .setPositiveButton("ZIPを選択",(dialog,which) -> {
+                  if(mCb6RuntimeImportPending)return;
+                  mCb6RuntimeImportPending=true;
+                  try { mCb6RuntimePicker.launch(new String[]{"application/zip","application/octet-stream"}); }
+                  catch(RuntimeException e){mCb6RuntimeImportPending=false;android.widget.Toast.makeText(this,"ファイル選択を開けませんでした。",android.widget.Toast.LENGTH_LONG).show();}
+                }).show();
+            }
+          '''+anchor)
+          anchor="    if (!dir.isDirectory() && !new java.io.File(dir.getParentFile(), Cb6Runtime.ARCHIVE).isFile()) return;"
+          insert(activity,anchor,'''    if (!dir.isDirectory() && !new java.io.File(dir.getParentFile(), Cb6Runtime.ARCHIVE).isFile()) {
+                if(!app.organicmaps.sdk.Framework.nativeCb6CanFollowMobile())cb6OfferRuntimeImport();
+                return;
+              }''')
+          Path("out/device_import_source.json").write_text(json.dumps({p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (runtime,activity)},indent=2)+"\n")
+          PY
+          test "$SKIP_MAP_DOWNLOAD" = 1
+          test "$SKIP_GENERATE_SYMBOLS" = 1
+      - name: Apply preserved Step28 formal source delta
+        run: |
+          set -euo pipefail
+          unzip -q step28/source.zip -d step28/source
+          patch="$(find "$GITHUB_WORKSPACE/step28/source" -name CB6_062_FARE_CHOICES_ISOLATED.patch -type f)"
+          test -n "$patch"
+          git -C comaps apply --check "$patch"
+          git -C comaps apply "$patch"
+      - name: Apply CB6 preview-only rendering correction
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("comaps/libs/map/routing_manager.cpp")
+          s=p.read_text()
+          def replace(a,b):
+              global s
+              assert s.count(a)==1,a
+              s=s.replace(a,b)
+          replace("sub->m_traffic.assign(segments.size(), traffic::SpeedGroup::Unknown);","sub->m_traffic.clear();")
+          replace("else subroute->m_traffic.assign(segments.size(), traffic::SpeedGroup::Unknown);","else { subroute->m_traffic.clear(); subroute->m_baseDepthIndex += 10; }")
+          p.write_text(s)
+          p=Path("comaps/libs/drape_frontend/route_renderer.cpp")
+          s=p.read_text()
+          start=s.index("void RouteRenderer::RenderSubroute(")
+          end=s.index("\n}",start)+2
+          f=s[start:end]
+          a="auto const & style = subrouteInfo.m_subroute->m_style[styleIndex];"
+          assert f.count(a)==1,a
+          f=f.replace(a,a+"\n  bool const cb6Preview = style.m_color == \"CB6RouteBlue\" || style.m_color == \"CB6RouteGreen\" || style.m_color == \"CB6RouteOrange\";")
+          a="  params.m_routeParams = glsl::vec4(currentHalfWidth, screenHalfWidth, dist, trafficShown ? 1.0f : 0.0f);"
+          assert f.count(a)==1,a
+          f=f.replace(a,"  float const cb6Width = cb6Preview && subrouteInfo.m_subroute->m_baseDepthIndex >= 10 ? 1.35f : 1.0f;\n  params.m_routeParams = glsl::vec4(currentHalfWidth * cb6Width, screenHalfWidth * cb6Width, dist, trafficShown && !cb6Preview ? 1.0f : 0.0f);")
+          a="  if (style.m_pattern.m_isDashed)"
+          assert f.count(a)==1,a
+          f=f.replace(a,"  if (cb6Preview) params.m_maskColor = glsl::vec4(0.0f);\n"+a)
+          a="  params.m_fakeOutlineColor = glsl::ToVec4(df::GetColorConstant(kRouteFakeOutlineColor));"
+          assert f.count(a)==1,a
+          f=f.replace(a,a+"\n  if (cb6Preview) { params.m_fakeColor = params.m_color; params.m_fakeOutlineColor = params.m_outlineColor; }")
+          s=s[:start]+f+s[end:]
+          p.write_text(s)
+          PY
+      - name: Connect embedded verified runtime to existing route worker
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          p=Path("comaps/android/app/src/main/java/app/organicmaps/MwmActivity.java")
+          s=p.read_text()
+          a='    if (!dir.isDirectory() && !new java.io.File(dir.getParentFile(), Cb6Runtime.ARCHIVE).isFile()) {'
+          start=s.index(a)
+          end=s.index('}',start)+1
+          old=s[start:end]
+          assert 'cb6OfferRuntimeImport();' in old and 'return;' in old
+          s=s[:start]+s[end:]
+          a='        Cb6Runtime.prepare(dir);\n        MwmActivity ownerActivity=owner.get();\n        if(ownerActivity==null)return;'
+          assert s.count(a)==1
+          s=s.replace(a,'''        MwmActivity ownerActivity=owner.get();
+                  if(ownerActivity==null)return;
+                  if(!dir.isDirectory() && !new java.io.File(dir.getParentFile(), Cb6Runtime.ARCHIVE).isFile()){
+                    try(java.io.InputStream embedded=ownerActivity.getAssets().open(Cb6Runtime.ARCHIVE)){
+                      Cb6Runtime.importArchive(dir,embedded);
+                    }
+                    android.util.Log.i("CB6Valhalla","Embedded runtime verified and installed");
+                  }
+                  Cb6Runtime.prepare(dir);''')
+          assert s.index('Cb6Runtime.importArchive(dir,embedded)') < s.index('Cb6Runtime.installFarePolicy(dir,revision)')
+          assert 'if (!external) return;' in s
+          assert 'nativeCb6Import(' in s
+          p.write_text(s)
+          PY
+      - name: Apply preserved Step35 startup and wait delta
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/step35.patch" <<'PATCH'
+          --- a/android/app/src/main/java/jp/cb6/search/Cb6SearchDb.java
+          +++ b/android/app/src/main/java/jp/cb6/search/Cb6SearchDb.java
+          @@ -28,6 +28,15 @@
+             public static String status() { return status; }
+           
+             public static synchronized void install(Context context, Uri document) {
+          +    installInternal(context, document, false);
+          +  }
+          +
+          +  public static synchronized void ensureBundled(Context context) {
+          +    if (file(context).isFile() || busy) return;
+          +    installInternal(context, null, true);
+          +  }
+          +
+          +  private static synchronized void installInternal(Context context, Uri document, boolean bundled) {
+               if (busy) return;
+               busy = true;
+               status = "取得を開始しています";
+          @@ -36,14 +45,14 @@
+                 File tmp = null;
+                 try {
+                   File dest = file(app);
+          -        String expected = document != null ? INITIAL_SHA : releaseSha();
+          +        String expected = bundled || document != null ? INITIAL_SHA : releaseSha();
+                   long limit = INITIAL_SHA.equals(expected) ? INITIAL_SIZE : 2L * 1024 * 1024 * 1024;
+                   if (INITIAL_SHA.equals(expected) && app.getFilesDir().getUsableSpace() < INITIAL_SIZE)
+                     throw new IOException("展開先の空き容量が不足しています");
+                   tmp = new File(app.getFilesDir(), "cb6_search.sqlite.installing");
+                   MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                   long size = 0;
+          -        try (InputStream raw = document == null ? remote("sqlite.xz") : app.getContentResolver().openInputStream(document)) {
+          +        try (InputStream raw = bundled ? app.getAssets().open("cb6_search.sqlite.xz") : document == null ? remote("sqlite.xz") : app.getContentResolver().openInputStream(document)) {
+                     if (raw == null) throw new IOException("選択ファイルを開けません");
+                     try (XZInputStream xz = new XZInputStream(new BufferedInputStream(raw, 65536), 98304);
+                          FileOutputStream out = new FileOutputStream(tmp)) {
+          --- a/android/app/src/main/java/jp/cb6/search/Cb6LiteRtController.java
+          +++ b/android/app/src/main/java/jp/cb6/search/Cb6LiteRtController.java
+          @@ -34,3 +34,13 @@
+            private List<Cb6SearchEngine.Result> search(String query, Location origin, CancellationSignal stop) throws Exception {
+             stop.throwIfCanceled();
+          +  File db = Cb6SearchDb.file(app);
+          +  if (!db.isFile()) {
+          +   Cb6SearchDb.ensureBundled(app);
+          +   while (Cb6SearchDb.busy()) {
+          +    stop.throwIfCanceled();
+          +    Thread.sleep(250);
+          +   }
+          +   stop.throwIfCanceled();
+          +   if (!db.isFile()) throw new IOException(Cb6SearchDb.status());
+          +  }
+             init();
+          @@ -41,5 +51,3 @@
+             stop.throwIfCanceled();
+          -  File db = Cb6SearchDb.file(app);
+          -  if(!db.isFile()) throw new IOException("検索データベースが端末にありません");
+             BitSet required = conditions.required(), excluded = conditions.excluded();
+             boolean restricted = !required.isEmpty() || !excluded.isEmpty();
+          --- a/android/app/src/main/java/app/organicmaps/MwmActivity.java
+          +++ b/android/app/src/main/java/app/organicmaps/MwmActivity.java
+          @@ -703,6 +703,7 @@
+             protected void onSafeCreate(@Nullable Bundle savedInstanceState)
+             {
+               super.onSafeCreate(savedInstanceState);
+          +    jp.cb6.search.Cb6SearchDb.ensureBundled(getApplicationContext());
+               mLastUiMode = getResources().getConfiguration().uiMode;
+           
+               mIsTabletLayout = getResources().getBoolean(R.bool.tabletLayout);
+          PATCH
+          git -C comaps apply --recount --check "$RUNNER_TEMP/step35.patch"
+          git -C comaps apply --recount "$RUNNER_TEMP/step35.patch"
+      - name: Package full first-party source tree without DB or credentials
+        run: |
+          set -euo pipefail
+          mkdir -p deliver
+          python3 - <<'PY'
+          import os, re, zipfile, hashlib, json
+          from pathlib import Path
+          root=Path("comaps").resolve()
+          archive=Path("deliver/CB6_STEP35_PRODUCT_SOURCE_DB_EXCLUDED.zip")
+          skip_ext={".sqlite",".sqlite3",".db",".db3",".mwm",".gph",".apk",".aab",".aar",".so",".dex",".jks",".keystore",".p12",".pfx",".pem",".key",".zip",".xz",".gz",".7z",".pmtiles",".mbtiles",".tflite"}
+          deny={"places.bin","secure.properties","local.properties","google-play.json","huawei-appgallery.json","google-services.json","key.properties","credentials.json","id_rsa","id_ed25519"}
+          counts=0; excluded=[]
+          with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=5) as z:
+              for p in sorted(root.rglob("*")):
+                  rel=p.relative_to(root); low=p.name.lower()
+                  if not p.is_file() or p.is_symlink(): continue
+                  if any(x in {".git",".gradle","__pycache__",".idea","build","node_modules"} for x in rel.parts):continue
+                  if low in deny or low.startswith(("secure.properties","credential","secret","keystore","id_rsa","id_ed25519")) or p.suffix.lower() in skip_ext or ".sqlite" in low or ".mwm" in low or "runtime_50466133612" in low:
+                      excluded.append(str(rel));continue
+                  with p.open("rb") as f:
+                      h=f.read(16)
+                  if h.startswith(b"SQLite format 3"): excluded.append(str(rel));continue
+                  z.write(p,"comaps/"+rel.as_posix());counts+=1
+              z.write("out/COMAPS_SUBMODULE_PINS.txt","COMAPS_SUBMODULE_PINS.txt")
+              z.writestr("SOURCE_SCOPE.txt","Fixed CoMaps first-party source plus preserved Step31 and Step35 product source deltas. DB, runtime, MWM, binary dependencies, APK, credentials and submodule worktrees excluded. No compile or device test performed. Submodule pins provided separately.\n")
+              z.writestr("EXCLUDED_FILES.json",json.dumps(excluded,indent=2))
+          with zipfile.ZipFile(archive) as z:
+              names=set(z.namelist())
+              for p in ["android/app/build.gradle","android/app/src/main/java/jp/cb6/search/Cb6SearchDb.java","android/app/src/main/java/jp/cb6/search/Cb6LiteRtController.java","android/app/src/main/java/app/organicmaps/MwmActivity.java","libs/map/routing_manager.cpp","libs/drape_frontend/route_renderer.cpp"]:
+                  assert "comaps/"+p in names,p
+              assert counts>1000,counts
+              assert not any(n.lower().endswith((".sqlite",".sqlite.xz",".mwm",".apk",".db")) for n in names)
+              for p in ["jp/cb6/search/Cb6SearchDb.java","jp/cb6/search/Cb6LiteRtController.java","app/organicmaps/MwmActivity.java"]:
+                  assert b"ensureBundled" in z.read("comaps/android/app/src/main/java/"+p)
+          sha=hashlib.file_digest(archive.open("rb"),"sha256").hexdigest()
+          Path("deliver/SHA256SUMS").write_text(sha+"  "+archive.name+"\n")
+          print("SOURCE_ZIP",counts,archive.stat().st_size,sha,flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP35_PRODUCT_SOURCE_DB_EXCLUDED
+          path: deliver/
+          if-no-files-found: error
+          retention-days: 90
