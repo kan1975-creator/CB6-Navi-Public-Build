@@ -452,19 +452,22 @@ jobs:
               s=s.replace(a,b)
           replace("sub->m_traffic.assign(segments.size(), traffic::SpeedGroup::Unknown);","sub->m_traffic.clear();")
           replace("else subroute->m_traffic.assign(segments.size(), traffic::SpeedGroup::Unknown);","else { subroute->m_traffic.clear(); subroute->m_baseDepthIndex += 10; }")
-          replace("df::SubrouteStyle(choiceColor, choiceColor)","df::SubrouteStyle(choiceColor, choiceColor)")
           p.write_text(s)
           p=Path("comaps/libs/drape_frontend/route_renderer.cpp")
           s=p.read_text()
-          a="float const currentHalfWidth = GetCurrentHalfWidth(subrouteInfo);"
-          assert s.count(a)==1
-          s=s.replace(a,"float currentHalfWidth = GetCurrentHalfWidth(subrouteInfo);")
+          start=s.index("void RouteRenderer::RenderSubroute(")
+          end=s.index("\n}",start)+2
+          f=s[start:end]
           a="auto const & style = subrouteInfo.m_subroute->m_style[styleIndex];"
-          assert s.count(a)==1
-          s=s.replace(a,a+"\n  bool const cb6Preview = style.m_color == \"CB6RouteBlue\" || style.m_color == \"CB6RouteGreen\" || style.m_color == \"CB6RouteOrange\";")
+          assert f.count(a)==1,a
+          f=f.replace(a,a+"\n  bool const cb6Preview = style.m_color == \"CB6RouteBlue\" || style.m_color == \"CB6RouteGreen\" || style.m_color == \"CB6RouteOrange\";")
           a="  params.m_routeParams = glsl::vec4(currentHalfWidth, screenHalfWidth, dist, trafficShown ? 1.0f : 0.0f);"
-          assert s.count(a)==1
-          s=s.replace(a,"  float const cb6Width = cb6Preview && subrouteInfo.m_subroute->m_baseDepthIndex >= 10 ? 1.35f : 1.0f;\n  params.m_routeParams = glsl::vec4(currentHalfWidth * cb6Width, screenHalfWidth * cb6Width, dist, trafficShown && !cb6Preview ? 1.0f : 0.0f);")
+          assert f.count(a)==1,a
+          f=f.replace(a,"  float const cb6Width = cb6Preview && subrouteInfo.m_subroute->m_baseDepthIndex >= 10 ? 1.35f : 1.0f;\n  params.m_routeParams = glsl::vec4(currentHalfWidth * cb6Width, screenHalfWidth * cb6Width, dist, trafficShown && !cb6Preview ? 1.0f : 0.0f);")
+          a="  if (style.m_pattern.m_isDashed)"
+          assert f.count(a)==1,a
+          f=f.replace(a,"  if (cb6Preview) params.m_maskColor = glsl::vec4(0.0f);\n"+a)
+          s=s[:start]+f+s[end:]
           p.write_text(s)
           PY
       - name: Resolve fixed Gradle dependencies only, no feature tests
