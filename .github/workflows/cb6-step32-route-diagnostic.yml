@@ -51,12 +51,23 @@ jobs:
             adb logcat -d > evidence/logcat-maps.txt
             python3 -c 'import xml.etree.ElementTree as E; assert not any(n.get("resource-id","").endswith(":id/btn_download_resources") for n in E.parse("evidence/maps.xml").iter("node")), "Initial map setup still active"'
             adb logcat -d > evidence/logcat-before-destination.txt
-            adb shell am start -a android.intent.action.VIEW -d 'geo:43.941,141.637?q=43.941,141.637' -p jp.cb6.navi || { adb logcat -d > evidence/logcat.txt; exit 1; }
-            sleep 30
+            adb shell input tap 124 584
+            sleep 5
+            adb shell uiautomator dump /sdcard/window.xml
+            adb pull /sdcard/window.xml evidence/search.xml
+            adb exec-out screencap -p > evidence/search.png
+            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next((n for n in E.parse("evidence/search.xml").iter("node") if n.get("class")=="android.widget.EditText"),None); assert n is not None,"Search field missing"; b=list(map(int,re.findall(r"\d+",n.get("bounds")))); subprocess.run(["adb","shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2)],check=True)' || { adb logcat -d > evidence/logcat.txt; exit 1; }
+            adb shell input text Rumoi
+            sleep 20
+            adb shell uiautomator dump /sdcard/window.xml
+            adb pull /sdcard/window.xml evidence/results.xml
+            adb exec-out screencap -p > evidence/results.png
+            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next((n for n in E.parse("evidence/results.xml").iter("node") if n.get("text","").strip().lower() in ("rumoi","rumoi city","留萌","留萌市") and n.get("class")!="android.widget.EditText"),None); print("Destination result:",n.attrib if n is not None else "NOT_FOUND"); assert n is not None; b=list(map(int,re.findall(r"\d+",n.get("bounds")))); subprocess.run(["adb","shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2)],check=True)' || { adb logcat -d > evidence/logcat.txt; exit 1; }
+            sleep 10
             adb shell uiautomator dump /sdcard/window.xml
             adb pull /sdcard/window.xml evidence/destination.xml
             adb exec-out screencap -p > evidence/destination.png
-            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; nodes=E.parse("evidence/destination.xml").iter("node"); n=next((n for n in nodes if n.get("text","").lower() in ("route to","route","directions") or n.get("content-desc","").lower() in ("route to","directions")),None); print("Route control:",n.attrib if n is not None else "NOT_FOUND"); b=list(map(int,re.findall(r"\d+",n.get("bounds")))) if n is not None else []; subprocess.run(["adb","shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2)],check=True) if b else None'
+            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next((n for n in E.parse("evidence/destination.xml").iter("node") if n.get("text","").lower() in ("route to","route","directions") or n.get("content-desc","").lower() in ("route to","directions")),None); print("Route control:",n.attrib if n is not None else "NOT_FOUND"); assert n is not None; b=list(map(int,re.findall(r"\d+",n.get("bounds")))); subprocess.run(["adb","shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2)],check=True)' || { adb logcat -d > evidence/logcat.txt; exit 1; }
             sleep 120
             adb logcat -d > evidence/logcat.txt
             adb shell uiautomator dump /sdcard/window.xml
