@@ -464,6 +464,13 @@ jobs:
           set -e
           printf '%s\n' "$result" > "$OUT/build.exit"
           exit "$result"
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: CB6_STEP28_UNVERIFIED_QUARANTINE
+          path: comaps/android/app/build/outputs/apk/web/release/*.apk
+          if-no-files-found: error
+          retention-days: 7
       - name: Verify only the new APK signature, JNI linkage, AAR identity and public asset preservation
         run: |
           set -euo pipefail
@@ -549,7 +556,10 @@ jobs:
                   "missing":sorted(set(oldassets)-set(newassets)),"added":sorted(set(newassets)-set(oldassets)),
                   "changed":sorted(n for n in set(newassets)&set(oldassets) if newassets[n]!=oldassets[n])}
           (out/"asset_comparison.json").write_text(json.dumps(report,indent=2)+"\n")
-          assert not report["missing"] and report["added"]==["assets/CB6_ARM64_Runtime_50466133612.zip"] and not report["changed"],report
+          assert not report["missing"] and report["added"]==["assets/CB6_ARM64_Runtime_50466133612.zip","assets/cb6_fare_policy_50466133612_v2.json"] and not report["changed"],report
+          policy="assets/cb6_fare_policy_50466133612_v2.json"
+          assert newassets[policy]["sha256"]==sha(root/"android/app/src/main"/policy)
+          json.loads((root/"android/app/src/main"/policy).read_text())
           # All inherited feature tests remain untouched. Verify newly built product only.
           shutil.copy2(apk,final)
           result={"apk":final.name,"bytes":final.stat().st_size,"sha256":sha(final),"certificate_sha256":cert,
