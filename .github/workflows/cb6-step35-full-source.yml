@@ -140,6 +140,17 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           base=Path("handoff/build-support/e230-102")
+          # Only first-party source transforms are needed; no PNG generation or Pillow install.
+          p=base/"convenience/apply_convenience_brand_render.py"
+          s=p.read_text().replace("from PIL import Image\n","")
+          a=s.index("    for png_filename, png in brand_png.items():")
+          z=s.index("    for name, (label, color) in fallback.items():",a)
+          p.write_text(s[:a]+s[z:])
+          p=base/"g09-facility-stage/stage_after_g09_overlay.py"
+          s=p.read_text().replace("from PIL import Image\n","")
+          a=s.index("# Match each zoom variant")
+          z=s.index("repo=(here/",a)
+          p.write_text(s[:a]+"assets = []\n"+s[z:])
           # The preserved facility updater checks DB presence only as a staging prerequisite.
           p=base/"g09-facility-stage/facility-update/apply_facility_update_isolated.py"
           s=p.read_text()
@@ -605,7 +616,7 @@ jobs:
                   if h.startswith(b"SQLite format 3"): excluded.append(str(rel));continue
                   z.write(p,"comaps/"+rel.as_posix());counts+=1
               z.write("out/COMAPS_SUBMODULE_PINS.txt","COMAPS_SUBMODULE_PINS.txt")
-              z.writestr("SOURCE_SCOPE.txt","Fixed CoMaps first-party source plus preserved Step31 and Step35 product source deltas. DB, runtime, MWM, binary dependencies, APK, credentials and submodule worktrees excluded. No compile or device test performed. Submodule pins provided separately.\n")
+              z.writestr("SOURCE_SCOPE.txt","Fixed CoMaps first-party source plus preserved Step31 and Step35 product source deltas. DB, runtime, MWM, binary dependencies, APK, credentials, generated raster assets and submodule worktrees excluded. No compile or device test performed. Submodule pins provided separately.\n")
               z.writestr("EXCLUDED_FILES.json",json.dumps(excluded,indent=2))
           with zipfile.ZipFile(archive) as z:
               names=set(z.namelist())
