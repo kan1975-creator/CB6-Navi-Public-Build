@@ -42,7 +42,8 @@ jobs:
             adb shell uiautomator dump /sdcard/window.xml
             adb pull /sdcard/window.xml evidence/start.xml
             adb exec-out screencap -p > evidence/start.png
-            adb shell am start -a android.intent.action.VIEW -d 'geo:43.941,141.637?q=43.941,141.637(Rumoi)' -p jp.cb6.navi
+            adb logcat -d > evidence/logcat-before-destination.txt
+            adb shell am start -a android.intent.action.VIEW -d 'geo:43.941,141.637?q=43.941,141.637' -p jp.cb6.navi || { adb logcat -d > evidence/logcat.txt; exit 1; }
             sleep 30
             adb shell uiautomator dump /sdcard/window.xml
             adb pull /sdcard/window.xml evidence/destination.xml
