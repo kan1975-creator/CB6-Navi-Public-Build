@@ -1,0 +1,51 @@
+name: CB6 Step32 existing APK Android diagnostic
+on:
+  push:
+    branches: [cb6-step28-product-isolated-20261222]
+    paths: ['.github/workflows/cb6-step32-android-diagnostic.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50995803023
+          artifact-ids: 17520902848
+          path: input
+      - name: Verify existing APK
+        run: |
+          mkdir -p evidence
+          apk=$(find input -name CB6_Navi_Step31_ARM64_signed.apk -type f | head -1)
+          test -n "$apk"
+          echo "ce1703ca8d31a4e1ef840befc0cd959e9545900ac8111a7085cfdf08de96ca5e  $apk" | sha256sum -c -
+          cp "$apk" existing.apk
+      - name: Enable KVM
+        run: |
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            adb shell getprop > evidence/properties.txt
+            adb install existing.apk
+            adb shell monkey -p jp.cb6.navi -c android.intent.category.LAUNCHER 1
+            sleep 45
+            adb logcat -d > evidence/logcat.txt
+            adb shell uiautomator dump /sdcard/window.xml
+            adb pull /sdcard/window.xml evidence/window.xml
+            adb exec-out screencap -p > evidence/screen.png
+            adb shell pidof jp.cb6.navi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_STEP32_ANDROID_DIAGNOSTIC
+          path: evidence
