@@ -518,80 +518,50 @@ jobs:
           assert 'nativeCb6Import(' in s
           p.write_text(s)
           PY
-      - name: Apply preserved Step35 startup and wait delta
+      - name: Apply preserved Step35 startup and wait delta by exact anchors
         run: |
           set -euo pipefail
-          cat > "$RUNNER_TEMP/step35.patch" <<'PATCH'
-          --- a/android/app/src/main/java/jp/cb6/search/Cb6SearchDb.java
-          +++ b/android/app/src/main/java/jp/cb6/search/Cb6SearchDb.java
-          @@ -28,6 +28,15 @@
-             public static String status() { return status; }
-           
-             public static synchronized void install(Context context, Uri document) {
-          +    installInternal(context, document, false);
-          +  }
-          +
-          +  public static synchronized void ensureBundled(Context context) {
-          +    if (file(context).isFile() || busy) return;
-          +    installInternal(context, null, true);
-          +  }
-          +
-          +  private static synchronized void installInternal(Context context, Uri document, boolean bundled) {
-               if (busy) return;
-               busy = true;
-               status = "取得を開始しています";
-          @@ -36,14 +45,14 @@
-                 File tmp = null;
-                 try {
-                   File dest = file(app);
-          -        String expected = document != null ? INITIAL_SHA : releaseSha();
-          +        String expected = bundled || document != null ? INITIAL_SHA : releaseSha();
-                   long limit = INITIAL_SHA.equals(expected) ? INITIAL_SIZE : 2L * 1024 * 1024 * 1024;
-                   if (INITIAL_SHA.equals(expected) && app.getFilesDir().getUsableSpace() < INITIAL_SIZE)
-                     throw new IOException("展開先の空き容量が不足しています");
-                   tmp = new File(app.getFilesDir(), "cb6_search.sqlite.installing");
-                   MessageDigest digest = MessageDigest.getInstance("SHA-256");
-                   long size = 0;
-          -        try (InputStream raw = document == null ? remote("sqlite.xz") : app.getContentResolver().openInputStream(document)) {
-          +        try (InputStream raw = bundled ? app.getAssets().open("cb6_search.sqlite.xz") : document == null ? remote("sqlite.xz") : app.getContentResolver().openInputStream(document)) {
-                     if (raw == null) throw new IOException("選択ファイルを開けません");
-                     try (XZInputStream xz = new XZInputStream(new BufferedInputStream(raw, 65536), 98304);
-                          FileOutputStream out = new FileOutputStream(tmp)) {
-          --- a/android/app/src/main/java/jp/cb6/search/Cb6LiteRtController.java
-          +++ b/android/app/src/main/java/jp/cb6/search/Cb6LiteRtController.java
-          @@ -34,3 +34,13 @@
-            private List<Cb6SearchEngine.Result> search(String query, Location origin, CancellationSignal stop) throws Exception {
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("comaps/android/app/src/main/java")
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b,1)
+          db=root/"jp/cb6/search/Cb6SearchDb.java"
+          ai=root/"jp/cb6/search/Cb6LiteRtController.java"
+          mwm=root/"app/organicmaps/MwmActivity.java"
+          s=db.read_text()
+          s=once(s,"  public static synchronized void install(Context context, Uri document) {", """  public static synchronized void install(Context context, Uri document) {
+              installInternal(context, document, false);
+            }
+          
+            public static synchronized void ensureBundled(Context context) {
+              if (file(context).isFile() || busy) return;
+              installInternal(context, null, true);
+            }
+          
+            private static synchronized void installInternal(Context context, Uri document, boolean bundled) {""")
+          s=once(s,"String expected = document != null ? INITIAL_SHA : releaseSha();","String expected = bundled || document != null ? INITIAL_SHA : releaseSha();")
+          s=once(s,'InputStream raw = document == null ? remote("sqlite.xz") : app.getContentResolver().openInputStream(document)','InputStream raw = bundled ? app.getAssets().open("cb6_search.sqlite.xz") : document == null ? remote("sqlite.xz") : app.getContentResolver().openInputStream(document)')
+          t=ai.read_text()
+          t=once(t,"  stop.throwIfCanceled();\n  init();","""  stop.throwIfCanceled();
+            File db = Cb6SearchDb.file(app);
+            if (!db.isFile()) {
+             Cb6SearchDb.ensureBundled(app);
+             while (Cb6SearchDb.busy()) {
+              stop.throwIfCanceled();
+              Thread.sleep(250);
+             }
              stop.throwIfCanceled();
-          +  File db = Cb6SearchDb.file(app);
-          +  if (!db.isFile()) {
-          +   Cb6SearchDb.ensureBundled(app);
-          +   while (Cb6SearchDb.busy()) {
-          +    stop.throwIfCanceled();
-          +    Thread.sleep(250);
-          +   }
-          +   stop.throwIfCanceled();
-          +   if (!db.isFile()) throw new IOException(Cb6SearchDb.status());
-          +  }
-             init();
-          @@ -41,5 +51,3 @@
-             stop.throwIfCanceled();
-          -  File db = Cb6SearchDb.file(app);
-          -  if(!db.isFile()) throw new IOException("検索データベースが端末にありません");
-             BitSet required = conditions.required(), excluded = conditions.excluded();
-             boolean restricted = !required.isEmpty() || !excluded.isEmpty();
-          --- a/android/app/src/main/java/app/organicmaps/MwmActivity.java
-          +++ b/android/app/src/main/java/app/organicmaps/MwmActivity.java
-          @@ -703,6 +703,7 @@
-             protected void onSafeCreate(@Nullable Bundle savedInstanceState)
-             {
-               super.onSafeCreate(savedInstanceState);
-          +    jp.cb6.search.Cb6SearchDb.ensureBundled(getApplicationContext());
-               mLastUiMode = getResources().getConfiguration().uiMode;
-           
-               mIsTabletLayout = getResources().getBoolean(R.bool.tabletLayout);
-          PATCH
-          git -C comaps apply --recount --check "$RUNNER_TEMP/step35.patch"
-          git -C comaps apply --recount "$RUNNER_TEMP/step35.patch"
+             if (!db.isFile()) throw new IOException(Cb6SearchDb.status());
+            }
+            init();""")
+          t=once(t,'  File db = Cb6SearchDb.file(app);\n  if(!db.isFile()) throw new IOException("検索データベースが端末にありません");\n','')
+          u=mwm.read_text()
+          u=once(u,"    super.onSafeCreate(savedInstanceState);","    super.onSafeCreate(savedInstanceState);\n    jp.cb6.search.Cb6SearchDb.ensureBundled(getApplicationContext());")
+          db.write_text(s);ai.write_text(t);mwm.write_text(u)
+          print("Step35 source transformations applied to three product Java files")
+          PY
       - name: Package full first-party source tree without DB or credentials
         run: |
           set -euo pipefail
