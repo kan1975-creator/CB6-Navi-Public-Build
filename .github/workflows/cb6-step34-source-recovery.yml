@@ -1,0 +1,48 @@
+name: CB6 Step34 source recovery only
+on:
+  push:
+    branches: [cb6-step34-source-recovery-isolated-20261223]
+    paths: ['.github/workflows/cb6-step34-source-recovery.yml']
+permissions:
+  contents: read
+jobs:
+  recover:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 619e2ba9dec577a2f745a8af07f7039c5d745b7b
+          path: handoff
+          sparse-checkout: |
+            build-support/e230-102/search-stage7
+            build-support/e230-102/ai-search-stage7
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: comaps/comaps
+          ref: 7113ccb5f086183f8884b2aa4e58c987466b6704
+          path: comaps
+          sparse-checkout: |
+            android/app/src/main/java/app/organicmaps
+            android/app/build.gradle
+          persist-credentials: false
+      - name: Package immutable source inputs
+        run: |
+          set -euo pipefail
+          mkdir -p recovered/patches recovered/original/android/app/src/main/java
+          cp handoff/build-support/e230-102/search-stage7/search-db.patch recovered/patches/
+          cp handoff/build-support/e230-102/ai-search-stage7/ai-search.patch recovered/patches/
+          test "$(git hash-object recovered/patches/search-db.patch)" = d92796fa2d37798cdc10b4578161e240f8a37cb2
+          test "$(git hash-object recovered/patches/ai-search.patch)" = e2580a92cc036da9e94714dc24b0443c8aead17e
+          cp -a comaps/android/app/src/main/java/app recovered/original/android/app/src/main/java/
+          cp comaps/android/app/build.gradle recovered/original/android/app/
+          (cd recovered && find . -type f -print0 | sort -z | xargs -0 sha256sum) > recovered.sha256
+          mv recovered.sha256 recovered/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_Step34_SOURCE_INPUTS
+          path: recovered/
+          if-no-files-found: error
+          retention-days: 7
