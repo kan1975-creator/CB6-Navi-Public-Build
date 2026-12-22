@@ -299,8 +299,8 @@ jobs:
           settings=root/"android/settings.gradle"
           settings_text=settings.read_text()
           assert settings_text.count("mavenCentral()")==2
-          settings.write_text(settings_text.replace("mavenCentral()","maven { url = uri('https://repo1.maven.org/maven2') }"))
-          Path("out/MAVEN_ENDPOINT_CORRECTION.txt").write_text("Replaced only two Maven Central repository declarations with https://repo1.maven.org/maven2; same Maven coordinates and versions; previous repo.maven.apache.org HTTP 429.\n")
+          settings.write_text(settings_text.replace("mavenCentral()","maven { url = uri('https://repo.maven.apache.org/maven2') }"))
+          Path("out/MAVEN_ENDPOINT_CORRECTION.txt").write_text("Replaced only two Maven Central repository declarations with https://repo.maven.apache.org/maven2; same Maven coordinates and versions; Step29 Run50947649414 repo1.maven.org HTTP 429.\n")
           Path("out/GRADLE_STATUS.txt").write_text("Pinned Valhalla Mobile 0.6.2 dependency registered in app/build.gradle\n")
           # Keep the old route as a non-guidable geometry bootstrap until a fare-audited
           # mobile result has been imported. Both native and Java initial guidance
