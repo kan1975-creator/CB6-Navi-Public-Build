@@ -1,0 +1,117 @@
+name: CB6 Step35 source-only integration
+on:
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: Existing final product source artifact run ID (source only)
+        required: true
+        type: string
+      source_artifact:
+        description: Existing source-only artifact name, containing comaps tree
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  integrate:
+    if: github.ref == 'refs/heads/cb6-step34-source-recovery-isolated-20261223'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run }}
+          name: ${{ inputs.source_artifact }}
+          path: input
+      - name: Apply existing Step35 source delta only
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD/input/comaps"
+          test -d "$root/android/app/src/main/java"
+          test -z "$(find "$root" -type f \( -name '*.sqlite' -o -name '*.sqlite.xz' -o -name '*.mwm' -o -name '*.apk' \) -print -quit)"
+          cat > "$RUNNER_TEMP/step35.patch" <<'PATCH'
+          --- a/android/app/src/main/java/jp/cb6/search/Cb6SearchDb.java
+          +++ b/android/app/src/main/java/jp/cb6/search/Cb6SearchDb.java
+          @@ -28,6 +28,15 @@
+             public static String status() { return status; }
+           
+             public static synchronized void install(Context context, Uri document) {
+          +    installInternal(context, document, false);
+          +  }
+          +
+          +  public static synchronized void ensureBundled(Context context) {
+          +    if (file(context).isFile() || busy) return;
+          +    installInternal(context, null, true);
+          +  }
+          +
+          +  private static synchronized void installInternal(Context context, Uri document, boolean bundled) {
+               if (busy) return;
+               busy = true;
+               status = "取得を開始しています";
+          @@ -36,14 +45,14 @@
+                 File tmp = null;
+                 try {
+                   File dest = file(app);
+          -        String expected = document != null ? INITIAL_SHA : releaseSha();
+          +        String expected = bundled || document != null ? INITIAL_SHA : releaseSha();
+                   long limit = INITIAL_SHA.equals(expected) ? INITIAL_SIZE : 2L * 1024 * 1024 * 1024;
+                   if (INITIAL_SHA.equals(expected) && app.getFilesDir().getUsableSpace() < INITIAL_SIZE)
+                     throw new IOException("展開先の空き容量が不足しています");
+                   tmp = new File(app.getFilesDir(), "cb6_search.sqlite.installing");
+                   MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                   long size = 0;
+          -        try (InputStream raw = document == null ? remote("sqlite.xz") : app.getContentResolver().openInputStream(document)) {
+          +        try (InputStream raw = bundled ? app.getAssets().open("cb6_search.sqlite.xz") : document == null ? remote("sqlite.xz") : app.getContentResolver().openInputStream(document)) {
+                     if (raw == null) throw new IOException("選択ファイルを開けません");
+                     try (XZInputStream xz = new XZInputStream(new BufferedInputStream(raw, 65536), 98304);
+                          FileOutputStream out = new FileOutputStream(tmp)) {
+          --- a/android/app/src/main/java/jp/cb6/search/Cb6LiteRtController.java
+          +++ b/android/app/src/main/java/jp/cb6/search/Cb6LiteRtController.java
+          @@ -34,3 +34,13 @@
+            private List<Cb6SearchEngine.Result> search(String query, Location origin, CancellationSignal stop) throws Exception {
+             stop.throwIfCanceled();
+          +  File db = Cb6SearchDb.file(app);
+          +  if (!db.isFile()) {
+          +   Cb6SearchDb.ensureBundled(app);
+          +   while (Cb6SearchDb.busy()) {
+          +    stop.throwIfCanceled();
+          +    Thread.sleep(250);
+          +   }
+          +   stop.throwIfCanceled();
+          +   if (!db.isFile()) throw new IOException(Cb6SearchDb.status());
+          +  }
+             init();
+          @@ -41,5 +51,3 @@
+             stop.throwIfCanceled();
+          -  File db = Cb6SearchDb.file(app);
+          -  if(!db.isFile()) throw new IOException("検索データベースが端末にありません");
+             BitSet required = conditions.required(), excluded = conditions.excluded();
+             boolean restricted = !required.isEmpty() || !excluded.isEmpty();
+          --- a/android/app/src/main/java/app/organicmaps/MwmActivity.java
+          +++ b/android/app/src/main/java/app/organicmaps/MwmActivity.java
+          @@ -703,6 +703,7 @@
+             protected void onSafeCreate(@Nullable Bundle savedInstanceState)
+             {
+               super.onSafeCreate(savedInstanceState);
+          +    jp.cb6.search.Cb6SearchDb.ensureBundled(getApplicationContext());
+               mLastUiMode = getResources().getConfiguration().uiMode;
+           
+               mIsTabletLayout = getResources().getBoolean(R.bool.tabletLayout);
+          PATCH
+          cd "$root"
+          git apply --check "$RUNNER_TEMP/step35.patch"
+          git apply "$RUNNER_TEMP/step35.patch"
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          for p in android/app/src/main/java/jp/cb6/search/Cb6SearchDb.java android/app/src/main/java/jp/cb6/search/Cb6LiteRtController.java android/app/src/main/java/app/organicmaps/MwmActivity.java; do
+            cp --parents "$p" "$GITHUB_WORKSPACE/out/"
+          done
+          cd "$GITHUB_WORKSPACE/out"
+          find android -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP35_SOURCE_ONLY
+          path: out
+          if-no-files-found: error
