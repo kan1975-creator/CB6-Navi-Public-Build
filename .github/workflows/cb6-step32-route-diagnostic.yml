@@ -42,6 +42,14 @@ jobs:
             adb shell uiautomator dump /sdcard/window.xml
             adb pull /sdcard/window.xml evidence/start.xml
             adb exec-out screencap -p > evidence/start.png
+            adb shell input tap 32 484
+            adb shell input tap 160 568
+            sleep 180
+            adb shell uiautomator dump /sdcard/window.xml
+            adb pull /sdcard/window.xml evidence/maps.xml
+            adb exec-out screencap -p > evidence/maps.png
+            adb logcat -d > evidence/logcat-maps.txt
+            python3 -c 'import xml.etree.ElementTree as E; assert not any(n.get("resource-id","").endswith(":id/btn_download_resources") for n in E.parse("evidence/maps.xml").iter("node")), "Initial map setup still active"'
             adb logcat -d > evidence/logcat-before-destination.txt
             adb shell am start -a android.intent.action.VIEW -d 'geo:43.941,141.637?q=43.941,141.637' -p jp.cb6.navi || { adb logcat -d > evidence/logcat.txt; exit 1; }
             sleep 30
