@@ -17,8 +17,33 @@ jobs:
           mkdir -p evidence
           git clone --filter=blob:none --no-checkout https://github.com/CoMaps/comaps.git fixed
           git -C fixed checkout 7113ccb5f086183f8884b2aa4e58c987466b6704
-          git -C fixed apply --check --recount --unidiff-zero "$PWD/build-support/step59k/visible-overlay-snapshot.patch"
-          git -C fixed apply --recount --unidiff-zero "$PWD/build-support/step59k/visible-overlay-snapshot.patch"
+          python3 - <<'PY' 2>&1 | tee evidence/patch.log
+          from pathlib import Path
+          p=Path('fixed/libs/drape_frontend/frontend_renderer.cpp')
+          h=Path('fixed/libs/drape_frontend/frontend_renderer.hpp')
+          s=p.read_text()
+          t=h.read_text()
+          patch=Path('build-support/step59k/visible-overlay-snapshot.patch').read_text()
+          def insert_after(src, anchor, extra):
+              assert src.count(anchor)==1, anchor
+              return src.replace(anchor,anchor+extra,1)
+          def additions(start,end):
+              part=patch.split(start,1)[1].split(end,1)[0]
+              return ''.join(line[1:]+'\n' for line in part.splitlines() if line.startswith('+') and not line.startswith('+++'))
+          s=insert_after(s,'#include <cmath>\n','#include <set>\n')
+          t='#include <set>\n'+t
+          t=insert_after(t,'  uint64_t m_maxUserMarksGeneration;\n',additions('@@ -399,1 +399,4 @@','END_OF_PATCH'))
+          s=insert_after(s,'  RenderScene(modelView, isActiveFrameForScene);\n',additions('@@ -1812,1 +1813,16 @@','@@ -1900'))
+          anchor='#ifndef DISABLE_SCREEN_PRESENTATION\n  m_context->Present();\n#endif\n'
+          # Select RenderFrame only; RenderEmptyFrame may contain the same anchor.
+          pos=s.index('void FrontendRenderer::RenderFrame()')
+          head,tail=s[:pos],s[pos:]
+          assert tail.count(anchor)==1
+          tail=tail.replace(anchor,'#ifndef DISABLE_SCREEN_PRESENTATION\n  m_context->Present();\n'+additions('@@ -1900,2 +1916,13 @@','--- a/libs/drape_frontend/frontend_renderer.hpp')+'#endif\n',1)
+          p.write_text(head+tail)
+          h.write_text(t)
+          print('PASS exact anchor application')
+          PY
           git -C fixed diff --check
           git -C fixed diff > evidence/applied.patch
           git -C fixed submodule update --init --recursive --depth 1
