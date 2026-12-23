@@ -1,0 +1,45 @@
+--- a/android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp
++++ b/android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp
+@@ -1064,6 +1064,9 @@
+   jsize const n = env->GetArrayLength(latsArray);
+   LOG(LINFO, ("CB6-CONVENIENCE-DIAG nativeSet-enter", "count", n));
+   if (env->GetArrayLength(lonsArray) != n || env->GetArrayLength(kindsArray) != n) { LOG(LINFO, ("CB6-CONVENIENCE-DIAG nativeSet-return", "reason", "array-length-mismatch")); return; }
++  static uint64_t cb6SubmissionSequence = 0;
++  auto const cb6Submission = ++cb6SubmissionSequence;
++  LOG(LINFO, ("CB6Perf facility_submit", cb6Submission, "count", n, "snapshot", snapshot));
+   jdouble * lats = env->GetDoubleArrayElements(latsArray, nullptr);
+   jdouble * lons = env->GetDoubleArrayElements(lonsArray, nullptr);
+   jint * kinds = env->GetIntArrayElements(kindsArray, nullptr);
+@@ -1082,9 +1085,13 @@
+   {
+     auto session = currentManager->GetEditSession();
+     for (auto const & item : shopMarks)
++    {
++      LOG(LINFO, ("CB6Perf facility_remove_id", cb6Submission, item.second));
+       session.DeleteUserMark(item.second);
++    }
+     shopMarks.clear();
+     session.SetIsVisible(UserMark::Type::CONVENIENCE, true);
++    LOG(LINFO, ("CB6Perf facility_clear_requested", cb6Submission));
+     env->ReleaseDoubleArrayElements(latsArray, lats, JNI_ABORT);
+     env->ReleaseDoubleArrayElements(lonsArray, lons, JNI_ABORT);
+     env->ReleaseIntArrayElements(kindsArray, kinds, JNI_ABORT);
+@@ -1118,6 +1125,7 @@
+       {
+         if (desired.find(it->first) == desired.end())
+         {
++          LOG(LINFO, ("CB6Perf facility_remove_id", cb6Submission, it->second));
+           session.DeleteUserMark(it->second);
+           it = shopMarks.erase(it);
+         }
+@@ -1128,6 +1136,10 @@
+     session.SetIsVisible(UserMark::Type::CONVENIENCE, true);
+     LOG(LINFO, ("CB6-CONVENIENCE-DIAG append-only", "added", added,
+                 "kept", kept, "total", shopMarks.size()));
++    LOG(LINFO, ("CB6Perf facility_edit_requested", cb6Submission,
++                "added", added, "kept", kept, "total", shopMarks.size()));
++    for (auto const & item : shopMarks)
++      LOG(LINFO, ("CB6Perf facility_expected_id", cb6Submission, item.second));
+   }
+   else
+   {
