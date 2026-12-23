@@ -40,6 +40,8 @@ jobs:
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/gradle-8.14.4/bin" >> "$GITHUB_PATH"
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
       - name: Fixed SDK
         run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
       - name: Restore existing product source
