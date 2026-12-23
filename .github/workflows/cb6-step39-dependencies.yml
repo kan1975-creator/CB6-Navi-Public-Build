@@ -63,9 +63,19 @@ jobs:
           grep -q 'valhalla-mobile:0.6.2' app/build.gradle
           grep -q 'android-sdk:11.13.5' app/build.gradle
           gradle --no-daemon --max-workers=2 -I "$GITHUB_WORKSPACE/handoff/build-support/e230-102/dependencies.init.gradle" -Parm64 -Pnjobs=2 cb6ResolveBuildDependencies 2>&1 | tee "$GITHUB_WORKSPACE/proof/dependencies.log"
+      - name: Preserve resolved Maven binaries
+        run: |
+          set -euo pipefail
+          cache="$HOME/.gradle/caches/modules-2/files-2.1"
+          test -d "$cache"
+          find "$cache" -path '*/valhalla-mobile/0.6.2/*' -name '*.aar' | grep .
+          find "$cache" -path '*/android-sdk/11.13.5/*' -name '*.aar' | grep .
+          cd "$cache"
+          find . -type f \( -name '*.aar' -o -name '*.jar' -o -name '*.pom' -o -name '*.module' \) -print0 | sort -z | xargs -0 sha256sum > "$GITHUB_WORKSPACE/proof/maven-sha256.txt"
+          tar -czf "$GITHUB_WORKSPACE/proof/maven-binaries.tar.gz" -T <(find . -type f \( -name '*.aar' -o -name '*.jar' -o -name '*.pom' -o -name '*.module' \))
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: CB6_STEP39_DEPENDENCY_PROOF
+          name: CB6_STEP39_MAVEN_BINARIES
           path: proof/
           if-no-files-found: warn
