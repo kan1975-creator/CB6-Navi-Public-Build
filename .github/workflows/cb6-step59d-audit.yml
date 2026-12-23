@@ -1,0 +1,40 @@
+name: CB6 Step59D pinned actor audit
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: ['.github/workflows/cb6-step59d-audit.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Rallista/valhalla-mobile
+          ref: 0.6.2
+          path: mobile
+          persist-credentials: false
+      - name: Recover saved delta and audit pinned implementation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17696326679/zip" > delta.zip
+          echo 'b5f241e32740eefe08e4bbc0d912725f8119b5b32890b04b726784a775a6b7f9  delta.zip' | sha256sum -c -
+          unzip -q delta.zip -d evidence
+          git -C mobile rev-parse HEAD | tee evidence/mobile-commit.txt
+          grep -q '^f98926c' evidence/mobile-commit.txt
+          git -C mobile submodule status > evidence/submodules.txt
+          git -C mobile grep -n -E 'actor_t|cleanup\(|trace_attributes\(|traceAttributesRaw|auto_cleanup' -- '*.cpp' '*.h' '*.kt' > evidence/actor-anchors.txt || true
+          cat evidence/actor-anchors.txt
+          cat evidence/additional-boundaries.txt
+          git -C mobile ls-files | grep -E 'actor.*\.(cpp|h)$' | while read -r p; do mkdir -p "evidence/mobile/$(dirname "$p")"; cp "mobile/$p" "evidence/mobile/$p"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP59D_PINNED_ACTOR_EVIDENCE
+          path: evidence/
+          if-no-files-found: error
