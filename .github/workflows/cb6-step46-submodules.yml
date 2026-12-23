@@ -1,0 +1,77 @@
+name: CB6 Step46 restore missing pinned submodule files
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: ['.github/workflows/cb6-step46-submodules.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  restore:
+    runs-on: ubuntu-24.04
+    env:
+      COMAPS_SHA: 7113ccb5f086183f8884b2aa4e58c987466b6704
+    steps:
+      - name: Load saved product baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17645127892/zip" > baseline.zip
+          echo '99e7932f8e519cf9aea64facdce110058f68d31e5d824c0e277e875635585b7a  baseline.zip' | sha256sum -c -
+          unzip -q baseline.zip -d baseline
+          test -d baseline/comaps
+          mkdir -p handoff/build-support/e230-102/out
+      - name: Fetch immutable CoMaps source and pinned submodules
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps config remote.origin.promisor true
+          git -C comaps config remote.origin.partialclonefilter blob:none
+          git -C comaps config core.sparseCheckout true
+          printf '/*\n!*.mwm\n' > comaps/.git/info/sparse-checkout
+          git -C comaps fetch --filter=blob:none --depth=1 origin "$COMAPS_SHA"
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = "$COMAPS_SHA"
+          git -C comaps submodule sync --recursive
+          git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C comaps submodule update --init --recursive --depth=1 --jobs=4 2>&1 | tee handoff/build-support/e230-102/out/submodules.log
+          git -C comaps submodule status --recursive > handoff/build-support/e230-102/out/submodules.txt
+          if grep -E '^[+U-]' handoff/build-support/e230-102/out/submodules.txt; then exit 1; fi
+      - name: Restore only absent pinned submodule files
+        run: |
+          python3 - <<'PY'
+          import pathlib,subprocess,shutil,hashlib,json
+          root=pathlib.Path("comaps")
+          base=pathlib.Path("baseline/comaps")
+          delta=pathlib.Path("delta/comaps")
+          rows=[]
+          modules=subprocess.check_output(["git","-C",str(root),"submodule","status","--recursive"],text=True).splitlines()
+          for line in modules:
+              sha,rel,*_=line.strip().split()
+              assert len(sha)==40
+              sub=root/rel
+              for name in subprocess.check_output(["git","-C",str(sub),"ls-files","-z"]).decode().split("\\0"):
+                  if not name: continue
+                  p=sub/name
+                  if not p.is_file() or p.is_symlink(): continue
+                  if p.suffix.lower() in {".mwm",".sqlite",".db",".key",".pem",".jks",".keystore"}: continue
+                  target=p.relative_to(root)
+                  if (base/target).exists(): continue
+                  dest=delta/target
+                  dest.parent.mkdir(parents=True,exist_ok=True)
+                  shutil.copy2(p,dest)
+                  rows.append({"path":str(target),"sha256":hashlib.sha256(dest.read_bytes()).hexdigest(),"module_commit":sha})
+          pathlib.Path("delta").mkdir(exist_ok=True)
+          pathlib.Path("delta/manifest.json").write_text(json.dumps({"baseline_artifact":17645127892,"restored":rows,"module_count":len(modules),"build_ready":False},indent=2))
+          print("RESTORED_FILES",len(rows),"MODULES",len(modules))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP46_PINNED_SUBMODULE_MISSING_OVERLAY
+          path: delta/
+          if-no-files-found: error
