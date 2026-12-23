@@ -1,0 +1,54 @@
+name: CB6 Step51 restore saved search assets
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: ['.github/workflows/cb6-step51-search-assets.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  restore:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Recover existing published search DB and proven APK AI assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p overlay/comaps/android/app/src/main/assets
+          gh release download cb6-search-v1 --repo "$GITHUB_REPOSITORY" --pattern cb6_search.sqlite.xz --dir overlay/comaps/android/app/src/main/assets
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17520902848/zip" > prior.zip
+          echo '53d775753447f7f3536dd19c8ced0ce5df30f093cc390790b7bcdf67413e1a19  prior.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import zipfile,pathlib,hashlib,lzma,json,shutil
+          root=pathlib.Path("overlay/comaps/android/app/src/main/assets")
+          db=root/"cb6_search.sqlite.xz"
+          h=hashlib.sha256();size=0
+          with lzma.open(db,"rb") as f:
+              while b:=f.read(1048576):
+                  h.update(b);size+=len(b)
+                  assert size<=760750080
+          assert size==760750080 and h.hexdigest()=="72632e1944250dbdfcb5986fc2c790592d392aa23cf160b22405494223b9ecf3"
+          with zipfile.ZipFile("prior.zip") as z:
+              names=[n for n in z.namelist() if n.endswith(".apk")]
+              assert len(names)==1
+              with z.open(names[0]) as src,open("prior.apk","wb") as dst: shutil.copyfileobj(src,dst)
+          assert hashlib.file_digest(open("prior.apk","rb"),"sha256").hexdigest()=="ce1703ca8d31a4e1ef840befc0cd959e9545900ac8111a7085cfdf08de96ca5e"
+          with zipfile.ZipFile("prior.apk") as apk:
+              for n in apk.namelist():
+                  if n.startswith("assets/cb6_litert/") and not n.endswith("/"):
+                      rel=pathlib.PurePosixPath(n).relative_to("assets")
+                      assert ".." not in rel.parts
+                      p=root/rel;p.parent.mkdir(parents=True,exist_ok=True)
+                      p.write_bytes(apk.read(n))
+          for n in ["categories.tsv","places.bin","fg_model.tflite","all_label_terms.tsv"]:
+              assert (root/"cb6_litert"/n).is_file(),n
+          rows=[{"path":str(p.relative_to("overlay")),"bytes":p.stat().st_size,"sha256":hashlib.file_digest(p.open("rb"),"sha256").hexdigest()} for p in sorted(root.rglob("*")) if p.is_file()]
+          pathlib.Path("overlay/search-assets-manifest.json").write_text(json.dumps(rows,indent=2))
+          print("RECOVERED_SEARCH_ASSETS",len(rows))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP51_RECOVERED_SEARCH_ASSETS
+          path: overlay/
+          if-no-files-found: error
