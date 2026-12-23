@@ -1,0 +1,51 @@
+name: CB6 Step46 recover missing generated assets
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: ['.github/workflows/cb6-step46-assets.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  recover:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Recover missing generated assets from accepted APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17645127892/zip" > baseline.zip
+          echo '99e7932f8e519cf9aea64facdce110058f68d31e5d824c0e277e875635585b7a  baseline.zip' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17520902848/zip" > apk.zip
+          echo '53d775753447f7f3536dd19c8ced0ce5df30f093cc390790b7bcdf67413e1a19  apk.zip' | sha256sum -c -
+          unzip -q apk.zip -d accepted
+          python3 - <<'PY'
+          import zipfile,pathlib,hashlib,json
+          apks=list(pathlib.Path("accepted").rglob("*.apk"))
+          assert len(apks)==1
+          assert hashlib.sha256(apks[0].read_bytes()).hexdigest()=="ce1703ca8d31a4e1ef840befc0cd959e9545900ac8111a7085cfdf08de96ca5e"
+          root=pathlib.Path("delta")
+          root.mkdir()
+          rows=[]
+          with zipfile.ZipFile("baseline.zip") as b,zipfile.ZipFile(apks[0]) as a:
+              existing=set(b.namelist())
+              for n in a.namelist():
+                  p=pathlib.PurePosixPath(n)
+                  if not n.startswith("assets/") or n.endswith("/") or ".." in p.parts: continue
+                  if not (p.suffix.lower() in {".png",".svg",".sdf",".json",".xml",".bin",".txt",".pmtiles"} and ("symbol" in n.lower() or "atlas" in n.lower() or "jartic/" in n.lower())): continue
+                  dest="comaps/android/app/src/main/"+n
+                  if dest in existing: continue
+                  data=a.read(n)
+                  target=root/dest
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  target.write_bytes(data)
+                  rows.append({"path":dest,"sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data)})
+          (root/"manifest.json").write_text(json.dumps({"baseline":17645127892,"source_apk":17520902848,"restored":rows,"build_ready":False},indent=2))
+          print("RESTORED_ASSETS",len(rows))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP46_GENERATED_ASSET_OVERLAY
+          path: delta/
+          if-no-files-found: error
