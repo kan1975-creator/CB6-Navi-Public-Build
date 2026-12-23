@@ -1,0 +1,42 @@
+name: CB6 Step59G fixed host
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: [.github/workflows/cb6-step59g-host.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Recover existing runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p evidence runtime
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip" > transfer.zip
+          unzip -p transfer.zip runtime.zip > runtime.zip
+          echo '22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05  runtime.zip' | sha256sum -c -
+          unzip -q runtime.zip -d runtime
+          find runtime -name '*.json' > evidence/config-paths.txt
+      - name: Resolve exact core prebuilt host without rebuilding
+        run: |
+          set -o pipefail
+          fixed=e2f017b16080f49203de245a211b09efab09cf72
+          echo "$fixed" > evidence/required-core.txt
+          image=ghcr.io/valhalla/valhalla:$fixed
+          if docker pull "$image" > evidence/pull.log 2>&1; then
+            docker image inspect "$image" > evidence/image.json
+            python3 -c 'import json; x=json.load(open("evidence/image.json"))[0]; assert (x["Config"].get("Labels") or {}).get("org.opencontainers.image.revision")=="e2f017b16080f49203de245a211b09efab09cf72"'
+            docker run --rm --entrypoint /bin/sh "$image" -c 'command -v valhalla_service; command -v valhalla_run_route' > evidence/host-tools.txt
+            echo 'Exact host found; route configuration integration required' > evidence/status.txt
+          else
+            echo 'Exact prebuilt image unavailable; no unpinned substitution or rebuild' > evidence/status.txt
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_STEP59G_FIXED_HOST
+          path: evidence/
