@@ -1,0 +1,103 @@
+name: CB6 Step59H product audit host
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: [.github/workflows/cb6-step59h-product-audit.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore verified product sources and prepare host adapter
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence runtime src classes timing
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip" > transfer.zip
+          unzip -p transfer.zip source.zip > source.zip
+          unzip -p transfer.zip runtime.zip > runtime.zip
+          echo '22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05  runtime.zip' | sha256sum -c -
+          unzip -q runtime.zip -d runtime
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17693904837/zip" > timing.zip
+          unzip -q timing.zip -d timing
+          python3 - <<'PY'
+          import pathlib as p, zipfile, hashlib, json
+          root=next(p.Path('runtime').rglob('config.template.json')).parent
+          z=zipfile.ZipFile('source.zip')
+          for name in ['Cb6Runtime.java','Cb6Fare.java','cb6_fare_policy_50466133612_v2.json']:
+              b=z.read(next(n for n in z.namelist() if n.endswith('/'+name)))
+              dest=(root if name.endswith('.json') else p.Path('src'))/name
+              dest.write_bytes(b)
+          assert hashlib.sha256((root/'cb6_fare_policy_50466133612_v2.json').read_bytes()).hexdigest()=='2e7e33496f3ec0311c660f0ad0682cae2d736021c7a4bed9803f95a8307927cb'
+          for name in ['Cb6Pending.java','Cb6ValhallaChoices.java']:
+              (p.Path('src')/name).write_bytes((p.Path('build-support/step59h/original')/name).read_bytes())
+          s=p.Path('timing/Cb6Engine.java').read_text()
+          def replace(a,b):
+              global s
+              assert s.count(a)==1,a
+              s=s.replace(a,b)
+          replace('    Cb6Fare policy=new Cb6Fare','    long requestStart=System.nanoTime();\n    Cb6Fare policy=new Cb6Fare')
+          replace('    long routeStart=System.nanoTime();','    perf("request_policy_prepare",requestStart);\n    long routeStart=System.nanoTime();')
+          replace('    if(accepted.size()<3) supplement(req,policy,backend,accepted);','    if(accepted.size()<3){\n      long supplementStart=System.nanoTime();\n      try { supplement(req,policy,backend,accepted); } finally { perf("supplement_total",supplementStart); }\n    }')
+          replace('    ByteArrayOutputStream bytes=new ByteArrayOutputStream();','    long packetStart=System.nanoTime();\n    ByteArrayOutputStream bytes=new ByteArrayOutputStream();')
+          replace('    return choices;','    perf("packet_decode",packetStart);\n    return choices;')
+          p.Path('evidence/Cb6Engine.java').write_text(s)
+          s=s.replace('import com.valhalla.valhalla.Valhalla;','')
+          a=s.index('  static List<Cb6ValhallaChoices.Route> route(')
+          b=s.index('  private static JSONObject point',a)
+          s=s[:a]+s[b:]
+          s=s.replace('android.util.Log.i("CB6Perf",','System.out.println(')
+          p.Path('src/Cb6Engine.java').write_text(s)
+          cfg=json.loads((root/'config.template.json').read_text().replace('__CB6_PRIVATE__','/graph'))
+          cfg['mjolnir'].pop('tile_extract',None)
+          cfg['mjolnir']['concurrency']=1
+          p.Path('evidence/config.json').write_text(json.dumps(cfg))
+          p.Path('graph-root.txt').write_text(str(root.resolve()))
+          PY
+          cp src/Cb6Runtime.java src/Cb6Fare.java evidence/
+          cp "$(cat graph-root.txt)/cb6_fare_policy_50466133612_v2.json" evidence/
+          cat > src/HostAudit.java <<'JAVA'
+          package app.organicmaps;
+          import java.io.*;
+          import java.net.*;
+          import java.net.http.*;
+          import java.nio.file.*;
+          public class HostAudit {
+            public static void main(String[] args)throws Exception {
+              HttpClient client=HttpClient.newHttpClient();
+              int[] calls={0};
+              long start=System.nanoTime();
+              var routes=Cb6Engine.query(new File(args[0]),43.0687,141.3508,43.9410,141.6368,(trace,body)->{
+                String action=trace?"trace_attributes":"route";
+                int id=++calls[0];
+                Files.writeString(Path.of("evidence/"+id+"-"+action+"-request.json"),body);
+                var r=client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:8002/"+action)).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build(),HttpResponse.BodyHandlers.ofString());
+                Files.writeString(Path.of("evidence/"+id+"-"+action+"-response.json"),r.body());
+                if(r.statusCode()!=200)throw new IOException(action+" HTTP "+r.statusCode());
+                return r.body();
+              });
+              System.out.println("verified_routes="+routes.size()+" calls="+calls[0]+" total_ns="+(System.nanoTime()-start));
+            }
+          }
+          JAVA
+          curl -fL https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o json.jar
+          javac -cp json.jar -d classes src/*.java 2>&1 | tee evidence/compile.log
+      - name: Execute product audit against pinned host
+        run: |
+          set -euo pipefail
+          image=ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43
+          docker run -d --name cb6 --cpus=1 -p 127.0.0.1:8002:8002 -v "$(cat graph-root.txt):/graph:ro" -v "$PWD/evidence:/evidence:ro" --entrypoint valhalla_service "$image" /evidence/config.json 1
+          trap 'docker logs cb6 > evidence/service.log 2>&1; docker rm -f cb6 >/dev/null' EXIT
+          for i in $(seq 1 60); do if curl -fsS http://127.0.0.1:8002/status > evidence/status.json; then break; fi; sleep 1; done
+          curl -fsS http://127.0.0.1:8002/status >/dev/null
+          java -cp classes:json.jar app.organicmaps.HostAudit "$(cat graph-root.txt)" 2>&1 | tee evidence/product-audit.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_STEP59H_PRODUCT_AUDIT
+          path: evidence/
