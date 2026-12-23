@@ -1,0 +1,69 @@
+name: CB6 Step39 dependency resolution
+on:
+  push:
+    branches: [cb6-step39-dependencies-isolated]
+    paths: ['.github/workflows/cb6-step39-dependencies.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  dependencies:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SKIP_MAP_DOWNLOAD: '1'
+      SKIP_GENERATE_SYMBOLS: '1'
+      SKIP_GENERATE_DRULES: '1'
+      SKIP_GENERATE_JSON_STRINGS: '1'
+      SKIP_GENERATE_STRINGS: '1'
+      SKIP_GENERATE_SERBIAN_LATIN_STRINGS: '1'
+      SKIP_PYTHON_VENV: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 619e2ba9dec577a2f745a8af07f7039c5d745b7b
+          path: handoff
+          sparse-checkout: build-support/e230-102/dependencies.init.gradle
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install pinned Gradle
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          curl --fail --location --retry 2 https://downloads.gradle.org/distributions/gradle-8.14.4-bin.zip -o "$RUNNER_TEMP/gradle.zip"
+          echo "f1771298a70f6db5a29daf62378c4e18a17fc33c9ba6b14362e0cdf40610380d  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-8.14.4/bin" >> "$GITHUB_PATH"
+      - uses: android-actions/setup-android@v3
+      - name: Fixed SDK
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+      - name: Restore existing product source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17576747703/zip" > source-artifact.zip
+          unzip -p source-artifact.zip CB6_STEP35_PRODUCT_SOURCE_DB_EXCLUDED.zip > source.zip
+          unzip -q source.zip -d restored
+          project=$(find restored -path '*/android/gradlew' -type f -print -quit)
+          test -n "$project"
+          echo "PROJECT_DIR=$GITHUB_WORKSPACE/$(dirname "$project")" >> "$GITHUB_ENV"
+      - name: Resolve dependencies only
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+          grep -q 'valhalla-mobile:0.6.2' app/build.gradle
+          grep -q 'android-sdk:11.13.5' app/build.gradle
+          gradle --no-daemon --max-workers=2 -I "$GITHUB_WORKSPACE/handoff/build-support/e230-102/dependencies.init.gradle" -Parm64 -Pnjobs=2 cb6ResolveBuildDependencies 2>&1 | tee "$GITHUB_WORKSPACE/proof/dependencies.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_STEP39_DEPENDENCY_PROOF
+          path: proof/
+          if-no-files-found: warn
