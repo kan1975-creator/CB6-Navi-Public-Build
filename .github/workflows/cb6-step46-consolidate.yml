@@ -1,0 +1,60 @@
+name: CB6 Step46 consolidate recovered overlays
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: ['.github/workflows/cb6-step46-consolidate.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  consolidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Wait for existing submodule recovery and consolidate verified overlays
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51378067590" --jq .status)
+            if [ "$status" = completed ]; then break; fi
+            sleep 15
+          done
+          test "$status" = completed
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51378067590" --jq .conclusion)" = success
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51378067590/artifacts" > submodule-artifacts.json
+          id=$(jq -er '.artifacts[] | select(.name=="CB6_STEP46_PINNED_SUBMODULE_MISSING_OVERLAY" and .expired==false) | .id' submodule-artifacts.json)
+          digest=$(jq -er '.artifacts[] | select(.name=="CB6_STEP46_PINNED_SUBMODULE_MISSING_OVERLAY") | .digest | sub("^sha256:";"")' submodule-artifacts.json)
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > submodules.zip
+          echo "$digest  submodules.zip" | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17682535670/zip" > assets.zip
+          echo '15346c5d1532aeb653b857acd0aaf1348b8f70568146b55d0e7bd5bc04860850  assets.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import pathlib,zipfile,json,hashlib
+          root=pathlib.Path("combined")
+          root.mkdir()
+          manifests={}
+          for kind in ("submodules","assets"):
+              with zipfile.ZipFile(kind+".zip") as z:
+                  m=json.loads(z.read("manifest.json"))
+                  manifests[kind]=m
+                  for row in m["restored"]:
+                      name=row["path"]
+                      if not name.startswith("comaps/"): name="comaps/"+name
+                      p=pathlib.PurePosixPath(name)
+                      assert not p.is_absolute() and ".." not in p.parts
+                      data=z.read(name)
+                      assert hashlib.sha256(data).hexdigest()==row["sha256"]
+                      dest=root/name
+                      dest.parent.mkdir(parents=True,exist_ok=True)
+                      if dest.exists(): assert dest.read_bytes()==data
+                      else: dest.write_bytes(data)
+          (root/"manifest.json").write_text(json.dumps({"baseline_artifact":17645127892,"overlays":manifests,"build_ready":False,"latest_43_delta_verified":False},indent=2))
+          print("CONSOLIDATED_FILES",sum(p.is_file() for p in root.rglob("*"))-1)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP46_CONSOLIDATED_RECOVERY_OVERLAY
+          path: combined/
+          if-no-files-found: error
