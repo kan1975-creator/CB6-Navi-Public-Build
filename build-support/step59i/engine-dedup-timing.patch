@@ -1,0 +1,22 @@
+--- a/android/app/src/main/java/app/organicmaps/Cb6Engine.java
++++ b/android/app/src/main/java/app/organicmaps/Cb6Engine.java
+@@ -66,6 +66,10 @@
+     for(int i=0;i<n;i++){
+       try {
+         JSONObject trip=(i==0?response:alt.getJSONObject(i-1)).getJSONObject("trip");
++        String shape=trip.getJSONArray("legs").getJSONObject(0).getString("shape");
++        boolean duplicate=false;
++        for(Candidate y:accepted)duplicate|=shape.equals(y.shape);
++        if(duplicate)continue;
+         Candidate candidate=auditCandidate(trip,policy,backend);
+         if(distinct(candidate,accepted))accepted.add(candidate);
+       } catch(InterruptedException interrupted){
+@@ -96,6 +100,8 @@
+       out.writeDouble(x.cost);out.writeBoolean(x.motorway);
+       out.writeBoolean(x.certified);out.writeInt(0);string(out,x.ic);string(out,x.shape);
+     }
++    perf("packet_encode",packetStart);
++    packetStart=System.nanoTime();
+     List<Cb6ValhallaChoices.Route> choices=Cb6ValhallaChoices.decode(new ByteArrayInputStream(bytes.toByteArray()));
+     for(int i=0;i<choices.size();i++)choices.get(i).packet=packets.get(i);
+     perf("packet_decode",packetStart);
