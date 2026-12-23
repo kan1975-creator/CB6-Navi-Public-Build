@@ -53,11 +53,19 @@ jobs:
           else:
               raise RuntimeError('service not ready')
           results={'readiness_ms':(time.monotonic()-start)*1000,'route_ms':[],'scope':'stock release host; binary revision unproven; product policy not enforced by stock host'}
+          payload=json.loads((p/'request.json').read_text())
+          payload['locations']=[{'lat':43.0687,'lon':141.3508},{'lat':43.9410,'lon':141.6368}]
+          (p/'effective-request.json').write_text(json.dumps(payload))
+          (p/'timing.json').write_text(json.dumps(results,indent=2))
           for i in range(5):
-              req=urllib.request.Request('http://127.0.0.1:8002/route',data=(p/'request.json').read_bytes(),headers={'Content-Type':'application/json'})
+              req=urllib.request.Request('http://127.0.0.1:8002/route',data=json.dumps(payload).encode(),headers={'Content-Type':'application/json'})
               t=time.monotonic()
-              with urllib.request.urlopen(req,timeout=120) as r:
-                  body=r.read()
+              try:
+                  with urllib.request.urlopen(req,timeout=120) as r:
+                      body=r.read()
+              except urllib.error.HTTPError as e:
+                  (p/'route-error.json').write_bytes(e.read())
+                  raise
               results['route_ms'].append((time.monotonic()-t)*1000)
               data=json.loads(body)
               assert 'trip' in data
