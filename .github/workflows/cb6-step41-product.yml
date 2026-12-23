@@ -552,7 +552,10 @@ jobs:
           anchor="maven { url = uri('https://repo.maven.apache.org/maven2') }"
           assert s.count(anchor)==2
           local="maven { url = uri('"+str(Path.cwd()/"repo")+"') }"
-          p.write_text(s.replace(anchor,local+"\n        "+anchor))
+          # Use the proven official repository for complete dependency metadata.
+          # Restored binaries remain in Gradle's content-addressed cache.
+          assert s.count(anchor)==2
+          p.write_text(s)
           PY
       - name: Check restored runtime inputs before compilation
         run: |
