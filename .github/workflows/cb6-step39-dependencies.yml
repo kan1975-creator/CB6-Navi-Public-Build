@@ -69,7 +69,9 @@ jobs:
                   doLast {
                       ['webReleaseRuntimeClasspath', 'webReleaseCompileClasspath'].each { name ->
                           def cfg = p.configurations.getByName(name)
-                          cfg.resolvedConfiguration.resolvedArtifacts.each { a ->
+                          cfg.incoming.artifactView { v ->
+                              v.componentFilter { id -> id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+                          }.artifacts.artifacts.each { a ->
                               println("RESOLVED " + name + ": " + a.file.name)
                           }
                       }
