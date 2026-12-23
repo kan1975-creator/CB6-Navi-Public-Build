@@ -62,7 +62,22 @@ jobs:
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
           grep -q 'valhalla-mobile:0.6.2' app/build.gradle
           grep -q 'android-sdk:11.13.5' app/build.gradle
-          gradle --no-daemon --max-workers=2 -I "$GITHUB_WORKSPACE/handoff/build-support/e230-102/dependencies.init.gradle" -Parm64 -Pnjobs=2 cb6ResolveBuildDependencies 2>&1 | tee "$GITHUB_WORKSPACE/proof/dependencies.log"
+          cat > "$RUNNER_TEMP/cb6-runtime.init.gradle" <<'EOF'
+          gradle.projectsEvaluated {
+              def p = gradle.rootProject.findProject(':app')
+              p.tasks.register('cb6AcquireRuntime') {
+                  doLast {
+                      ['webReleaseRuntimeClasspath', 'webReleaseCompileClasspath'].each { name ->
+                          def cfg = p.configurations.getByName(name)
+                          cfg.resolvedConfiguration.resolvedArtifacts.each { a ->
+                              println("RESOLVED " + name + ": " + a.file.name)
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+          gradle --no-daemon --max-workers=2 -I "$RUNNER_TEMP/cb6-runtime.init.gradle" -Parm64 -Pnjobs=2 :app:cb6AcquireRuntime 2>&1 | tee "$GITHUB_WORKSPACE/proof/dependencies.log"
       - name: Preserve resolved Maven binaries
         run: |
           set -euo pipefail
