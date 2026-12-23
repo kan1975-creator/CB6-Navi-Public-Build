@@ -1,0 +1,50 @@
+name: CB6 Step47 apply recovered missing assets
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: ['.github/workflows/cb6-step47-apply.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Apply verified missing assets to saved product
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17645127892/zip" > baseline.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17682307171/zip" > overlay.zip
+          echo '99e7932f8e519cf9aea64facdce110058f68d31e5d824c0e277e875635585b7a  baseline.zip' | sha256sum -c -
+          echo '8175450ee53f48be6cb84bea171ac47d416e3072869a9f19167eb74390c1475d  overlay.zip' | sha256sum -c -
+          unzip -q baseline.zip -d product
+          python3 - <<'PY'
+          import pathlib,zipfile,json,hashlib
+          root=pathlib.Path("product").resolve()
+          with zipfile.ZipFile("overlay.zip") as z:
+              m=json.loads(z.read("manifest.json"))
+              rows=m["overlays"]["assets"]["restored"]
+              assert len(rows)==56
+              added=[]
+              for row in rows:
+                  n=row["path"]
+                  p=root/n
+                  assert p.resolve().is_relative_to(root)
+                  data=z.read(n)
+                  assert hashlib.sha256(data).hexdigest()==row["sha256"]
+                  if p.exists():
+                      assert p.read_bytes()==data, n
+                      continue
+                  p.parent.mkdir(parents=True,exist_ok=True)
+                  p.write_bytes(data)
+                  added.append(n)
+              (root/"step47-recovery.json").write_text(json.dumps({"baseline":17645127892,"overlay":17682307171,"added":added,"build_ready":False,"latest_43_delta_verified":False},indent=2))
+              print("APPLIED_MISSING_ASSETS",len(added))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP47_PRODUCT_WITH_RECOVERED_ASSETS_PARTIAL
+          path: product/
+          if-no-files-found: error
