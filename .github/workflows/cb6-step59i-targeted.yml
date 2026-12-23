@@ -1,0 +1,57 @@
+name: CB6 Step59I targeted validation
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: [.github/workflows/cb6-step59i-targeted.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply exact context and compile changed engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence src classes
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17714652837/zip" > audit.zip
+          echo '25086fafff87eccf6c04c729aa07286da239118e25ad0a4302a41c0261a53bf8  audit.zip' | sha256sum -c -
+          unzip -q audit.zip -d evidence
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('evidence/Cb6Engine.java')
+          s=p.read_text()
+          patch=Path('build-support/step59i/engine-dedup-timing.patch').read_text()
+          import re
+          for h in re.split(r'^@@.*@@\n',patch,flags=re.M)[1:]:
+              lines=h.splitlines()
+              old='\n'.join(x[1:] for x in lines if x.startswith((' ','-')))+'\n'
+              new='\n'.join(x[1:] for x in lines if x.startswith((' ','+')))+'\n'
+              assert s.count(old)==1,old
+              s=s.replace(old,new)
+          p.write_text(s)
+          s=s.replace('import com.valhalla.valhalla.Valhalla;','')
+          a=s.index('  static List<Cb6ValhallaChoices.Route> route(')
+          b=s.index('  private static JSONObject point',a)
+          s=s[:a]+s[b:]
+          s=s.replace('android.util.Log.i("CB6Perf",','System.out.println(')
+          Path('src/Cb6Engine.java').write_text(s)
+          PY
+          cp evidence/Cb6Fare.java evidence/Cb6Runtime.java src/
+          cp build-support/step59h/original/{Cb6Pending,Cb6ValhallaChoices}.java src/
+          curl -fL https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o json.jar
+          javac -cp json.jar -d classes src/*.java 2>&1 | tee evidence/compile-step59i.log
+          test -f classes/app/organicmaps/Cb6Engine.class
+          sha256sum evidence/Cb6Engine.java > evidence/step59i.sha256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_STEP59I_TARGETED
+          path: |
+            evidence/Cb6Engine.java
+            evidence/compile-step59i.log
+            evidence/step59i.sha256
+            classes/
