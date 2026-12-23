@@ -1,0 +1,67 @@
+name: CB6 Step57 time precision
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: ['.github/workflows/cb6-step57-time.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 01731f8c165567f32132f96f63bc9bc5d8689278
+          sparse-checkout: build-support/valhalla-mobile-062
+          persist-credentials: false
+      - name: Verify saved delta and exact native time conversion
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17691341610/zip" > step56.zip
+          echo 'd54648c8b65ecf96dd361069f8ea9dec835cea0eb8b2e5651dc32e71f7c0232a  step56.zip' | sha256sum -c -
+          mkdir -p result
+          python3 - <<'PY'
+          import zipfile,difflib
+          from pathlib import Path
+          with zipfile.ZipFile("step56.zip") as z:
+            old=z.read("MwmActivity.java").decode()
+          patch=Path("build-support/valhalla-mobile-062/F19G-JNI-062.patch").read_text()
+          assert 'Math.round(s.getDouble("time_unweighted")*1000)' in patch
+          assert 'f.ms*.001' in patch
+          a='(long)(Double.parseDouble(f[4])/60.0)'
+          b='Math.round(Double.parseDouble(f[4])*1000.0)/60000L'
+          assert old.count(a)==1
+          new=old.replace(a,b)
+          Path("result/MwmActivity.java").write_text(new)
+          Path("result/step57.patch").write_text("".join(difflib.unified_diff(old.splitlines(True),new.splitlines(True),fromfile="a/android/app/src/main/java/app/organicmaps/MwmActivity.java",tofile="b/android/app/src/main/java/app/organicmaps/MwmActivity.java")))
+          PY
+          curl -fsSL https://raw.githubusercontent.com/comaps/comaps/7113ccb5f086183f8884b2aa4e58c987466b6704/android/app/src/main/java/app/organicmaps/util/Utils.java > result/Utils.java
+          grep -F 'TimeUnit.SECONDS.toMinutes(seconds) % 60' result/Utils.java
+          curl -fsSL https://raw.githubusercontent.com/comaps/comaps/7113ccb5f086183f8884b2aa4e58c987466b6704/libs/routing/routing_session.cpp > "$RUNNER_TEMP/session.cpp"
+          grep -F 'static_cast<int>(std::max(kMinimumETASec, m_route->GetCurrentTimeToEndSec()))' "$RUNNER_TEMP/session.cpp" > result/native-eta.txt
+          cat > "$RUNNER_TEMP/Precision.java" <<'JAVA'
+          class Precision {
+            public static void main(String[] args) {
+              int count=0;
+              for(int m=1;m<=10080;m++) for(double d:new double[]{-.001,-.00051,-.00049,0,.00049,.00051,.001}) {
+                double s=m*60.0+d;
+                long ms=Math.round(s*1000.0);
+                long upper=ms/60000L;
+                int nativeSeconds=(int)(ms*.001);
+                long lower=java.util.concurrent.TimeUnit.SECONDS.toMinutes(nativeSeconds);
+                if(upper!=lower)throw new AssertionError(s+" "+upper+" "+lower);
+                count++;
+              }
+              System.out.println("PRECISION_PASS "+count);
+            }
+          }
+          JAVA
+          java "$RUNNER_TEMP/Precision.java" | tee result/precision-test.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP57_TIME_PRECISION_DELTA
+          path: result/
+          if-no-files-found: error
