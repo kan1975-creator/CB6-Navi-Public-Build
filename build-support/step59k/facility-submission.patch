@@ -1,0 +1,20 @@
+--- a/android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp
++++ b/android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp
+@@ -1064,3 +1064,7 @@
+   jsize const n = env->GetArrayLength(latsArray);
+   LOG(LINFO, ("CB6-CONVENIENCE-DIAG nativeSet-enter", "count", n));
+   if (env->GetArrayLength(lonsArray) != n || env->GetArrayLength(kindsArray) != n) { LOG(LINFO, ("CB6-CONVENIENCE-DIAG nativeSet-return", "reason", "array-length-mismatch")); return; }
++  // JNI submission sequence only; not a renderer generation or presentation acknowledgement.
++  static uint64_t cb6SubmissionSequence = 0;
++  auto const cb6Submission = ++cb6SubmissionSequence;
++  LOG(LINFO, ("CB6Perf facility_submit", cb6Submission, "count", n, "snapshot", snapshot));
+@@ -1086,2 +1090,3 @@
+     shopMarks.clear();
+     session.SetIsVisible(UserMark::Type::CONVENIENCE, true);
++    LOG(LINFO, ("CB6Perf facility_clear_requested", cb6Submission));
+@@ -1128,3 +1133,5 @@
+     session.SetIsVisible(UserMark::Type::CONVENIENCE, true);
+     LOG(LINFO, ("CB6-CONVENIENCE-DIAG append-only", "added", added,
+                 "kept", kept, "total", shopMarks.size()));
++    LOG(LINFO, ("CB6Perf facility_edit_requested", cb6Submission,
++                "added", added, "kept", kept, "total", shopMarks.size()));
