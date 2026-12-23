@@ -1,0 +1,67 @@
+--- MwmActivity.java
++++ MwmActivity.java
+@@ -244,15 +244,19 @@
+         {
+           try
+           {
++            final long facilityQueryStart = System.nanoTime();
+             final app.organicmaps.cb6.facilities.SQLiteFacilityRepository.Marks marks =
+                 app.organicmaps.cb6.facilities.SQLiteFacilityRepository.query(
+                     g09Db, Math.max(-90.0, lat - 0.04), Math.min(90.0, lat + 0.04),
+                     Math.max(-180.0, lon - 0.06), Math.min(180.0, lon + 0.06));
++            android.util.Log.i("CB6Perf", "facility_sqlite ns=" + (System.nanoTime()-facilityQueryStart));
+             mCb6ConvenienceHandler.post(() ->
+             {
+               if (mCb6ConveniencePaused || generation != mCb6ConvenienceGeneration.get() ||
+                   !cb6ConvenienceRenderingActive()) return;
++              final long syncStart = System.nanoTime();
+               Framework.nativeSyncCb6ConvenienceMarks(marks.lats, marks.lons, marks.kinds);
++              android.util.Log.i("CB6Perf", "facility_sync_jni ns=" + (System.nanoTime()-syncStart));
+               if (marks.lats.length > 0) cb6ConvenienceRememberCovered(lat, lon, scale);
+             });
+           }
+@@ -273,7 +277,9 @@
+     }
+     // JNI DataSource collection remains on main thread pending thread-safety proof.
+     // The 500m overlap margin is required for safe viewport coverage reuse.
++    final long collectStart = System.nanoTime();
+     final double[][] cb6 = Framework.nativeCb6CollectConvenienceMarks(lat, lon, 3500, scale);
++    android.util.Log.i("CB6Perf", "facility_mwm ns=" + (System.nanoTime()-collectStart));
+     if (cb6 == null || cb6.length != 3 || cb6[0] == null || cb6[1] == null || cb6[2] == null)
+       return;
+     final int n = Math.min(cb6[0].length, Math.min(cb6[1].length, cb6[2].length));
+@@ -289,7 +295,9 @@
+         {
+           if (mCb6ConveniencePaused || generation != mCb6ConvenienceGeneration.get() ||
+               !cb6ConvenienceRenderingActive()) return;
++          final long setStart = System.nanoTime();
+           Framework.nativeSetCb6ConvenienceMarks(lats, lons, kinds);
++          android.util.Log.i("CB6Perf", "facility_set_jni ns=" + (System.nanoTime()-setStart));
+           // Empty MWM results may be transient: do not cache them as coverage.
+           if (n > 0)
+             cb6ConvenienceRememberCovered(lat, lon, scale);
+--- Cb6LiteRtController.java
++++ Cb6LiteRtController.java
+@@ -89,7 +89,9 @@
+    List<Cb6SearchEngine.Result> rows;
+    String error = null;
+    try {
++    long searchStart = System.nanoTime();
+     rows = search(query, origin, stop);
++    android.util.Log.i("CB6Perf", "facility_search ns=" + (System.nanoTime()-searchStart));
+    } catch(Exception | LinkageError e) {
+     rows = Collections.emptyList();
+     String reason = e.getLocalizedMessage();
+@@ -98,7 +100,11 @@
+    final List<Cb6SearchEngine.Result> result = rows;
+    final String status = error;
+    ui.post(() -> {
+-    if(!closed && generation==ticket && !stop.isCanceled()) callback.done(result, status);
++    if(!closed && generation==ticket && !stop.isCanceled()) {
++     long callbackStart = System.nanoTime();
++     callback.done(result, status);
++     android.util.Log.i("CB6Perf", "search_ui_callback ns=" + (System.nanoTime()-callbackStart));
++    }
+    });
+   });
+  }
