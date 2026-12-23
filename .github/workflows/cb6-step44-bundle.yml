@@ -1,0 +1,34 @@
+name: CB6 Step44 saved source and dependency bundle
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: ['.github/workflows/cb6-step44-bundle.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Connect saved source and Maven dependency binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p bundle/source bundle/dependencies
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17643167090/zip" > java.zip
+          echo '7cea9e53f46c7c649226903341e3a8f873d949f9ea52b61c44f9feb74257ef1a  java.zip' | sha256sum -c -
+          unzip -q java.zip -d bundle/source
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17630925574/zip" > maven.zip
+          echo 'f94188e7c90f59b75306732a0b320aa32f65633076fa33d67a3320018051078d  maven.zip' | sha256sum -c -
+          unzip -q maven.zip -d bundle/dependencies
+          find bundle -type f | sort
+          test -n "$(find bundle/dependencies -name maven-binaries.tar.gz -type f)"
+          test -n "$(find bundle/source -name MwmActivity.java -type f)"
+          printf '%s\n' 'Partial bundle: Step37/38 product assets not recovered; not build-ready.' > bundle/STATUS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP44_SOURCE_DEPENDENCY_BUNDLE_PARTIAL
+          path: bundle/
+          compression-level: 0
+          if-no-files-found: error
