@@ -1,0 +1,53 @@
+name: CB6 Step45 integrate saved product source
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: ['.github/workflows/cb6-step45-integrate.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  integrate:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Apply saved Java delta to saved product source and connect dependencies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17644103769/zip" > bundle.zip
+          echo '03cd5604e620a433c599481965197c9e6db1d804b685301b4e0e0ba79577d119  bundle.zip' | sha256sum -c -
+          unzip -q bundle.zip -d bundle
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17576747703/zip" > source.zip
+          unzip -q source.zip -d original
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile,hashlib,json,shutil
+          archives=list(Path("original").rglob("CB6_STEP35_PRODUCT_SOURCE_DB_EXCLUDED.zip"))
+          assert len(archives)==1
+          out=Path("product");out.mkdir()
+          with zipfile.ZipFile(archives[0]) as z:
+              for i in z.infolist():
+                  p=Path(i.filename)
+                  assert not p.is_absolute() and ".." not in p.parts
+                  assert p.suffix.lower() not in {".jks",".keystore",".pem",".p12",".key"}
+              z.extractall(out)
+          rows=[]
+          for name in ("MwmActivity.java","Cb6Engine.java","Cb6Runtime.java"):
+              candidates=list(Path("bundle/source/comaps").rglob(name))
+              assert len(candidates)==1
+              src=candidates[0]
+              dst=out/src.relative_to("bundle/source")
+              assert dst.is_file()
+              before=hashlib.sha256(dst.read_bytes()).hexdigest()
+              shutil.copy2(src,dst)
+              rows.append({"path":str(dst),"before":before,"after":hashlib.sha256(dst.read_bytes()).hexdigest()})
+          shutil.copytree("bundle/dependencies",out/"saved-maven-dependencies")
+          (out/"integration.json").write_text(json.dumps({"files":rows,"step37_38":"not recovered","build_ready":False},indent=2))
+          print(json.dumps(rows))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP45_PRODUCT_SOURCE_AND_DEPENDENCIES_PARTIAL
+          path: product/
+          if-no-files-found: error
