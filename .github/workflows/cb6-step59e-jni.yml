@@ -1,0 +1,39 @@
+name: CB6 Step59E JNI timing delta
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: ['.github/workflows/cb6-step59e-jni.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  delta:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Recover saved source and add JNI timing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17695836407/zip" > delta.zip
+          echo 'c3da4ba40afddcca1e05703317683e694ba33e1339f5c8ac783b03f46753313b  delta.zip' | sha256sum -c -
+          unzip -q delta.zip -d evidence
+          python3 - <<'PY'
+          from pathlib import Path
+          import difflib
+          p=Path("evidence/MwmActivity.java")
+          s=p.read_text()
+          a="return app.organicmaps.sdk.Framework.nativeCb6MatchGeometry(shape, policy, route.index, true);"
+          b="if(!app.organicmaps.sdk.Framework.nativeCb6Import(snapshot.get(0).packet,\n        snapshot.size()>1?snapshot.get(1).packet:null,\n        snapshot.size()>2?snapshot.get(2).packet:null,pick,preferred))return false;"
+          assert s.count(a)==s.count(b)==1
+          n=s.replace(a,"{ long start=System.nanoTime(); try { "+a+" } finally { android.util.Log.i(\"CB6Perf\",\"jni_match ns=\"+(System.nanoTime()-start)); } }")
+          n=n.replace(b,"long cb6ImportStart=System.nanoTime();\n    try { "+b+" } finally { android.util.Log.i(\"CB6Perf\",\"jni_import ns=\"+(System.nanoTime()-cb6ImportStart)); }")
+          p.write_text(n)
+          Path("evidence/jni-timing.patch").write_text("".join(difflib.unified_diff(s.splitlines(True),n.splitlines(True),fromfile="MwmActivity.java",tofile="MwmActivity.java")))
+          print("JNI_TIMING_DELTA_SAVED")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP59E_JNI_DELTA
+          path: evidence/
