@@ -24,7 +24,7 @@ jobs:
           python3 - <<'PY'
           import zipfile,hashlib,pathlib
           z=zipfile.ZipFile("transfer.zip")
-          names=[n for n in z.namelist() if n.endswith("CB6_ARM64_Runtime_50466133612.zip")]
+          names=[n for n in z.namelist() if n=="runtime.zip"]
           assert len(names)==1,names
           b=z.read(names[0])
           assert hashlib.sha256(b).hexdigest()=="22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05"
