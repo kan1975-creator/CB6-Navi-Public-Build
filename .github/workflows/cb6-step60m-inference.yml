@@ -11,6 +11,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 619e2ba9dec577a2f745a8af07f7039c5d745b7b
+          path: handoff
+          persist-credentials: false
+          sparse-checkout: build-support/e230-102/litert-offline
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
@@ -41,9 +47,7 @@ jobs:
           test "$(wc -l < evidence/targets.txt)" -eq 1
           SOURCEPATH=$(find product -type d -path '*/src/main/java' | paste -sd:)
           mkdir -p deps
-          for n in litert-1.4.2.aar litert-api-1.4.2.aar; do
-            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/build-support/e230-102/litert-offline/$n?ref=619e2ba9dec577a2f745a8af07f7039c5d745b7b" > "deps/$n"
-          done
+          cp handoff/build-support/e230-102/litert-offline/litert{,-api}-1.4.2.aar deps/
           echo '9b02cdf9db0a698b341b59e75c54ab8221d6304577cc43830d01024caf1fca74  deps/litert-1.4.2.aar' | sha256sum -c -
           echo '66c2ba8086bd5cbf89bec2bd81c3de6c1a852312829cd55bc30c9dd26ffa357c  deps/litert-api-1.4.2.aar' | sha256sum -c -
           for n in deps/*.aar; do unzip -p "$n" classes.jar > "${n%.aar}.jar"; done
