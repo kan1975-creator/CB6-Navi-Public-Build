@@ -1,0 +1,75 @@
+name: CB6 Step60U E62 audit input
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: [.github/workflows/cb6-step60u-e62.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore existing runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p evidence runtime
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip" > transfer.zip
+          unzip -p transfer.zip runtime.zip > runtime.zip
+          echo '22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05  runtime.zip' | sha256sum -c -
+          unzip -q runtime.zip -d runtime
+          python3 - <<'PY'
+          import pathlib,json
+          root=next(pathlib.Path('runtime').rglob('config.template.json')).parent
+          cfg=json.loads((root/'config.template.json').read_text().replace('__CB6_PRIVATE__','/graph'))
+          tiles=list(root.rglob('*.gph'))
+          assert len(tiles)==414
+          cfg['mjolnir']['tile_dir']='/graph/tiles'
+          cfg['mjolnir'].pop('tile_extract',None)
+          cfg['mjolnir']['concurrency']=1
+          pathlib.Path('evidence/config.json').write_text(json.dumps(cfg))
+          pathlib.Path('evidence/request.json').write_bytes((root/'request.json').read_bytes())
+          pathlib.Path('evidence/policy.json').write_bytes((root/'policy.json').read_bytes())
+          pathlib.Path('graph-root.txt').write_text(str(root.resolve()))
+          PY
+      - name: Measure pinned host
+        run: |
+          image=ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43
+          docker pull "$image"
+          docker run -d --name cb6 --cpus=1 -p 127.0.0.1:8002:8002 -v "$(cat graph-root.txt):/graph:ro" -v "$PWD/evidence:/evidence:ro" --entrypoint valhalla_service "$image" /evidence/config.json 1
+          trap 'docker logs cb6 > evidence/service.log 2>&1; docker rm -f cb6 >/dev/null' EXIT
+          python3 - <<'PY'
+          import urllib.request,time,json,pathlib
+          p=pathlib.Path('evidence')
+          start=time.monotonic()
+          for i in range(60):
+              try:
+                  urllib.request.urlopen('http://127.0.0.1:8002/status',timeout=2).read()
+                  break
+              except Exception:
+                  time.sleep(1)
+          else:
+              raise RuntimeError('service not ready')
+          payload=json.loads((p/'request.json').read_text())
+          payload['locations']=[{'lat':43.8069,'lon':142.0418},{'lat':43.9410,'lon':141.6368}]
+          payload['costing_options']['auto']['use_highways']=1
+          payload['alternates']=2
+          def call(endpoint,body):
+              req=urllib.request.Request('http://127.0.0.1:8002/'+endpoint,data=json.dumps(body).encode(),headers={'Content-Type':'application/json'})
+              with urllib.request.urlopen(req,timeout=120) as r:return json.load(r)
+          response=call('route',payload)
+          (p/'effective-request.json').write_text(json.dumps(payload))
+          (p/'route-response.json').write_text(json.dumps(response))
+          for i,trip in enumerate([response['trip']]+[x['trip'] for x in response.get('alternates',[])]):
+              trace=call('trace_attributes',{'costing':'auto','shape_match':'edge_walk','encoded_polyline':trip['legs'][0]['shape'],'filters':{'action':'include','attributes':['edge.id','edge.length','edge.toll','edge.use','edge.road_class','edge.names']}})
+              assert 'edges' in trace and not trace.get('alternate_paths')
+              (p/f'trace-{i}.json').write_text(json.dumps(trace))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_STEP60U_E62
+          path: evidence/
