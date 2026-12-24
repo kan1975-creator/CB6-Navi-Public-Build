@@ -1,0 +1,200 @@
+--- a/android/app/src/main/java/app/organicmaps/Cb6Runtime.java
++++ b/android/app/src/main/java/app/organicmaps/Cb6Runtime.java
+@@ -11,14 +11,16 @@
+   private static final String SHA="22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05";
+   private static final String MANIFEST="536f103d442544ecc46e9888130446689c019adf075ddad9ae106d07c144f66f";
+   static final String FARE_ASSET="cb6_fare_policy_50466133612_v2.json";
+-  private static final String FARE_SHA="2e7e33496f3ec0311c660f0ad0682cae2d736021c7a4bed9803f95a8307927cb";
++  private static final String FARE_SHA="dfd8d14d2ca9d26292a9c6c04b28f4c2c23947e1c916ac3486296cceef5327ea";
++  private static final String PREVIOUS_FARE_SHA="2e7e33496f3ec0311c660f0ad0682cae2d736021c7a4bed9803f95a8307927cb";
+   private static File ready;
+   // Install the signed APK's verified fare revision alongside (not over) the old original.
+   static synchronized void installFarePolicy(File dir, InputStream source)throws Exception {
+     File target=new File(dir,FARE_ASSET);
+     if(target.isFile()) {
+-      if(!FARE_SHA.equals(hash(target)))throw new IOException("Untrusted fare revision");
+-      return;
++      String existing=hash(target);
++      if(FARE_SHA.equals(existing))return;
++      if(!PREVIOUS_FARE_SHA.equals(existing))throw new IOException("Untrusted fare revision");
+     }
+     if(source==null)throw new IOException("Missing fare revision");
+     File tmp=File.createTempFile("cb6-fare-", ".tmp",dir);
+@@ -31,7 +33,7 @@
+         }
+       }
+       if(!FARE_SHA.equals(hash(tmp)))throw new IOException("Untrusted fare revision");
+-      Files.move(tmp.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE);
++      Files.move(tmp.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+     }finally{tmp.delete();}
+   }
+   static String readFarePolicy(File dir)throws Exception {
+diff --git a/libs/map/cb6_import.hpp b/libs/map/cb6_import.hpp
+--- a/libs/map/cb6_import.hpp
++++ b/libs/map/cb6_import.hpp
+@@ -68,15 +68,14 @@
+     default:return D::None;
+   }
+ }
+-inline std::shared_ptr<routing::Route> build(std::string const & raw,routing::Route const & current,size_t slot){
++inline std::shared_ptr<routing::Route> build(std::string const & raw,m2::PointD const & start,m2::PointD const & finish,std::string const & routerId,uint64_t routeId,size_t slot){
+   using namespace routing;
+   Frame f;
+   if(!f.read(raw))return {};
+   auto const & pts=f.points;
+-  auto const & base=current.GetPoly().GetPoints();
+-  if(base.size()<2 || mercator::DistanceOnEarth(pts.front(),base.front())>100 ||
+-     mercator::DistanceOnEarth(pts.back(),base.back())>100)return {};
+-  auto route=std::make_shared<Route>(current.GetRouterId(),current.GetCb6RouteId());
++  if(mercator::DistanceOnEarth(pts.front(),start)>100 ||
++     mercator::DistanceOnEarth(pts.back(),finish)>100)return {};
++  auto route=std::make_shared<Route>(routerId,routeId);
+   route->SetGeometry(pts.begin(),pts.end());
+   auto junction=[](m2::PointD const & p){return geometry::PointWithAltitude(p,geometry::kDefaultAltitudeMeters);};
+   route->SetSubroteAttrs(std::vector<Route::SubrouteAttrs>{
+diff --git a/libs/map/routing_manager.cpp b/libs/map/routing_manager.cpp
+--- a/libs/map/routing_manager.cpp
++++ b/libs/map/routing_manager.cpp
+@@ -1006,7 +1006,9 @@
+   if(!current || !current->IsValid() || current->GetSubrouteCount()!=1)return false;
+   std::vector<std::shared_ptr<routing::Route>> routes;
+   for(auto const & packet:packets){
+-    auto r=cb6import::build(packet,*current,routes.size());
++    auto const & base=current->GetPoly().GetPoints();
++    if(base.size()<2)return false;
++    auto r=cb6import::build(packet,base.front(),base.back(),current->GetRouterId(),current->GetCb6RouteId(),routes.size());
+     if(!r || !r->IsValid())return false;
+     for(auto const & other:routes)if(other->GetPoly().GetPoints()==r->GetPoly().GetPoints())return false;
+     routes.push_back(std::move(r));
+diff --git a/libs/routing/routing_session.hpp b/libs/routing/routing_session.hpp
+--- a/libs/routing/routing_session.hpp
++++ b/libs/routing/routing_session.hpp
+@@ -206,6 +206,7 @@
+     void operator()(std::shared_ptr<Route> const & route, RouterResultCode e);
+   };
+ 
++  void PrepareRouteBuild(Checkpoints const & checkpoints);
+   void AssignRoute(std::shared_ptr<Route> const & route, RouterResultCode e);
+   /// RemoveRoute() removes m_route and resets route attributes (m_lastDistance, m_moveAwayCounter).
+   void RemoveRoute();
+diff --git a/libs/routing/routing_session.cpp b/libs/routing/routing_session.cpp
+--- a/libs/routing/routing_session.cpp
++++ b/libs/routing/routing_session.cpp
+@@ -76,7 +76,7 @@
+   m_router = std::make_unique<AsyncRouter>(pointCheckCallback);
+ }
+ 
+-void RoutingSession::BuildRoute(Checkpoints const & checkpoints, uint32_t timeoutSec)
++void RoutingSession::PrepareRouteBuild(Checkpoints const & checkpoints)
+ {
+   CHECK_THREAD_CHECKER(m_threadChecker, ());
+   CHECK(m_router, ());
+@@ -87,7 +87,11 @@
+   m_isFollowing = false;
+   m_routingRebuildCount = -1;  // -1 for the first rebuild.
+   m_routingRebuildAnnounceCount = 0;
+-
++}
++
++void RoutingSession::BuildRoute(Checkpoints const & checkpoints, uint32_t timeoutSec)
++{
++  PrepareRouteBuild(checkpoints);
+   RebuildRoute(checkpoints.GetStart(), m_buildReadyCallback, m_needMoreMapsCallback, m_removeRouteCallback, timeoutSec,
+                SessionState::RouteBuilding, false /* adjust */);
+ }
+--- a/android/app/src/main/java/app/organicmaps/MwmActivity.java
++++ b/android/app/src/main/java/app/organicmaps/MwmActivity.java
+@@ -2009,7 +2009,13 @@
+   public void onStartRouteBuilding()
+   {
+     mValhallaChoices.begin(false);
++    mCb6EarlyResult = null;
+     clearCb6ChoicePanel();
++    final long generation = cb6RouteGeneration();
++    new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
++      if (generation == cb6RouteGeneration() && RoutingController.get().isBuilding())
++        cb6RequestMobile();
++    });
+     if (mRoutingPlanInplaceController == null)
+       return;
+ 
+@@ -2110,6 +2116,14 @@
+   {
+     if (token!=cb6RouteGeneration() || isDestroyed() || isFinishing() ||
+         selectionVersion!=app.organicmaps.sdk.Framework.nativeCb6SelectionVersion()) return false;
++    if (!RoutingController.get().isPlanning()) return false;
++    if (RoutingController.get().isBuilding()) {
++      mCb6EarlyResult = result;
++      mCb6EarlyGeneration = token;
++      mCb6EarlySelection = selectionVersion;
++      return true;
++    }
++    if (!RoutingController.get().isBuilt()) return false;
+     return cb6BindValhalla(token,result);
+   }
+ 
+@@ -2291,6 +2305,8 @@
+         catch(RuntimeException e){mCb6RuntimeImportPending=false;android.widget.Toast.makeText(this,"ファイル選択を開けませんでした。",android.widget.Toast.LENGTH_LONG).show();}
+       }).show();
+   }
++  private java.util.List<Cb6ValhallaChoices.Route> mCb6EarlyResult;
++  private long mCb6EarlyGeneration, mCb6EarlySelection;
+   private long mCb6RequestedGeneration = -1;
+   private static final java.util.concurrent.ExecutorService sCb6RouteWorker =
+       new java.util.concurrent.ThreadPoolExecutor(1, 1, 15L, java.util.concurrent.TimeUnit.SECONDS,
+@@ -2298,6 +2314,7 @@
+ 
+   private void cb6RequestMobile()
+   {
++    if (!RoutingController.get().isVehicleRouterType() || !RoutingController.get().isPlanning()) return;
+     final long generation = cb6RouteGeneration();
+     if (mCb6RequestedGeneration == generation || mValhallaChoices.ready()) return;
+     final java.io.File dir = new java.io.File(getFilesDir(), "cb6-vh-50466133612");
+@@ -2351,6 +2368,12 @@
+ 
+     closeSearchToolbar(true, true);
+     showCb6ChoicePanel();
++    if (mCb6EarlyResult != null) {
++      java.util.List<Cb6ValhallaChoices.Route> result = mCb6EarlyResult;
++      mCb6EarlyResult = null;
++      if (cb6AcceptPending(mCb6EarlyGeneration, mCb6EarlySelection, result)) return;
++      mCb6RequestedGeneration = -1;
++    }
+     cb6RequestMobile();
+   }
+ 
+--- a/android/app/src/main/java/app/organicmaps/MwmActivity.java
++++ b/android/app/src/main/java/app/organicmaps/MwmActivity.java
+@@ -2327,7 +2327,7 @@
+         MwmActivity activity=owner.get();
+         if (activity!=null) activity.runOnUiThread(() -> activity.cb6AcceptPending(generation,selectionVersion,routes));
+       } catch (Exception | LinkageError failure) {
+-        android.util.Log.w("CB6Valhalla","Candidate rejected: "+failure.getClass().getSimpleName());
++        android.util.Log.w("CB6Valhalla","Candidate rejected: "+failure.getClass().getSimpleName(), failure);
+         MwmActivity activity=owner.get();
+         if(activity!=null)activity.runOnUiThread(() -> {
+           if(!activity.isDestroyed()&&!activity.isFinishing()&&
+--- a/android/app/src/main/java/app/organicmaps/Cb6Engine.java
++++ b/android/app/src/main/java/app/organicmaps/Cb6Engine.java
+@@ -65,6 +65,7 @@
+         throw interrupted;
+       } catch(Exception invalid){
+         if(Thread.currentThread().isInterrupted())throw invalid;
++        android.util.Log.w("CB6Valhalla", "Candidate audit failed", invalid);
+       }
+     }
+     if(accepted.size()<3) supplement(req,policy,backend,accepted);
+@@ -151,10 +152,11 @@
+             Candidate x=auditCandidate(trip,policy,backend);
+             if(distinct(x,accepted)&&distinct(x,candidates))candidates.add(x);
+           }catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw interrupted;}
+-          catch(Exception invalid){if(Thread.currentThread().isInterrupted())throw invalid;}
++          catch(Exception invalid){if(Thread.currentThread().isInterrupted())throw invalid;
++        android.util.Log.w("CB6Valhalla", "Candidate audit failed", invalid);}
+         }
+       }catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw interrupted;}
+-      catch(Exception unavailable){if(Thread.currentThread().isInterrupted())throw unavailable;}
++      catch(Exception unavailable){if(Thread.currentThread().isInterrupted())throw unavailable; android.util.Log.w("CB6Valhalla", "Supplement failed", unavailable);}
+       while(accepted.size()<3&&!candidates.isEmpty()){
+         candidates.sort((x,y)->{
+           int score=Integer.compare(missingModeScore(y,accepted),missingModeScore(x,accepted));
