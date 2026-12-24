@@ -122,6 +122,20 @@ jobs:
           PY
           git -C fixed apply --include='*.hpp' ../evidence/F19G-JNI-062.patch
           python3 - <<'PY'
+          from pathlib import Path
+          p=Path('fixed/libs/map/routing_manager.hpp')
+          s=p.read_text()
+          a='  bool SelectCb6Choice(size_t index, int policy);'
+          b='  uint64_t m_cb6SelectionVersion'
+          assert s.count(a)==1 and s.count(b)==1
+          s=s.replace(a,a+'\n  bool CanFollowCb6Mobile() const;\n  bool ConsumeCb6MobileReplan() { return m_cb6MobileReplanPending.exchange(false); }',1)
+          s=s.replace(b,'  bool m_cb6MobileImported = false;\n  std::atomic<bool> m_cb6MobileReplanPending{false};\n'+b,1)
+          if '#include <atomic>' not in s:
+              s=s.replace('#pragma once','#pragma once\n#include <atomic>',1)
+          p.write_text(s)
+          Path('evidence/routing_manager.hpp').write_text(s)
+          PY
+          python3 - <<'PY'
           import zipfile,io,pathlib
           with zipfile.ZipFile('transfer.zip') as z:
               with zipfile.ZipFile(io.BytesIO(z.read('source.zip'))) as src:
