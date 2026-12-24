@@ -20,6 +20,34 @@ jobs:
           mkdir -p evidence
           git clone --filter=blob:none --no-checkout https://github.com/CoMaps/comaps.git fixed
           git -C fixed checkout 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git init handoff-native
+          git -C handoff-native remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git -C handoff-native config core.sparseCheckout true
+          printf '/build-support/e230-102/handoff.zip.part*\n/build-support/e230-102/manifest.json\n/build-support/e230-102/stage681/assets/stage307_to_candidate.patch\n' > handoff-native/.git/info/sparse-checkout
+          git -C handoff-native fetch --depth=1 origin 619e2ba9dec577a2f745a8af07f7039c5d745b7b
+          git -C handoff-native checkout FETCH_HEAD
+          python3 - <<'PY'
+          import pathlib, hashlib, json, zipfile, io, subprocess
+          p=pathlib.Path('handoff-native/build-support/e230-102')
+          m=json.loads((p/'manifest.json').read_text())
+          parts=[]
+          for x in m['parts']:
+              b=(p/x['name']).read_bytes()
+              assert len(b)==x['bytes'] and hashlib.sha256(b).hexdigest()==x['sha256']
+              parts.append(b)
+          b=b''.join(parts)
+          assert len(b)==m['bytes'] and hashlib.sha256(b).hexdigest()==m['sha256']
+          with zipfile.ZipFile(io.BytesIO(b)) as z:
+              with zipfile.ZipFile(io.BytesIO(z.read('source/CB6_E230_IMPLEMENTED_APK_UNGENERATED.zip'))) as src:
+                  patch=src.read('SOURCE_FROM_FIXED_COMAPS.patch')
+          pathlib.Path('evidence/signal-original.patch').write_bytes(patch)
+          subprocess.run(['git','-C','fixed','apply','--include=libs/map/*','--include=android/sdk/src/main/cpp/app/organicmaps/sdk/*.inc','../evidence/signal-original.patch'],check=True)
+          patch=p/'stage681/assets/stage307_to_candidate.patch'
+          assert hashlib.sha256(patch.read_bytes()).hexdigest()=='407aaceb2746f00b53668014b963a546837f7fac9ad7a234d86958d996d092ca'
+          subprocess.run(['git','-C','fixed','apply',str(patch.resolve())],check=True)
+          assert hashlib.sha256(pathlib.Path('fixed/libs/map/cb6_signal_mark.hpp').read_bytes()).hexdigest()=='6321a3a36cd613652d64a35244da2b5dd6d3f6b86b749eb9273922726047f783'
+          print('PASS original signal source and E681 delta')
+          PY
           gh api repos/$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip > transfer.zip
           python3 - <<'PY'
           import zipfile,io,pathlib
