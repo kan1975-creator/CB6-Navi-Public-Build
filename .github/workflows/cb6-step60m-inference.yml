@@ -1,0 +1,82 @@
+name: CB6 Step60M inference limited compile
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: ['.github/workflows/cb6-step60m-inference.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  java:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Apply registered patches and compile changed Java only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence product
+          gh api /repos/${GITHUB_REPOSITORY}/actions/artifacts/17682416161/zip > "$RUNNER_TEMP/product.zip"
+          python3 - <<'PY' | tee evidence/source.log
+          import zipfile,pathlib
+          with zipfile.ZipFile(__import__('os').environ['RUNNER_TEMP']+'/product.zip') as z:
+              for n in z.namelist():
+                  if n.startswith('comaps/android/') and n.endswith('.java'):
+                      p=pathlib.Path('product')/n.removeprefix('comaps/')
+                      p.parent.mkdir(parents=True,exist_ok=True)
+                      p.write_bytes(z.read(n))
+              print('Java sources',len(list(pathlib.Path('product').rglob('*.java'))))
+          PY
+          for p in Step60M_inference.patch; do
+            git -C product apply --check "../build-support/step60/$p"
+            git -C product apply "../build-support/step60/$p"
+          done
+          sdkmanager 'platforms;android-36'
+          find product -name Cb6LiteRtSearch.java > evidence/targets.txt
+          test "$(wc -l < evidence/targets.txt)" -eq 1
+          SOURCEPATH=$(find product -type d -path '*/src/main/java' | paste -sd:)
+          gh api /repos/${GITHUB_REPOSITORY}/actions/artifacts/17630925574/zip > "$RUNNER_TEMP/maven.zip"
+          mkdir -p deps
+          unzip -q "$RUNNER_TEMP/maven.zip" -d deps
+          python3 - <<'PY'
+          import pathlib,zipfile
+          for i,p in enumerate(pathlib.Path('deps').rglob('*.aar')):
+              with zipfile.ZipFile(p) as z:
+                  if 'classes.jar' in z.namelist():
+                      pathlib.Path(f'deps/aar-{i}.jar').write_bytes(z.read('classes.jar'))
+          PY
+          python3 - <<'PY' | tee evidence/dependencies.log
+          import pathlib,zipfile,io
+          root=pathlib.Path('deps')
+          for p in list(root.rglob('*')):
+              if not p.is_file(): continue
+              print(p)
+              if p.name.endswith(('.tar.gz','.tgz','.tar')):
+                  import tarfile
+                  with tarfile.open(p) as t:
+                      for i,m in enumerate(t):
+                          if m.isfile() and m.name.endswith(('.aar','.jar')):
+                              (root/f'nested-{p.name}-{i}{pathlib.Path(m.name).suffix}').write_bytes(t.extractfile(m).read())
+              elif p.suffix=='.zip':
+                  with zipfile.ZipFile(p) as z:
+                      for i,n in enumerate(z.namelist()):
+                          if n.endswith(('.aar','.jar')):
+                              (root/f'nested-{p.name}-{i}{pathlib.Path(n).suffix}').write_bytes(z.read(n))
+          for i,p in enumerate(root.rglob('*.aar')):
+              with zipfile.ZipFile(p) as z:
+                  if 'classes.jar' in z.namelist():
+                      (root/f'expanded-{i}.jar').write_bytes(z.read('classes.jar'))
+          PY
+          DEPS=$(find deps -name '*.jar' | paste -sd:)
+          test -n "$DEPS"
+          javac -encoding UTF-8 -cp "$ANDROID_HOME/platforms/android-36/android.jar:$DEPS" -sourcepath "$SOURCEPATH" -d classes @evidence/targets.txt 2>&1 | tee evidence/compile.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_STEP60M_INFERENCE_CHECK
+          path: evidence/
