@@ -106,6 +106,20 @@ jobs:
           done
           gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/build-support/valhalla-mobile-062/F19G-JNI-062.patch?ref=01731f8c165567f32132f96f63bc9bc5d8689278" > evidence/F19G-JNI-062.patch
           echo '19588b3e51fb90da705e23786c110aa1e0a7005c59718b2105eb7f3dfba9fb7d  evidence/F19G-JNI-062.patch' | sha256sum -c -
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/16855990594/zip > f19g.zip
+          echo '351557ff335e46e5cee1817a6ab6f8c0430401aca61b37910bf2e101bdacca51  f19g.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import zipfile,io,pathlib,hashlib,json
+          with zipfile.ZipFile('f19g.zip') as z:
+              b=z.read('F19G_PRODUCT_CHANGED_SOURCE.zip')
+              assert hashlib.sha256(b).hexdigest()==json.loads(z.read('APK_RESULT.json'))['F19C_source_sha256']
+              with zipfile.ZipFile(io.BytesIO(b)) as src:
+                  assert len(src.namelist())==14
+                  for n in src.namelist():
+                      if n.endswith('.hpp'):
+                          p=pathlib.Path('fixed',n)
+                          p.write_bytes(src.read(n))
+          PY
           git -C fixed apply --include='*.hpp' ../evidence/F19G-JNI-062.patch
           python3 - <<'PY'
           import zipfile,io,pathlib
@@ -118,7 +132,6 @@ jobs:
                           p.write_bytes(src.read(n))
                   pathlib.Path('evidence/fare.patch').write_bytes(src.read('CB6_062_FARE_CHOICES_ISOLATED.patch'))
           PY
-          git -C fixed apply --include='*.hpp' --exclude='libs/routing/routing_session.hpp' ../evidence/fare.patch
           python3 - <<'PY'
           from pathlib import Path
           # Exact declaration changes from G09 viewport and JARTIC apply_camera.py.
