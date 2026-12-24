@@ -50,6 +50,28 @@ jobs:
                   if 'classes.jar' in z.namelist():
                       pathlib.Path(f'deps/aar-{i}.jar').write_bytes(z.read('classes.jar'))
           PY
+          python3 - <<'PY' | tee evidence/dependencies.log
+          import pathlib,zipfile,io
+          root=pathlib.Path('deps')
+          for p in list(root.rglob('*')):
+              if not p.is_file(): continue
+              print(p)
+              if p.name.endswith(('.tar.gz','.tgz','.tar')):
+                  import tarfile
+                  with tarfile.open(p) as t:
+                      for i,m in enumerate(t):
+                          if m.isfile() and m.name.endswith(('.aar','.jar')):
+                              (root/f'nested-{p.name}-{i}{pathlib.Path(m.name).suffix}').write_bytes(t.extractfile(m).read())
+              elif p.suffix=='.zip':
+                  with zipfile.ZipFile(p) as z:
+                      for i,n in enumerate(z.namelist()):
+                          if n.endswith(('.aar','.jar')):
+                              (root/f'nested-{p.name}-{i}{pathlib.Path(n).suffix}').write_bytes(z.read(n))
+          for i,p in enumerate(root.rglob('*.aar')):
+              with zipfile.ZipFile(p) as z:
+                  if 'classes.jar' in z.namelist():
+                      (root/f'expanded-{i}.jar').write_bytes(z.read('classes.jar'))
+          PY
           DEPS=$(find deps -name '*.jar' | paste -sd:)
           test -n "$DEPS"
           javac -encoding UTF-8 -cp "$ANDROID_HOME/platforms/android-36/android.jar:$DEPS" -sourcepath "$SOURCEPATH" -d classes @evidence/targets.txt 2>&1 | tee evidence/compile.log
