@@ -1,0 +1,24 @@
+{
+  "scope": "limited compilation only; no full link or device test",
+  "patch_commit": "98eb72cd4b71f4aad4b83cb5d5fa6f4c16413e65",
+  "native": {
+    "run": 51621049445,
+    "artifact": 17782088217,
+    "units": 5,
+    "result": "PASS",
+    "run_conclusion": "failure in subsequent Java shell syntax"
+  },
+  "java": {
+    "run": 51622450680,
+    "artifact": 17782608062,
+    "units": 4,
+    "result": "PASS",
+    "sha256": "c327701bc29d204e66a6cde8c8918f5f6183e5cc31ca2f206afbe298f1eb028a"
+  },
+  "model": {
+    "run": 51620718199,
+    "artifact": 17782646167,
+    "scope": "Python host only"
+  },
+  "apk_generated": false
+}
