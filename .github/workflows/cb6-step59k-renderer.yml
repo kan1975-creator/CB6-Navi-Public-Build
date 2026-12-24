@@ -67,7 +67,11 @@ jobs:
           fixed/.venv/bin/python3 -m pip install protobuf==3.20.3
           fixed/.venv/bin/python3 -c 'import google.protobuf; print(google.protobuf.__version__)' | tee evidence/python-protobuf.log
           (cd fixed; source .venv/bin/activate; ./tools/unix/generate_json_strings.sh; ./tools/unix/generate_desktop_ui_strings.sh; test -s libs/platform/localized_types_map.cpp) 2>&1 | tee evidence/generated-source.log
-          cmake -S fixed -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_BUILD_TYPE=Release -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DCMAKE_UNITY_BUILD=OFF -DUSE_PCH=OFF 2>&1 | tee evidence/configure.log
+          if [ ! -f fixed/3party/boost/boost/container_hash/hash.hpp ]; then
+            (cd fixed/3party/boost && ./bootstrap.sh && ./b2 headers) 2>&1 | tee evidence/boost-headers.log
+          fi
+          test -f fixed/3party/boost/boost/container_hash/hash.hpp
+          cmake -S fixed -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG=-g0 -DCMAKE_C_FLAGS_DEBUG=-g0 -DUSE_CCACHE=OFF -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DCMAKE_UNITY_BUILD=OFF -DUSE_PCH=OFF 2>&1 | tee evidence/configure.log
           python3 - <<'PY' 2>&1 | tee evidence/compile.log
           import json, subprocess
           from pathlib import Path
