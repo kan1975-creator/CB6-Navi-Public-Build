@@ -33,7 +33,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Configure and compile renderer translation unit only
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Configure and compile JNI translation unit only
         shell: bash
         run: |
           set -euo pipefail
@@ -47,7 +50,7 @@ jobs:
             (cd fixed/3party/boost && ./bootstrap.sh && ./b2 headers) 2>&1 | tee evidence/boost-headers.log
           fi
           test -f fixed/3party/boost/boost/container_hash/hash.hpp
-          sdkmanager 'ndk;28.2.13676358'
+          sdkmanager 'ndk;28.2.13676358' 'cmake;3.22.1' 2>&1 | tee evidence/sdk.log
           cmake -S fixed -B build -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/28.2.13676358/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-23 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG=-g0 -DCMAKE_C_FLAGS_DEBUG=-g0 -DUSE_CCACHE=OFF -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DCMAKE_UNITY_BUILD=OFF -DUSE_PCH=OFF 2>&1 | tee evidence/configure.log
           python3 - <<'PY' 2>&1 | tee evidence/compile.log
           import json, subprocess
