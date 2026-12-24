@@ -46,7 +46,14 @@ jobs:
           PY
           git -C fixed diff --check
           git -C fixed diff > evidence/applied.patch
-          git -C fixed submodule update --init --recursive --depth 1
+          git -C fixed submodule init
+          git -C fixed config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C fixed config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C fixed config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C fixed config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C fixed submodule update --init --recursive --depth=1 --jobs=4 2>&1 | tee evidence/submodules.log
+          git -C fixed submodule status --recursive | tee evidence/submodule-status.txt
+          if grep -Eq '^[-+U]' evidence/submodule-status.txt; then exit 1; fi
       - name: Configure and compile renderer translation unit only
         shell: bash
         run: |
