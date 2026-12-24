@@ -1,0 +1,84 @@
+name: CB6 Step60E renderer allocation optimization
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: ['.github/workflows/cb6-step60e-render.yml']
+permissions:
+  contents: read
+jobs:
+  renderer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fixed source and patch check
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git clone --filter=blob:none --no-checkout https://github.com/CoMaps/comaps.git fixed
+          git -C fixed checkout 7113ccb5f086183f8884b2aa4e58c987466b6704
+          git -C fixed apply --check --exclude='android/*' ../build-support/step59n/Step59N_integrated.patch
+          git -C fixed apply --exclude='android/*' ../build-support/step59n/Step59N_integrated.patch
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('fixed/libs/drape_frontend/frontend_renderer.cpp')
+          s=p.read_text()
+          old='  std::set<kml::MarkId> cb6VisibleMarks;'
+          assert s.count(old)==1
+          s=s.replace(old,'  auto & cb6VisibleMarks = m_cb6ScratchVisibleMarks;\n  cb6VisibleMarks.clear();')
+          # Use a reusable vector for collection; retain ordered set semantics for reporting.
+          s=s.replace('cb6VisibleMarks.insert(h->GetOverlayID().m_markId);','cb6VisibleMarks.push_back(h->GetOverlayID().m_markId);')
+          s=s.replace('  if (m_renderInjectionHandler)\n','  if (m_renderInjectionHandler)\n',1)
+          anchor='  if (cb6FrameFacility && cb6FrameGeneration == m_cb6ObservedGeneration &&'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,'  std::sort(cb6VisibleMarks.begin(), cb6VisibleMarks.end());\n  cb6VisibleMarks.erase(std::unique(cb6VisibleMarks.begin(), cb6VisibleMarks.end()), cb6VisibleMarks.end());\n'+anchor)
+          s=s.replace('cb6VisibleMarks.count(id)','std::binary_search(cb6VisibleMarks.begin(), cb6VisibleMarks.end(), id)').replace('m_cb6LastVisibleMarks.count(id)','std::binary_search(m_cb6LastVisibleMarks.begin(), m_cb6LastVisibleMarks.end(), id)').replace('m_cb6LastVisibleMarks = std::move(cb6VisibleMarks);','m_cb6LastVisibleMarks.swap(cb6VisibleMarks);')
+          p.write_text('#include <algorithm>\n'+s)
+          p=Path('fixed/libs/drape_frontend/frontend_renderer.hpp')
+          s=p.read_text()
+          assert s.count('std::set<kml::MarkId> m_cb6LastVisibleMarks;')==1
+          p.write_text('#include <vector>\n'+s.replace('std::set<kml::MarkId> m_cb6LastVisibleMarks;','std::vector<kml::MarkId> m_cb6LastVisibleMarks, m_cb6ScratchVisibleMarks;'))
+          PY
+          git -C fixed diff --check
+          git -C fixed diff > evidence/applied.patch
+          git -C fixed submodule init
+          git -C fixed config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C fixed config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C fixed config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C fixed config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C fixed submodule update --init --recursive --depth=1 --jobs=4 2>&1 | tee evidence/submodules.log
+          git -C fixed submodule status --recursive | tee evidence/submodule-status.txt
+          if grep -Eq '^[-+U]' evidence/submodule-status.txt; then exit 1; fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Configure and compile renderer translation unit only
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y qt6-base-dev libicu-dev libfreetype-dev libharfbuzz-dev xorg-dev libwayland-dev libxkbcommon-dev
+          python3 -m venv fixed/.venv
+          fixed/.venv/bin/python3 -m pip install protobuf==3.20.3
+          fixed/.venv/bin/python3 -c 'import google.protobuf; print(google.protobuf.__version__)' | tee evidence/python-protobuf.log
+          (cd fixed; source .venv/bin/activate; ./tools/unix/generate_json_strings.sh; ./tools/unix/generate_desktop_ui_strings.sh; test -s libs/platform/localized_types_map.cpp) 2>&1 | tee evidence/generated-source.log
+          if [ ! -f fixed/3party/boost/boost/container_hash/hash.hpp ]; then
+            (cd fixed/3party/boost && ./bootstrap.sh && ./b2 headers) 2>&1 | tee evidence/boost-headers.log
+          fi
+          test -f fixed/3party/boost/boost/container_hash/hash.hpp
+          cmake -S fixed -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG=-g0 -DCMAKE_C_FLAGS_DEBUG=-g0 -DUSE_CCACHE=OFF -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DCMAKE_UNITY_BUILD=OFF -DUSE_PCH=OFF 2>&1 | tee evidence/configure.log
+          python3 - <<'PY' 2>&1 | tee evidence/compile.log
+          import json, subprocess
+          from pathlib import Path
+          entries=json.loads(Path('build/compile_commands.json').read_text())
+          selected=[e for e in entries if e['file'].endswith('/libs/drape_frontend/frontend_renderer.cpp')]
+          assert len(selected)==1, len(selected)
+          for e in selected:
+              subprocess.run(e.get('arguments') or e['command'],cwd=e['directory'],shell='arguments' not in e,check=True)
+              print('PASS',e['file'])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_STEP60E_RENDER_CHECK
+          path: evidence/
