@@ -5,11 +5,17 @@ on:
     paths: ['.github/workflows/cb6-step59o-jni.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
   renderer:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Reuse saved product source artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api /repos/${GITHUB_REPOSITORY}/actions/artifacts/17682416161/zip > "$RUNNER_TEMP/product.zip"
       - name: Fixed source and patch check
         shell: bash
         run: |
@@ -20,6 +26,26 @@ jobs:
           cp build-support/step59o/Framework.cpp fixed/android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp
           git -C fixed apply --check ../build-support/step59n/Step59N_integrated.patch
           git -C fixed apply ../build-support/step59n/Step59N_integrated.patch
+          python3 - <<'PY' | tee evidence/product-dependencies.log
+          import os, zipfile, pathlib, hashlib
+          root=pathlib.Path('fixed')
+          patch=pathlib.Path('build-support/step59n/Step59N_integrated.patch').read_text()
+          protected={line[6:] for line in patch.splitlines() if line.startswith('+++ b/')}
+          with zipfile.ZipFile(pathlib.Path(os.environ['RUNNER_TEMP'])/'product.zip') as z:
+              for n in z.namelist():
+                  if not n.startswith('comaps/'): continue
+                  p=n[len('comaps/'):]
+                  if not p.startswith(('libs/','android/sdk/src/main/cpp/')): continue
+                  if pathlib.PurePosixPath(p).suffix not in ('.h','.hpp','.hh','.inc','.inl'): continue
+                  if p in protected or 'private' in pathlib.PurePosixPath(p).name.lower(): continue
+                  dest=root/p
+                  data=z.read(n)
+                  if dest.exists() and dest.read_bytes()==data: continue
+                  dest.parent.mkdir(parents=True,exist_ok=True)
+                  dest.write_bytes(data)
+                  print(p,hashlib.sha256(data).hexdigest())
+          assert (root/'android/sdk/src/main/cpp/app/organicmaps/sdk/convenience_mwm_collector.hpp').is_file()
+          PY
           git -C fixed diff --check
           git -C fixed diff > evidence/applied.patch
           git -C fixed submodule init
