@@ -99,6 +99,39 @@ jobs:
               us = us.replace(case_anchor, case_anchor + case_line, 1)
           ucpp.write_text(us)
           PY
+          # Restore exact native declarations from the successful product integration.
+          for f in position_control.patch startup_follow_200m.patch comaps_pip_follow_100m.patch; do
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/build-support/e230-102/position-control/$f?ref=619e2ba9dec577a2f745a8af07f7039c5d745b7b" > "evidence/$f"
+            git -C fixed apply --include='*.hpp' "../evidence/$f"
+          done
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/build-support/valhalla-mobile-062/F19G-JNI-062.patch?ref=01731f8c165567f32132f96f63bc9bc5d8689278" > evidence/F19G-JNI-062.patch
+          echo '19588b3e51fb90da705e23786c110aa1e0a7005c59718b2105eb7f3dfba9fb7d  evidence/F19G-JNI-062.patch' | sha256sum -c -
+          git -C fixed apply --include='*.hpp' ../evidence/F19G-JNI-062.patch
+          python3 - <<'PY'
+          import zipfile,io,pathlib
+          with zipfile.ZipFile('transfer.zip') as z:
+              with zipfile.ZipFile(io.BytesIO(z.read('source.zip'))) as src:
+                  for n in src.namelist():
+                      if n.startswith('changed-source/') and n.endswith('.hpp'):
+                          p=pathlib.Path('fixed',n.removeprefix('changed-source/'))
+                          p.parent.mkdir(parents=True,exist_ok=True)
+                          p.write_bytes(src.read(n))
+                  pathlib.Path('evidence/fare.patch').write_bytes(src.read('CB6_062_FARE_CHOICES_ISOLATED.patch'))
+          PY
+          git -C fixed apply --include='*.hpp' --exclude='libs/routing/routing_session.hpp' ../evidence/fare.patch
+          python3 - <<'PY'
+          from pathlib import Path
+          # Exact declaration changes from G09 viewport and JARTIC apply_camera.py.
+          def once(p,a,b):
+              p=Path('fixed',p)
+              s=p.read_text()
+              if b in s: return
+              assert s.count(a)==1,(p,a)
+              p.write_text(s.replace(a,b,1))
+          once('android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.hpp','  m2::PointD GetViewportCenter() const;','  m2::PointD GetViewportCenter() const;\n  m2::RectD GetCb6ViewportBounds() const;')
+          once('libs/map/framework.hpp','  TViewportChangedFn m_viewportChangedFn;','  TViewportChangedFn m_viewportChangedFn;\n  TViewportChangedFn m_cb6JarticListener;')
+          once('libs/map/framework.hpp','  void SetViewportListener(TViewportChangedFn const & fn);','  void SetViewportListener(TViewportChangedFn const & fn);\n  void SetCb6JarticListener(TViewportChangedFn const & fn) { m_cb6JarticListener = fn; }')
+          PY
           git -C fixed apply --recount ../build-support/step59k/facility-id.patch
           git -C fixed diff --check
           git -C fixed diff > evidence/applied.patch
