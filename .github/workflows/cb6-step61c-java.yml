@@ -1,0 +1,51 @@
+name: CB6 Step61C remaining Java compile
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: [.github/workflows/cb6-step61c-java.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  java:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Compile only remaining integrated Java targets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence product
+          gh api /repos/${GITHUB_REPOSITORY}/actions/artifacts/17682416161/zip > "$RUNNER_TEMP/product.zip"
+          python3 - <<'PY'
+          import os,zipfile,pathlib
+          with zipfile.ZipFile(pathlib.Path(os.environ['RUNNER_TEMP'])/'product.zip') as z:
+              for n in z.namelist():
+                  if n.startswith('comaps/android/') and n.endswith('.java'):
+                      p=pathlib.Path('product')/n[7:]
+                      p.parent.mkdir(parents=True,exist_ok=True)
+                      p.write_bytes(z.read(n))
+          PY
+          git -C product apply --include='*.java' ../build-support/step61b/Step60Y_product.patch
+          sdkmanager 'platforms;android-36'
+          SOURCEPATH=$(find product -type d -path '*/src/main/java' | paste -sd:)
+          python3 - <<'PY' > evidence/java-targets.txt
+          from pathlib import Path
+          for line in Path('build-support/step61b/Step60Y_product.patch').read_text().splitlines():
+              if line.startswith('+++ b/') and line.endswith('.java'):
+                  p=Path('product')/line[6:]
+                  assert p.is_file(),p
+                  print(p)
+          PY
+          test "$(wc -l < evidence/java-targets.txt)" -eq 4
+          javac -encoding UTF-8 -cp "$ANDROID_HOME/platforms/android-36/android.jar" -sourcepath "$SOURCEPATH" -d classes @evidence/java-targets.txt 2>&1 | tee evidence/java-compile.log
+          echo PASS >> evidence/java-compile.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_STEP61C_JAVA
+          path: evidence/
