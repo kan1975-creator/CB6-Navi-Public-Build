@@ -54,12 +54,18 @@ jobs:
           git -C fixed submodule update --init --recursive --depth=1 --jobs=4 2>&1 | tee evidence/submodules.log
           git -C fixed submodule status --recursive | tee evidence/submodule-status.txt
           if grep -Eq '^[-+U]' evidence/submodule-status.txt; then exit 1; fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - name: Configure and compile renderer translation unit only
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y qt6-base-dev libicu-dev libfreetype-dev libharfbuzz-dev xorg-dev libwayland-dev libxkbcommon-dev
+          python3 -m venv fixed/.venv
+          fixed/.venv/bin/python3 -m pip install protobuf==3.20.3
+          fixed/.venv/bin/python3 -c 'import google.protobuf; print(google.protobuf.__version__)' | tee evidence/python-protobuf.log
           cmake -S fixed -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_BUILD_TYPE=Release -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DCMAKE_UNITY_BUILD=OFF -DUSE_PCH=OFF 2>&1 | tee evidence/configure.log
           python3 - <<'PY' 2>&1 | tee evidence/compile.log
           import json, subprocess
