@@ -1,0 +1,15 @@
+--- a/android/app/src/main/java/app/organicmaps/Cb6Engine.java
++++ b/android/app/src/main/java/app/organicmaps/Cb6Engine.java
+@@ -58,6 +58,12 @@
+     for(int i=0;i<n;i++){
+       try {
+         JSONObject trip=(i==0?response:alt.getJSONObject(i-1)).getJSONObject("trip");
++        if(Thread.currentThread().isInterrupted())throw new InterruptedException();
++        String shape=trip.getJSONArray("legs").getJSONObject(0).getString("shape");
++        boolean seen=false;
++        for(Candidate y:accepted)if(shape.equals(y.shape)){seen=true;break;}
++        // Only skip candidates already excluded by distinct() after a successful audit.
++        if(seen)continue;
+         Candidate candidate=auditCandidate(trip,policy,backend);
+         if(distinct(candidate,accepted))accepted.add(candidate);
+       } catch(InterruptedException interrupted){
