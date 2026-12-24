@@ -45,11 +45,13 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
       - uses: android-actions/setup-android@v3
         with:
+          packages: platform-tools
           cmdline-tools-version: 12266719
           accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: true
       - name: Configure and compile JNI translation unit only
         shell: bash
         run: |
