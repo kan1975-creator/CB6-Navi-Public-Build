@@ -1,0 +1,23 @@
+--- a/android/app/src/main/java/jp/cb6/search/Cb6LiteRtSearch.java
++++ b/android/app/src/main/java/jp/cb6/search/Cb6LiteRtSearch.java
+@@ -9,4 +9,6 @@
+ public final class Cb6LiteRtSearch implements AutoCloseable {
+  private final Interpreter interpreter;
+  private final Cb6QueryConstraintParser parser;
++ private final int[][] input=new int[1][];
++ private final float[][] scores=new float[1][1083];
+  public Cb6LiteRtSearch(File model, byte[] categories, Reader terms) throws IOException {
+@@ -25,8 +27,11 @@
+  }
+  Cb6QueryConstraintParser.Result constraints(String query){return parser.parse(query);}
+  public Cb6CategoryResolver.Decision search(String query, Cb6QueryConstraintParser.Result c){
+-  float[][] scores=new float[1][1083];
+-  if(!c.requiresReview())interpreter.run(new int[][]{Cb6NgramEncoder.encode(query)},scores);
++  Arrays.fill(scores[0],0f);
++  if(!c.requiresReview()){
++   input[0]=Cb6NgramEncoder.encode(query);
++   try{interpreter.run(input,scores);}finally{input[0]=null;}
++  }
+   for(float score:scores[0]) if(!Float.isFinite(score)||score<0||score>1)
+     throw new IllegalStateException("分類スコアが不正です");
+   return new Cb6CategoryResolver().resolve(scores[0],0.925f,c);
