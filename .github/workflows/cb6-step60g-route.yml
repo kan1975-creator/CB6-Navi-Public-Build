@@ -40,7 +40,19 @@ jobs:
           find product -name Cb6Engine.java > evidence/targets.txt
           test "$(wc -l < evidence/targets.txt)" -eq 1
           SOURCEPATH=$(find product -type d -path '*/src/main/java' | paste -sd:)
-          javac -encoding UTF-8 -cp "$ANDROID_HOME/platforms/android-36/android.jar" -sourcepath "$SOURCEPATH" -d classes @evidence/targets.txt 2>&1 | tee evidence/compile.log
+          gh api /repos/${GITHUB_REPOSITORY}/actions/artifacts/17630925574/zip > "$RUNNER_TEMP/maven.zip"
+          mkdir -p deps
+          unzip -q "$RUNNER_TEMP/maven.zip" -d deps
+          python3 - <<'PY'
+          import pathlib,zipfile
+          for i,p in enumerate(pathlib.Path('deps').rglob('*.aar')):
+              with zipfile.ZipFile(p) as z:
+                  if 'classes.jar' in z.namelist():
+                      pathlib.Path(f'deps/aar-{i}.jar').write_bytes(z.read('classes.jar'))
+          PY
+          DEPS=$(find deps -name '*.jar' | paste -sd:)
+          test -n "$DEPS"
+          javac -encoding UTF-8 -cp "$ANDROID_HOME/platforms/android-36/android.jar:$DEPS" -sourcepath "$SOURCEPATH" -d classes @evidence/targets.txt 2>&1 | tee evidence/compile.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
