@@ -1,0 +1,25 @@
+name: CB6 Step59M observation tests
+on:
+  push:
+    paths:
+      - '.github/workflows/cb6-step59m-observation.yml'
+permissions:
+  contents: read
+jobs:
+  observation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test classifier
+        run: |
+          set -o pipefail
+          mkdir -p evidence
+          python3 build-support/step59m/facility_observation.py -v 2>&1 | tee evidence/tests.log
+          cp build-support/step59m/facility_observation.py evidence/
+          sha256sum evidence/* > evidence.sha256
+          mv evidence.sha256 evidence/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_STEP59M_OBSERVATION
+          path: evidence/
