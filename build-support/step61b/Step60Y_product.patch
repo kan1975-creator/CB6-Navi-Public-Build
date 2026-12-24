@@ -1,0 +1,527 @@
+--- a/android/app/src/main/assets/cb6_fare_policy_50466133612_v2.json
++++ b/android/app/src/main/assets/cb6_fare_policy_50466133612_v2.json
+@@ -317,7 +317,15 @@
+   1846064209744,
+   1846131318608,
+   1844856250192,
+-  1844923359056
++  1844923359056,
++  1813851955024,
++  1813650628432,
++  1813315084112,
++  1809221443408,
++  1808852344656,
++  1808751681360,
++  1808583909200,
++  1806235098960
+  ],
+  "paid": [
+   2687844245328,
+@@ -435,6 +443,31 @@
+     1859653754704,
+     1859821526864
+    ]
++  },
++  {
++   "road": "E62",
++   "name": "沼田IC",
++   "direction": "entry",
++   "trace": "trace-0.json",
++   "chain": [
++    1816066547536,
++    1815999438672,
++    1815093469008,
++    1813851955024
++   ]
++  },
++  {
++   "road": "E62",
++   "name": "北竜ひまわりIC",
++   "direction": "exit",
++   "trace": "trace-0.json",
++   "chain": [
++    1806235098960,
++    1806100881232,
++    1807342395216,
++    1807107514192,
++    1806973296464
++   ]
+   }
+  ]
+ }
+--- a/android/app/src/main/java/app/organicmaps/Cb6Fare.java
++++ b/android/app/src/main/java/app/organicmaps/Cb6Fare.java
+@@ -12,8 +12,8 @@
+   Cb6Fare(JSONObject data)throws JSONException {
+     if(data.getLong("graph")!=GRAPH)throw new JSONException("graph mismatch");
+     ids(data.getJSONArray("paid"),paid);ids(data.getJSONArray("free"),free);ids(data.getJSONArray("partial"),partial);
+-    if(!Collections.disjoint(free,paid) || free.size()!=317 || paid.size()!=7 ||
+-       partial.size()!=5 || data.getJSONArray("access").length()!=8)throw new JSONException("Unverified coverage");
++    if(!Collections.disjoint(free,paid) || free.size()!=325 || paid.size()!=7 ||
++       partial.size()!=5 || data.getJSONArray("access").length()!=10)throw new JSONException("Unverified coverage");
+     JSONArray access=data.getJSONArray("access");
+     for(int i=0;i<access.length();i++){
+       JSONArray a=access.getJSONObject(i).getJSONArray("chain");
+--- a/android/app/src/main/java/app/organicmaps/Cb6Pending.java
++++ b/android/app/src/main/java/app/organicmaps/Cb6Pending.java
+@@ -332,10 +332,10 @@
+     1790732951376L,1790800060240L,1790867169104L,1790934277968L,1791001386832L,1791135604560L,
+     1791236267856L,1791303376720L,1800530845520L,1800597954384L,1800698617680L,1800732172112L,
+     1801067716432L,1801403260752L,1801470369616L,1801738805072L,1804590931792L,1804658040656L,
+-    1804691595088L,1804758703952L,1805966663504L,1806067326800L,1806167990096L,1806235098960L,
++    1804691595088L,1804758703952L,1805966663504L,1806067326800L,1806167990096L,
+     1806335762256L,1807677939536L,1807778602832L,1808013483856L,1808382582608L,1808449691472L,
+-    1808516800336L,1808583909200L,1808751681360L,1808785235792L,1808885899088L,1809187888976L,
+-    1813415747408L,1813482856272L,1813650628432L,1813717737296L,1813851955024L,1814019727184L,
++    1808516800336L,1808785235792L,1808885899088L,1809187888976L,
++    1813415747408L,1813482856272L,1813717737296L,1814019727184L,
+     1814757924688L,1814825033552L,1816301428560L,1816368537424L,1816536309584L,1816704081744L,
+     1816804745040L,1816871853904L,1817744269136L,1817912041296L,1818012704592L,1818079813456L,
+     1818180476752L,1820126633808L,1820160188240L,1822945206096L,1823549185872L,1823616294736L,
+--- a/android/app/src/main/java/jp/cb6/search/Cb6NgramEncoder.java
++++ b/android/app/src/main/java/jp/cb6/search/Cb6NgramEncoder.java
+@@ -5,6 +5,22 @@
+ public final class Cb6NgramEncoder {
+  public static int[] encode(String input) {
+   int[] cp=Normalizer.normalize(input,Normalizer.Form.NFKC).codePoints().limit(128).toArray();
++  for(int c:cp) if(c>=0xd800&&c<=0xdfff) return encodeMalformed(cp);
++  byte[] utf8=new String(cp,0,cp.length).getBytes(StandardCharsets.UTF_8);
++  int[] offsets=new int[cp.length+1];
++  for(int i=0;i<cp.length;i++) {
++   int c=cp[i];
++   offsets[i+1]=offsets[i]+(c<=0x7f?1:c<=0x7ff?2:c<=0xffff?3:4);
++  }
++  int[] result=new int[378]; int k=0;
++  for(int n=2;n<=4;n++) for(int i=0;i+n<=cp.length;i++) {
++   int h=0x811c9dc5;
++   for(int j=offsets[i];j<offsets[i+n];j++) h=(h^(utf8[j]&255))*0x01000193;
++   result[k++]=1+(int)(Integer.toUnsignedLong(h)%65535);
++  }
++  return result;
++ }
++ private static int[] encodeMalformed(int[] cp) {
+   int[] result=new int[378]; int k=0;
+   for(int n=2;n<=4;n++) for(int i=0;i+n<=cp.length;i++) {
+    int h=0x811c9dc5;
+--- a/android/app/src/main/java/jp/cb6/search/Cb6SqliteLookup.java
++++ b/android/app/src/main/java/jp/cb6/search/Cb6SqliteLookup.java
+@@ -20,9 +20,18 @@
+  }
+  static List<Cb6SearchEngine.Result> lookup(File file,int[] ids,String[] keys,BitSet selected,BitSet excluded,CancellationSignal stop)throws Exception{
+   List<Cb6SearchEngine.Result> out=new ArrayList<>();
+-  String sql="SELECT id,source,level,name,reading,aliases,address,lat,lon,precision,provenance FROM records WHERE id=? AND source='Overture' AND level='place'";
++  String sql="SELECT id,source,level,name,reading,aliases,address,lat,lon,precision,provenance FROM records WHERE id IN (";
++  final int batchSize=128;
+   try(SQLiteDatabase db=SQLiteDatabase.openDatabase(file.getPath(),null,SQLiteDatabase.OPEN_READONLY)){
+-   for(int id:ids){stop.throwIfCanceled();try(Cursor c=db.rawQuery(sql,new String[]{Integer.toString(id)},stop)){if(!c.moveToFirst())continue;if(!allowed(new JSONObject(c.getString(10)),keys,selected,excluded))continue;Cb6SearchEngine.Result p=new Cb6SearchEngine.Result(c,45);if(p.hasPosition())out.add(p);}}
++   for(int start=0;start<ids.length;){
++    stop.throwIfCanceled();int count=Math.min(batchSize,ids.length-start);
++    String[] args=new String[count];for(int i=0;i<count;i++)args[i]=Integer.toString(ids[start+i]);
++    Map<Long,Cb6SearchEngine.Result> found=new HashMap<>();
++    try(Cursor c=db.rawQuery(sql+String.join(",",Collections.nCopies(count,"?"))+") AND source='Overture' AND level='place'",args,stop)){
++     while(c.moveToNext()){stop.throwIfCanceled();if(!allowed(new JSONObject(c.getString(10)),keys,selected,excluded))continue;Cb6SearchEngine.Result p=new Cb6SearchEngine.Result(c,45);if(p.hasPosition())found.put(p.id,p);}
++    }
++    for(int i=0;i<count;i++){stop.throwIfCanceled();Cb6SearchEngine.Result p=found.get((long)ids[start+i]);if(p!=null)out.add(p);}start+=count;
++   }
+   }return out;
+  }
+ }
+--- a/android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp
++++ b/android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp
+@@ -6,6 +6,7 @@
+ #include <map>
+ #include <tuple>
+ #include <chrono>
++#include <atomic>
+ 
+ #include "app/organicmaps/sdk/UserMarkHelper.hpp"
+ #include "app/organicmaps/sdk/core/jni_helper.hpp"
+@@ -1064,6 +1065,11 @@
+   jsize const n = env->GetArrayLength(latsArray);
+   LOG(LINFO, ("CB6-CONVENIENCE-DIAG nativeSet-enter", "count", n));
+   if (env->GetArrayLength(lonsArray) != n || env->GetArrayLength(kindsArray) != n) { LOG(LINFO, ("CB6-CONVENIENCE-DIAG nativeSet-return", "reason", "array-length-mismatch")); return; }
++  static std::atomic<uint64_t> cb6SubmissionSequence{0};
++  auto const cb6Submission = ++cb6SubmissionSequence;
++  auto const cb6StartedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
++      std::chrono::steady_clock::now().time_since_epoch()).count();
++  LOG(LINFO, ("CB6Perf facility_submit", cb6Submission, "count", n, "snapshot", snapshot, "started_ns", cb6StartedNs));
+   jdouble * lats = env->GetDoubleArrayElements(latsArray, nullptr);
+   jdouble * lons = env->GetDoubleArrayElements(lonsArray, nullptr);
+   jint * kinds = env->GetIntArrayElements(kindsArray, nullptr);
+@@ -1077,14 +1083,21 @@
+     shopMarks.clear();  // Never reuse IDs from a different BookmarkManager.
+     owner = currentManager;
+   }
++  std::set<kml::MarkId> cb6Expected, cb6Removed;
+   // Empty arrays are a reset of dedicated CB6 convenience marks only.
+   if (n == 0)
+   {
+     auto session = currentManager->GetEditSession();
+     for (auto const & item : shopMarks)
++    {
++      LOG(LINFO, ("CB6Perf facility_remove_id", cb6Submission, item.second));
++      cb6Removed.insert(item.second);
+       session.DeleteUserMark(item.second);
++    }
+     shopMarks.clear();
+     session.SetIsVisible(UserMark::Type::CONVENIENCE, true);
++    currentManager->SetCb6FacilityRequest(cb6Submission, cb6StartedNs, cb6Expected, cb6Removed);
++    LOG(LINFO, ("CB6Perf facility_clear_requested", cb6Submission));
+     env->ReleaseDoubleArrayElements(latsArray, lats, JNI_ABORT);
+     env->ReleaseDoubleArrayElements(lonsArray, lons, JNI_ABORT);
+     env->ReleaseIntArrayElements(kindsArray, kinds, JNI_ABORT);
+@@ -1118,6 +1131,8 @@
+       {
+         if (desired.find(it->first) == desired.end())
+         {
++          LOG(LINFO, ("CB6Perf facility_remove_id", cb6Submission, it->second));
++          cb6Removed.insert(it->second);
+           session.DeleteUserMark(it->second);
+           it = shopMarks.erase(it);
+         }
+@@ -1128,6 +1143,13 @@
+     session.SetIsVisible(UserMark::Type::CONVENIENCE, true);
+     LOG(LINFO, ("CB6-CONVENIENCE-DIAG append-only", "added", added,
+                 "kept", kept, "total", shopMarks.size()));
++    LOG(LINFO, ("CB6Perf facility_edit_requested", cb6Submission, "added", added, "kept", kept, "total", shopMarks.size()));
++    for (auto const & item : shopMarks)
++    {
++      cb6Expected.insert(item.second);
++      LOG(LINFO, ("CB6Perf facility_expected_id", cb6Submission, item.second));
++    }
++    currentManager->SetCb6FacilityRequest(cb6Submission, cb6StartedNs, cb6Expected, cb6Removed);
+   }
+   else
+   {
+--- a/libs/drape_frontend/backend_renderer.cpp
++++ b/libs/drape_frontend/backend_renderer.cpp
+@@ -309,10 +309,18 @@
+   case Message::Type::UpdateUserMarks:
+   {
+     ref_ptr<UpdateUserMarksMessage> msg = message;
++    m_cb6Generation = msg->m_cb6Generation;
++    m_cb6SubmittedNs = msg->m_cb6SubmittedNs;
++    m_cb6FacilityId = msg->m_cb6FacilityId;
++    m_cb6FacilityNs = msg->m_cb6FacilityNs;
++    m_cb6Expected = msg->m_cb6Expected;
++    m_cb6Removed = msg->m_cb6Removed;
+     m_userMarkGenerator->SetRemovedUserMarks(msg->AcceptRemovedIds());
+     m_userMarkGenerator->SetUserMarks(msg->AcceptMarkRenderParams());
+     m_userMarkGenerator->SetUserLines(msg->AcceptLineRenderParams());
+     m_userMarkGenerator->SetJustCreatedUserMarks(msg->AcceptJustCreatedIds());
++    if (m_cb6FacilityId)
++      FlushUserMarksRenderData(TUserMarksRenderData{});  // Request receipt, not geometry completion.
+     break;
+   }
+ 
+@@ -842,8 +850,14 @@
+ 
+ void BackendRenderer::FlushUserMarksRenderData(TUserMarksRenderData && renderData)
+ {
+-  m_commutator->PostMessage(ThreadsCommutator::RenderThread,
+-                            make_unique_dp<FlushUserMarksMessage>(std::move(renderData)), MessagePriority::Normal);
++  auto msg = make_unique_dp<FlushUserMarksMessage>(std::move(renderData));
++  msg->m_cb6Generation = m_cb6Generation;
++  msg->m_cb6SubmittedNs = m_cb6SubmittedNs;
++  msg->m_cb6FacilityId = m_cb6FacilityId;
++  msg->m_cb6FacilityNs = m_cb6FacilityNs;
++  msg->m_cb6Expected = m_cb6Expected;
++  msg->m_cb6Removed = m_cb6Removed;
++  m_commutator->PostMessage(ThreadsCommutator::RenderThread, std::move(msg), MessagePriority::Normal);
+ }
+ 
+ void BackendRenderer::CleanupOverlays(TileKey const & tileKey)
+--- a/libs/drape_frontend/backend_renderer.hpp
++++ b/libs/drape_frontend/backend_renderer.hpp
+@@ -1,3 +1,4 @@
++#include <set>
+ #pragma once
+ 
+ #include "drape_frontend/arrow3d.hpp"
+@@ -130,6 +131,11 @@
+   drape_ptr<RouteBuilder> m_routeBuilder;
+   drape_ptr<TransitSchemeBuilder> m_transitBuilder;
+   drape_ptr<TrafficGenerator> m_trafficGenerator;
++  uint64_t m_cb6Generation = 0;
++  int64_t m_cb6SubmittedNs = 0;
++  uint64_t m_cb6FacilityId = 0;
++  int64_t m_cb6FacilityNs = 0;
++  std::set<kml::MarkId> m_cb6Expected, m_cb6Removed;
+   drape_ptr<UserMarkGenerator> m_userMarkGenerator;
+   drape_ptr<DrapeApiBuilder> m_drapeApiBuilder;
+   gui::LayerCacher m_guiCacher;
+--- a/libs/drape_frontend/drape_engine.cpp
++++ b/libs/drape_frontend/drape_engine.cpp
+@@ -1,3 +1,5 @@
++#include <atomic>
++#include <chrono>
+ #include "drape_frontend/drape_engine.hpp"
+ 
+ #include "drape_frontend/backend_renderer.hpp"
+@@ -274,10 +276,10 @@
+   }
+ }
+ 
+-void DrapeEngine::UpdateUserMarks(UserMarksProvider * provider, bool firstTime)
++void DrapeEngine::UpdateUserMarks(UserMarksProvider * provider, bool firstTime, uint64_t facilityId, int64_t facilityNs, std::set<kml::MarkId> const & expected, std::set<kml::MarkId> const & removed)
+ {
+   auto const updatedGroupIds = firstTime ? provider->GetAllGroupIds() : provider->GetUpdatedGroupIds();
+-  if (updatedGroupIds.empty())
++  if (updatedGroupIds.empty() && !facilityId)
+     return;
+ 
+   auto marksRenderCollection = make_unique_dp<UserMarksRenderCollection>();
+@@ -372,12 +374,22 @@
+   }
+ 
+   if (!marksRenderCollection->empty() || !linesRenderCollection->empty() || !removedIdCollection->IsEmpty() ||
+-      !justCreatedIdCollection->IsEmpty())
++      !justCreatedIdCollection->IsEmpty() || facilityId)
+   {
+     m_threadCommutator->PostMessage(
+         ThreadsCommutator::ResourceUploadThread,
+-        make_unique_dp<UpdateUserMarksMessage>(std::move(justCreatedIdCollection), std::move(removedIdCollection),
+-                                               std::move(marksRenderCollection), std::move(linesRenderCollection)),
++        [&]() {
++          static std::atomic<uint64_t> sequence{0};
++          auto msg = make_unique_dp<UpdateUserMarksMessage>(std::move(justCreatedIdCollection), std::move(removedIdCollection),
++                                               std::move(marksRenderCollection), std::move(linesRenderCollection));
++          msg->m_cb6Generation = ++sequence;
++          msg->m_cb6FacilityId = facilityId;
++          msg->m_cb6FacilityNs = facilityNs;
++          msg->m_cb6Expected = expected;
++          msg->m_cb6Removed = removed;
++          msg->m_cb6SubmittedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
++          return msg;
++        }(),
+         MessagePriority::Normal);
+   }
+ 
+--- a/libs/drape_frontend/drape_engine.hpp
++++ b/libs/drape_frontend/drape_engine.hpp
+@@ -1,3 +1,4 @@
++#include <set>
+ #pragma once
+ 
+ #include "drape_frontend/backend_renderer.hpp"
+@@ -165,7 +166,7 @@
+   void ChangeVisibilityUserMarksGroup(kml::MarkGroupId groupId, bool isVisible);
+   void InvalidateUserMarks();
+   void UpdateBookmarkLabels(UserMarksProvider * provider);
+-  void UpdateUserMarks(UserMarksProvider * provider, bool firstTime);
++  void UpdateUserMarks(UserMarksProvider * provider, bool firstTime, uint64_t facilityId = 0, int64_t facilityNs = 0, std::set<kml::MarkId> const & expected = {}, std::set<kml::MarkId> const & removed = {});
+ 
+   void SetRenderingEnabled(ref_ptr<dp::GraphicsContextFactory> contextFactory = nullptr);
+   void SetRenderingDisabled(bool const destroySurface);
+--- a/libs/drape_frontend/frontend_renderer.cpp
++++ b/libs/drape_frontend/frontend_renderer.cpp
+@@ -1,3 +1,5 @@
++#include <algorithm>
++#include <chrono>
+ #include "drape_frontend/frontend_renderer.hpp"
+ 
+ #include "drape_frontend/animation/interpolation_holder.hpp"
+@@ -70,6 +72,7 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <set>
+ 
+ namespace df
+ {
+@@ -369,6 +372,15 @@
+   case Message::Type::FlushUserMarks:
+   {
+     ref_ptr<FlushUserMarksMessage> msg = message;
++    LOG(LINFO, ("CB6Perf mark_batch_received", msg->m_cb6Generation, msg->m_cb6SubmittedNs, msg->m_cb6FacilityId, msg->m_cb6FacilityNs));
++    if (msg->m_cb6Generation >= m_cb6ObservedGeneration)
++    {
++      m_cb6ObservedGeneration = msg->m_cb6Generation;
++      m_cb6ObservedFacility = msg->m_cb6FacilityId;
++      m_cb6ObservedNs = msg->m_cb6FacilityNs;
++      m_cb6Expected = msg->m_cb6Expected;
++      m_cb6Removed = msg->m_cb6Removed;
++    }
+     TUserMarksRenderData marksRenderData = msg->AcceptRenderData();
+     for (auto & renderData : marksRenderData)
+     {
+@@ -1811,7 +1823,26 @@
+   m_frameData.m_framesFast += static_cast<uint64_t>(!isActiveFrameForScene);
+ #endif
+ 
++  auto const cb6FrameGeneration = m_cb6ObservedGeneration;
++  auto const cb6FrameFacility = m_cb6ObservedFacility;
++  auto const cb6FrameNs = m_cb6ObservedNs;
+   RenderScene(modelView, isActiveFrameForScene);
++
++  // Snapshot visible overlay IDs before processing any further messages.
++  // This is a CPU-side visibility observation, not a GPU completion fence.
++  auto & cb6VisibleMarks = m_cb6ScratchVisibleMarks;
++  cb6VisibleMarks.clear();
++  for (auto const & layer : m_layers)
++  {
++    for (auto const & group : layer.m_renderGroups)
++    {
++      group->ForEachOverlay([&cb6VisibleMarks](ref_ptr<dp::OverlayHandle> const & h)
++      {
++        if (h->IsVisible() && h->GetOverlayID().m_markId != kml::kInvalidMarkId)
++          cb6VisibleMarks.push_back(h->GetOverlayID().m_markId);
++      });
++    }
++  }
+ 
+   if (m_renderInjectionHandler)
+     m_renderInjectionHandler(m_context, m_texMng, make_ref(m_gpuProgramManager), false);
+@@ -1898,6 +1929,36 @@
+ 
+ #ifndef DISABLE_SCREEN_PRESENTATION
+   m_context->Present();
++  std::sort(cb6VisibleMarks.begin(), cb6VisibleMarks.end());
++  cb6VisibleMarks.erase(std::unique(cb6VisibleMarks.begin(), cb6VisibleMarks.end()), cb6VisibleMarks.end());
++  if (cb6FrameFacility && cb6FrameGeneration == m_cb6ObservedGeneration &&
++      (cb6FrameGeneration != m_cb6ReportedGeneration || cb6VisibleMarks != m_cb6LastVisibleMarks))
++  {
++    m_cb6ReportedGeneration = cb6FrameGeneration;
++    auto const now = std::chrono::duration_cast<std::chrono::nanoseconds>(
++        std::chrono::steady_clock::now().time_since_epoch()).count();
++    LOG(LINFO, ("CB6Perf facility_frame_observed", cb6FrameFacility, cb6FrameGeneration,
++                now - cb6FrameNs, cb6VisibleMarks.size()));
++    for (auto const id : cb6VisibleMarks)
++      LOG(LINFO, ("CB6Perf facility_frame_visible_id", cb6FrameFacility, id,
++                  std::binary_search(m_cb6LastVisibleMarks.begin(), m_cb6LastVisibleMarks.end(), id)));
++    size_t notObserved = 0, remaining = 0;
++    for (auto id : m_cb6Expected) notObserved += !std::binary_search(cb6VisibleMarks.begin(), cb6VisibleMarks.end(), id);
++    for (auto id : m_cb6Removed) remaining += std::binary_search(cb6VisibleMarks.begin(), cb6VisibleMarks.end(), id);
++    LOG(LINFO, ("CB6Perf facility_frame_id_observation", cb6FrameFacility, "not_observed_including_offscreen", notObserved, "removed_still_visible", remaining));
++    LOG(LINFO, ("CB6Perf facility_frame_end", cb6FrameFacility, cb6FrameGeneration));
++  }
++  if (cb6VisibleMarks != m_cb6LastVisibleMarks || !m_cb6HasVisibleSnapshot)
++  {
++    m_cb6HasVisibleSnapshot = true;
++    ++m_cb6VisibleSnapshotSequence;
++    LOG(LINFO, ("CB6Perf visible_overlay_snapshot", m_cb6VisibleSnapshotSequence, cb6VisibleMarks.size()));
++    for (auto const id : cb6VisibleMarks)
++      LOG(LINFO, ("CB6Perf visible_overlay_id", m_cb6VisibleSnapshotSequence, id));
++    LOG(LINFO, ("CB6Perf visible_overlay_snapshot_end", m_cb6VisibleSnapshotSequence));
++    m_cb6LastVisibleMarks.swap(cb6VisibleMarks);
++  }
++
+ #endif
+ 
+   // Limit fps in following mode.
+--- a/libs/drape_frontend/frontend_renderer.hpp
++++ b/libs/drape_frontend/frontend_renderer.hpp
+@@ -1,3 +1,5 @@
++#include <vector>
++#include <set>
+ #pragma once
+ 
+ #include "drape_frontend/animation/animation.hpp"
+@@ -397,6 +399,14 @@
+   ref_ptr<RequestedTiles> m_requestedTiles;
+   uint64_t m_maxGeneration;
+   uint64_t m_maxUserMarksGeneration;
++  std::vector<kml::MarkId> m_cb6LastVisibleMarks, m_cb6ScratchVisibleMarks;
++  uint64_t m_cb6VisibleSnapshotSequence = 0;
++  bool m_cb6HasVisibleSnapshot = false;
++  uint64_t m_cb6ObservedGeneration = 0;
++  uint64_t m_cb6ObservedFacility = 0;
++  int64_t m_cb6ObservedNs = 0;
++  uint64_t m_cb6ReportedGeneration = 0;
++  std::set<kml::MarkId> m_cb6Expected, m_cb6Removed;
+ 
+   int m_lastRecacheRouteId = 0;
+ 
+--- a/libs/drape_frontend/message_subclasses.hpp
++++ b/libs/drape_frontend/message_subclasses.hpp
+@@ -1,3 +1,4 @@
++#include <set>
+ #pragma once
+ 
+ #include "drape_frontend/circles_pack_shape.hpp"
+@@ -229,6 +230,11 @@
+ class UpdateUserMarksMessage : public Message
+ {
+ public:
++  uint64_t m_cb6Generation = 0;
++  int64_t m_cb6SubmittedNs = 0;
++  uint64_t m_cb6FacilityId = 0;
++  int64_t m_cb6FacilityNs = 0;
++  std::set<kml::MarkId> m_cb6Expected, m_cb6Removed;
+   UpdateUserMarksMessage(drape_ptr<IDCollections> && justCreatedIds, drape_ptr<IDCollections> && removedIds,
+                          drape_ptr<UserMarksRenderCollection> && marksRenderParams,
+                          drape_ptr<UserLinesRenderCollection> && linesRenderParams)
+@@ -270,7 +276,16 @@
+   drape_ptr<IDCollections> m_ids;
+ };
+ 
+-using FlushUserMarksMessage = FlushRenderDataMessage<TUserMarksRenderData, Message::Type::FlushUserMarks>;
++class FlushUserMarksMessage : public FlushRenderDataMessage<TUserMarksRenderData, Message::Type::FlushUserMarks>
++{
++public:
++  using FlushRenderDataMessage<TUserMarksRenderData, Message::Type::FlushUserMarks>::FlushRenderDataMessage;
++  uint64_t m_cb6Generation = 0;
++  int64_t m_cb6SubmittedNs = 0;
++  uint64_t m_cb6FacilityId = 0;
++  int64_t m_cb6FacilityNs = 0;
++  std::set<kml::MarkId> m_cb6Expected, m_cb6Removed;
++};
+ 
+ class InvalidateUserMarksMessage : public Message
+ {
+--- a/libs/map/bookmark_manager.cpp
++++ b/libs/map/bookmark_manager.cpp
+@@ -572,7 +572,7 @@
+   CHECK_THREAD_CHECKER(m_threadChecker, ());
+ 
+   m_changesTracker.AcceptDirtyItems();
+-  if (!m_firstDrapeNotification && !m_changesTracker.HasChanges() && !m_bookmarksChangesTracker.HasChanges() &&
++  if (!m_cb6FacilityId && !m_firstDrapeNotification && !m_changesTracker.HasChanges() && !m_bookmarksChangesTracker.HasChanges() &&
+       !m_drapeChangesTracker.HasChanges())
+   {
+     return;
+@@ -607,7 +607,7 @@
+   }
+   m_bookmarksChangesTracker.ResetChanges();
+ 
+-  if (!m_drapeChangesTracker.HasChanges())
++  if (!m_cb6FacilityId && !m_drapeChangesTracker.HasChanges())
+     return;
+ 
+   df::DrapeEngineLockGuard lock(m_drapeEngine);
+@@ -623,7 +623,9 @@
+     for (auto groupId : m_drapeChangesTracker.GetRemovedGroupIds())
+       engine->ClearUserMarksGroup(groupId);
+ 
+-    engine->UpdateUserMarks(&m_drapeChangesTracker, m_firstDrapeNotification);
++    engine->UpdateUserMarks(&m_drapeChangesTracker, m_firstDrapeNotification, m_cb6FacilityId, m_cb6FacilityNs, m_cb6Expected, m_cb6Removed);
++    m_cb6FacilityId = 0;
++    m_cb6FacilityNs = 0;
+     m_firstDrapeNotification = false;
+ 
+     engine->InvalidateUserMarks();
+--- a/libs/map/bookmark_manager.hpp
++++ b/libs/map/bookmark_manager.hpp
+@@ -1,3 +1,4 @@
++#include <set>
+ #pragma once
+ 
+ #include "map/bookmark.hpp"
+@@ -200,6 +201,7 @@
+   bool AreSymbolSizesAcquired(OnSymbolSizesAcquiredCallback && callback);
+ 
+   EditSession GetEditSession();
++  void SetCb6FacilityRequest(uint64_t id, int64_t ns, std::set<kml::MarkId> const & expected, std::set<kml::MarkId> const & removed) { m_cb6FacilityId = id; m_cb6FacilityNs = ns; m_cb6Expected = expected; m_cb6Removed = removed; }
+ 
+   void UpdateViewport(ScreenBase const & screen);
+   void Teardown();
+@@ -786,6 +788,9 @@
+   size_t m_openedEditSessionsCount = 0;
+   bool m_loadBookmarksCalled = false;
+   bool m_loadBookmarksFinished = false;
++  uint64_t m_cb6FacilityId = 0;
++  int64_t m_cb6FacilityNs = 0;
++  std::set<kml::MarkId> m_cb6Expected, m_cb6Removed;
+   bool m_firstDrapeNotification = false;
+   bool m_notificationsEnabled = true;
+ 
