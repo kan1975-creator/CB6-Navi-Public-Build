@@ -40,38 +40,13 @@ jobs:
           find product -name Cb6LiteRtSearch.java > evidence/targets.txt
           test "$(wc -l < evidence/targets.txt)" -eq 1
           SOURCEPATH=$(find product -type d -path '*/src/main/java' | paste -sd:)
-          gh api /repos/${GITHUB_REPOSITORY}/actions/artifacts/17630925574/zip > "$RUNNER_TEMP/maven.zip"
           mkdir -p deps
-          unzip -q "$RUNNER_TEMP/maven.zip" -d deps
-          python3 - <<'PY'
-          import pathlib,zipfile
-          for i,p in enumerate(pathlib.Path('deps').rglob('*.aar')):
-              with zipfile.ZipFile(p) as z:
-                  if 'classes.jar' in z.namelist():
-                      pathlib.Path(f'deps/aar-{i}.jar').write_bytes(z.read('classes.jar'))
-          PY
-          python3 - <<'PY' | tee evidence/dependencies.log
-          import pathlib,zipfile,io
-          root=pathlib.Path('deps')
-          for p in list(root.rglob('*')):
-              if not p.is_file(): continue
-              print(p)
-              if p.name.endswith(('.tar.gz','.tgz','.tar')):
-                  import tarfile
-                  with tarfile.open(p) as t:
-                      for i,m in enumerate(t):
-                          if m.isfile() and m.name.endswith(('.aar','.jar')):
-                              (root/f'nested-{p.name}-{i}{pathlib.Path(m.name).suffix}').write_bytes(t.extractfile(m).read())
-              elif p.suffix=='.zip':
-                  with zipfile.ZipFile(p) as z:
-                      for i,n in enumerate(z.namelist()):
-                          if n.endswith(('.aar','.jar')):
-                              (root/f'nested-{p.name}-{i}{pathlib.Path(n).suffix}').write_bytes(z.read(n))
-          for i,p in enumerate(root.rglob('*.aar')):
-              with zipfile.ZipFile(p) as z:
-                  if 'classes.jar' in z.namelist():
-                      (root/f'expanded-{i}.jar').write_bytes(z.read('classes.jar'))
-          PY
+          for n in litert-1.4.2.aar litert-api-1.4.2.aar; do
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/build-support/e230-102/litert-offline/$n?ref=619e2ba9dec577a2f745a8af07f7039c5d745b7b" > "deps/$n"
+          done
+          echo '9b02cdf9db0a698b341b59e75c54ab8221d6304577cc43830d01024caf1fca74  deps/litert-1.4.2.aar' | sha256sum -c -
+          echo '66c2ba8086bd5cbf89bec2bd81c3de6c1a852312829cd55bc30c9dd26ffa357c  deps/litert-api-1.4.2.aar' | sha256sum -c -
+          for n in deps/*.aar; do unzip -p "$n" classes.jar > "${n%.aar}.jar"; done
           DEPS=$(find deps -name '*.jar' | paste -sd:)
           test -n "$DEPS"
           javac -encoding UTF-8 -cp "$ANDROID_HOME/platforms/android-36/android.jar:$DEPS" -sourcepath "$SOURCEPATH" -d classes @evidence/targets.txt 2>&1 | tee evidence/compile.log
