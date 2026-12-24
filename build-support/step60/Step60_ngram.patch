@@ -1,0 +1,25 @@
+--- a/android/app/src/main/java/jp/cb6/search/Cb6NgramEncoder.java
++++ b/android/app/src/main/java/jp/cb6/search/Cb6NgramEncoder.java
+@@ -5,6 +5,22 @@
+ public final class Cb6NgramEncoder {
+  public static int[] encode(String input) {
+   int[] cp=Normalizer.normalize(input,Normalizer.Form.NFKC).codePoints().limit(128).toArray();
++  for(int c:cp) if(c>=0xd800&&c<=0xdfff) return encodeMalformed(cp);
++  byte[] utf8=new String(cp,0,cp.length).getBytes(StandardCharsets.UTF_8);
++  int[] offsets=new int[cp.length+1];
++  for(int i=0;i<cp.length;i++) {
++   int c=cp[i];
++   offsets[i+1]=offsets[i]+(c<=0x7f?1:c<=0x7ff?2:c<=0xffff?3:4);
++  }
++  int[] result=new int[378]; int k=0;
++  for(int n=2;n<=4;n++) for(int i=0;i+n<=cp.length;i++) {
++   int h=0x811c9dc5;
++   for(int j=offsets[i];j<offsets[i+n];j++) h=(h^(utf8[j]&255))*0x01000193;
++   result[k++]=1+(int)(Integer.toUnsignedLong(h)%65535);
++  }
++  return result;
++ }
++ private static int[] encodeMalformed(int[] cp) {
+   int[] result=new int[378]; int k=0;
+   for(int n=2;n<=4;n++) for(int i=0;i+n<=cp.length;i++) {
+    int h=0x811c9dc5;
