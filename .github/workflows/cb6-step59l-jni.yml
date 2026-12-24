@@ -28,6 +28,49 @@ jobs:
                   p='android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp'
                   pathlib.Path('fixed',p).write_bytes(src.read('changed-source/'+p))
           PY
+          for f in convenience_brand_classifier.hpp convenience_brand_classifier.cpp convenience_mwm_collector.hpp convenience_mwm_collector.cpp; do
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/build-support/e230-102/convenience/native/$f?ref=619e2ba9dec577a2f745a8af07f7039c5d745b7b" > "fixed/android/sdk/src/main/cpp/app/organicmaps/sdk/$f"
+            test -s "fixed/android/sdk/src/main/cpp/app/organicmaps/sdk/$f"
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          ROOT = Path('fixed')
+          cmake = ROOT / "android/sdk/src/main/cpp/CMakeLists.txt"
+          cm = cmake.read_text()
+          anchor = "  app/organicmaps/sdk/Framework.cpp\n"
+          addition = ("  app/organicmaps/sdk/convenience_brand_classifier.cpp\n"
+                      "  app/organicmaps/sdk/convenience_mwm_collector.cpp\n")
+          if addition not in cm:
+              if anchor not in cm: raise SystemExit("CMake anchor missing")
+              cm = cm.replace(anchor, anchor + addition, 1)
+          cmake.write_text(cm)
+          
+          # Dedicated ownership: never reuse traffic-light / CB6 driving mark groups.
+          uh = ROOT / "libs/map/user_mark.hpp"
+          s = uh.read_text()
+          old = "    TRAFFIC_LIGHT,\n    USER_MARK_TYPES_COUNT,"
+          signal_old = "    TRAFFIC_LIGHT,\n    CB6_SIGNAL,\n    USER_MARK_TYPES_COUNT,"
+          new = "    TRAFFIC_LIGHT,\n    CONVENIENCE,\n    USER_MARK_TYPES_COUNT,"
+          signal_new = "    TRAFFIC_LIGHT,\n    CB6_SIGNAL,\n    CONVENIENCE,\n    USER_MARK_TYPES_COUNT,"
+          if "    CONVENIENCE," not in s:
+              if signal_old in s:
+                  s = s.replace(signal_old, signal_new, 1)
+              elif old in s:
+                  s = s.replace(old, new, 1)
+              else:
+                  raise SystemExit("UserMark type anchor missing")
+          uh.write_text(s)
+          
+          # Keep DebugPrint exhaustive after adding the dedicated mark type.
+          ucpp = ROOT / "libs/map/user_mark.cpp"
+          us = ucpp.read_text()
+          case_anchor = '  case UserMark::Type::TRAFFIC_LIGHT: return "TRAFFIC_LIGHT";\n'
+          case_line = '  case UserMark::Type::CONVENIENCE: return "CONVENIENCE";\n'
+          if case_line not in us:
+              if case_anchor not in us: raise SystemExit("UserMark DebugPrint anchor missing")
+              us = us.replace(case_anchor, case_anchor + case_line, 1)
+          ucpp.write_text(us)
+          PY
           git -C fixed apply --recount ../build-support/step59k/facility-id.patch
           git -C fixed diff --check
           git -C fixed diff > evidence/applied.patch
