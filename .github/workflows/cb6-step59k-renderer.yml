@@ -58,7 +58,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S fixed -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_BUILD_TYPE=Release -DSKIP_TESTS=ON 2>&1 | tee evidence/configure.log
+          sudo apt-get update
+          sudo apt-get install -y qt6-base-dev libicu-dev libfreetype-dev libharfbuzz-dev
+          cmake -S fixed -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_BUILD_TYPE=Release -DSKIP_TESTS=ON -DSKIP_QT_GUI=ON -DCMAKE_UNITY_BUILD=OFF -DUSE_PCH=OFF 2>&1 | tee evidence/configure.log
           python3 - <<'PY' 2>&1 | tee evidence/compile.log
           import json, subprocess
           from pathlib import Path
