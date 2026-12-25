@@ -1,0 +1,47 @@
+name: Step67F read-only runtime audit
+on:
+  push:
+    branches: [cb6-step67e-product-isolated-20261225]
+    paths: ['.github/workflows/cb6-step67f-audit.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Audit existing signed APK without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17841297223/zip" > artifact.zip
+          echo '0680c4d5aac922d6e04663baa19fe55c8ea511d9abaf74a7f128b5ba0993b64b  artifact.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import zipfile, hashlib, io, json
+          with zipfile.ZipFile('artifact.zip') as z:
+              names=[n for n in z.namelist() if n.endswith('/CB6_Navi_Step67E_ARM64_signed.apk') or n=='CB6_Navi_Step67E_ARM64_signed.apk']
+              assert len(names)==1
+              with z.open(names[0]) as src, open('product.apk','wb') as dst:
+                  import shutil
+                  shutil.copyfileobj(src,dst)
+          with open('product.apk','rb') as f:
+              assert hashlib.file_digest(f,'sha256').hexdigest()=='b597ee1dfcc0475cc759282144e81b6d93856198b1388f3470f0de178a62b809'
+          with zipfile.ZipFile('product.apk') as apk:
+              raw=apk.read('assets/CB6_ARM64_Runtime_50466133612.zip')
+              assert hashlib.sha256(raw).hexdigest()=='22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05'
+              copyright=apk.read('assets/copyright.html').decode('utf-8','replace').lower()
+              with zipfile.ZipFile(io.BytesIO(raw)) as runtime:
+                  names=runtime.namelist()
+                  req=[n for n in names if n.endswith('request.json')]
+                  assert len(req)==1
+                  request=json.loads(runtime.read(req[0]))
+                  report={'apk_hash':'PASS','runtime_hash':'PASS','osm_attribution': 'openstreetmap' in copyright,'odbl_mention':'odbl' in copyright,'copyright_link':'openstreetmap.org/copyright' in copyright,'runtime_license_files':sum('license' in n.lower() or 'copyright' in n.lower() for n in names),'exclude_count':len(request.get('exclude_locations',[])),'coordinate_provenance':'UNVERIFIED','redistribution':'PENDING','device_acceptance':'NOT_RUN'}
+                  print(json.dumps(report))
+                  open('audit.json','w').write(json.dumps(report,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP67F_READONLY_AUDIT
+          path: audit.json
