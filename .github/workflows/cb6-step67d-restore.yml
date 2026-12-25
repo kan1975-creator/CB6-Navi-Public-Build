@@ -1,0 +1,42 @@
+name: CB6 Step67D source restoration
+on:
+  push:
+    branches: [cb6-step67c-isolated-patches-20261225]
+    paths: ['.github/workflows/cb6-step67d-restore.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  restore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0c381e54ea1dc612c4e7847cb888d061e35b83ef
+          persist-credentials: false
+      - name: Restore and apply saved patches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p restored out
+          gh api repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/17822741922/zip > baseline.zip
+          echo '1a70d3c2c6f198b3d12e1e4cecbe3c08a9355a69eabfde8a2f0419af382991da  baseline.zip' | sha256sum -c -
+          unzip -q baseline.zip -d restored
+          test "$(find restored/source -type f | wc -l)" = 43
+          p="$PWD/build-support/step67"
+          test "$(git hash-object "$p/step67_integrated_unverified.patch")" = a7e710540159c15a892a143dcf25fb3c586c51b9
+          test "$(git hash-object "$p/step67_remaining.patch")" = b398c72f089765055225ab2dbec2d9eeb87b7a8b
+          cd restored/source
+          patch --batch --forward -p2 < "$p/step67_integrated_unverified.patch"
+          patch --batch --forward -p1 < "$p/step67_remaining.patch"
+          cd ..
+          zip -qr ../out/CB6_Step67D_applied_source.zip source
+          cd ../out
+          sha256sum CB6_Step67D_applied_source.zip > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_Step67D_restored_source
+          path: out/
+          if-no-files-found: error
