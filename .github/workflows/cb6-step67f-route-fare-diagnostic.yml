@@ -250,6 +250,62 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Prepare single shell diagnostic script
+        run: |
+          cat > cb6-diagnostic.sh <<'CB6_DIAGNOSTIC_EOF'
+          set -e
+          adb root
+          adb wait-for-device
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          adb push frida-server /data/local/tmp/cb6-frida-server
+          adb shell chmod 755 /data/local/tmp/cb6-frida-server
+          adb shell 'nohup /data/local/tmp/cb6-frida-server >/data/local/tmp/cb6-frida.log 2>&1 </dev/null &'
+          ready=0
+          for i in $(seq 1 60); do
+            if adb shell pm path android | grep -q '^package:'; then ready=1; break; fi
+            sleep 2
+          done
+          if [ "$ready" != 1 ]; then adb logcat -d > evidence/install-logcat.txt; exit 1; fi
+          adb shell df -h /data > evidence/install-storage.txt
+          adb shell getprop ro.product.cpu.abilist > evidence/install-abi.txt
+          if ! adb install --no-streaming -g existing.apk > evidence/install-result.txt 2>&1; then
+            cat evidence/install-result.txt
+            adb logcat -d > evidence/install-logcat.txt
+            exit 1
+          fi
+          cat evidence/install-result.txt
+          adb install --no-streaming helper/input.apk
+          adb emu geo fix 141.3545 43.0621
+          adb shell monkey -p jp.cb6.navi -c android.intent.category.LAUNCHER 1
+          sleep 25
+          pid=$(adb shell pidof jp.cb6.navi | tr -d '\r')
+          test -n "$pid"
+          hook-env/bin/python -u capture.py --pid "$pid" > evidence/hook.log 2>&1 &
+          hook_pid=$!
+          trap 'kill "$hook_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 40); do
+            if grep -q JNI_HOOK_READY evidence/hook.log; then break; fi
+            kill -0 "$hook_pid"
+            sleep 1
+          done
+          grep -q JNI_HOOK_READY evidence/hook.log
+          python3 -c 'exec("import subprocess as s,time,re,xml.etree.ElementTree as E\ndef adb(*a): return s.check_output([\"adb\",*a])\ndef snap(name):\n    adb(\"shell\",\"uiautomator\",\"dump\",\"/sdcard/window.xml\")\n    adb(\"pull\",\"/sdcard/window.xml\",\"evidence/\"+name+\".xml\")\n    open(\"evidence/\"+name+\".png\",\"wb\").write(adb(\"exec-out\",\"screencap\",\"-p\"))\n    return list(E.parse(\"evidence/\"+name+\".xml\").iter(\"node\"))\ndef tap(n):\n    b=list(map(int,re.findall(r\"\\d+\",n.get(\"bounds\",\"\"))))\n    assert len(b)==4\n    adb(\"shell\",\"input\",\"tap\",str((b[0]+b[2])//2),str((b[1]+b[3])//2))\ndef label(n): return (n.get(\"text\",\"\")+\" \"+n.get(\"content-desc\",\"\")).strip().lower()\ndeadline=time.monotonic()+480\nlast={}\ni=0\nwhile time.monotonic()<deadline:\n    nodes=snap(\"maps\")\n    setup=[n for n in nodes if n.get(\"resource-id\",\"\").endswith(\":id/btn_download_resources\")]\n    search=[n for n in nodes if n.get(\"enabled\")==\"true\" and (n.get(\"resource-id\",\"\").split(\"/\")[-1] in (\"search\",\"btn_search\",\"search_button\",\"search_frame\") or label(n) in (\"search\",\"検索\"))]\n    if not setup and search:\n        tap(search[0])\n        print(\"MAP_READY_SEARCH_OPEN\",flush=True)\n        break\n    candidates=[n for n in nodes if n.get(\"enabled\")==\"true\" and (label(n) in (\"go to map\",\"download\",\"download maps\",\"continue\",\"地図へ\",\"地図に移動\",\"ダウンロード\",\"続行\") or (n in setup and n.get(\"clickable\")==\"true\"))]\n    for n in candidates:\n        k=(n.get(\"resource-id\"),label(n))\n        if time.monotonic()-last.get(k,-1000)>20:\n            print(\"Setup control:\",n.attrib,flush=True)\n            tap(n)\n            last[k]=time.monotonic()\n            break\n    time.sleep(5)\nelse: raise AssertionError(\"Map/search readiness timeout\")")' || { adb logcat -d > evidence/logcat.txt; exit 1; }
+          sleep 5
+          python3 facility.py
+          sleep 10
+          adb shell uiautomator dump /sdcard/window.xml
+          adb pull /sdcard/window.xml evidence/destination.xml
+          python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next((n for n in E.parse("evidence/destination.xml").iter("node") if n.get("text","").lower() in ("route to","route","directions") or n.get("content-desc","").lower() in ("route to","directions")),None); print("Route control:",n.attrib if n is not None else "NOT_FOUND"); assert n is not None; b=list(map(int,re.findall(r"\d+",n.get("bounds")))); subprocess.run(["adb","shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2)],check=True)' || { adb logcat -d > evidence/logcat.txt; exit 1; }
+          sleep 120
+          adb shell uiautomator dump /sdcard/window.xml
+          adb pull /sdcard/window.xml evidence/routes.xml
+          adb exec-out screencap -p > evidence/routes.png
+          adb logcat -d > evidence/logcat.txt
+          test -s evidence/jni-packets.jsonl
+          hook-env/bin/python replay.py
+          echo 'JNI packets captured; independent official fare comparison required'
+          CB6_DIAGNOSTIC_EOF
+          bash -n cb6-diagnostic.sh
       - name: Existing APK route evidence
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -257,58 +313,7 @@ jobs:
           target: google_apis
           arch: x86_64
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: |
-            set -e
-            adb root
-            adb wait-for-device
-            test "$(adb shell id -u | tr -d '\r')" = 0
-            adb push frida-server /data/local/tmp/cb6-frida-server
-            adb shell chmod 755 /data/local/tmp/cb6-frida-server
-            adb shell 'nohup /data/local/tmp/cb6-frida-server >/data/local/tmp/cb6-frida.log 2>&1 </dev/null &'
-            ready=0
-            for i in $(seq 1 60); do
-              if adb shell pm path android | grep -q '^package:'; then ready=1; break; fi
-              sleep 2
-            done
-            if [ "$ready" != 1 ]; then adb logcat -d > evidence/install-logcat.txt; exit 1; fi
-            adb shell df -h /data > evidence/install-storage.txt
-            adb shell getprop ro.product.cpu.abilist > evidence/install-abi.txt
-            if ! adb install --no-streaming -g existing.apk > evidence/install-result.txt 2>&1; then
-              cat evidence/install-result.txt
-              adb logcat -d > evidence/install-logcat.txt
-              exit 1
-            fi
-            cat evidence/install-result.txt
-            adb install --no-streaming helper/input.apk
-            adb emu geo fix 141.3545 43.0621
-            adb shell monkey -p jp.cb6.navi -c android.intent.category.LAUNCHER 1
-            sleep 25
-            pid=$(adb shell pidof jp.cb6.navi | tr -d '\r')
-            test -n "$pid"
-            hook-env/bin/python -u capture.py --pid "$pid" > evidence/hook.log 2>&1 &
-            hook_pid=$!
-            trap 'kill "$hook_pid" 2>/dev/null || true' EXIT
-            for i in $(seq 1 40); do
-              if grep -q JNI_HOOK_READY evidence/hook.log; then break; fi
-              kill -0 "$hook_pid"
-              sleep 1
-            done
-            grep -q JNI_HOOK_READY evidence/hook.log
-            python3 -c 'exec("import subprocess as s,time,re,xml.etree.ElementTree as E\ndef adb(*a): return s.check_output([\"adb\",*a])\ndef snap(name):\n    adb(\"shell\",\"uiautomator\",\"dump\",\"/sdcard/window.xml\")\n    adb(\"pull\",\"/sdcard/window.xml\",\"evidence/\"+name+\".xml\")\n    open(\"evidence/\"+name+\".png\",\"wb\").write(adb(\"exec-out\",\"screencap\",\"-p\"))\n    return list(E.parse(\"evidence/\"+name+\".xml\").iter(\"node\"))\ndef tap(n):\n    b=list(map(int,re.findall(r\"\\d+\",n.get(\"bounds\",\"\"))))\n    assert len(b)==4\n    adb(\"shell\",\"input\",\"tap\",str((b[0]+b[2])//2),str((b[1]+b[3])//2))\ndef label(n): return (n.get(\"text\",\"\")+\" \"+n.get(\"content-desc\",\"\")).strip().lower()\ndeadline=time.monotonic()+480\nlast={}\ni=0\nwhile time.monotonic()<deadline:\n    nodes=snap(\"maps\")\n    setup=[n for n in nodes if n.get(\"resource-id\",\"\").endswith(\":id/btn_download_resources\")]\n    search=[n for n in nodes if n.get(\"enabled\")==\"true\" and (n.get(\"resource-id\",\"\").split(\"/\")[-1] in (\"search\",\"btn_search\",\"search_button\",\"search_frame\") or label(n) in (\"search\",\"検索\"))]\n    if not setup and search:\n        tap(search[0])\n        print(\"MAP_READY_SEARCH_OPEN\",flush=True)\n        break\n    candidates=[n for n in nodes if n.get(\"enabled\")==\"true\" and (label(n) in (\"go to map\",\"download\",\"download maps\",\"continue\",\"地図へ\",\"地図に移動\",\"ダウンロード\",\"続行\") or (n in setup and n.get(\"clickable\")==\"true\"))]\n    for n in candidates:\n        k=(n.get(\"resource-id\"),label(n))\n        if time.monotonic()-last.get(k,-1000)>20:\n            print(\"Setup control:\",n.attrib,flush=True)\n            tap(n)\n            last[k]=time.monotonic()\n            break\n    time.sleep(5)\nelse: raise AssertionError(\"Map/search readiness timeout\")")' || { adb logcat -d > evidence/logcat.txt; exit 1; }
-            sleep 5
-            python3 facility.py
-            sleep 10
-            adb shell uiautomator dump /sdcard/window.xml
-            adb pull /sdcard/window.xml evidence/destination.xml
-            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next((n for n in E.parse("evidence/destination.xml").iter("node") if n.get("text","").lower() in ("route to","route","directions") or n.get("content-desc","").lower() in ("route to","directions")),None); print("Route control:",n.attrib if n is not None else "NOT_FOUND"); assert n is not None; b=list(map(int,re.findall(r"\d+",n.get("bounds")))); subprocess.run(["adb","shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2)],check=True)' || { adb logcat -d > evidence/logcat.txt; exit 1; }
-            sleep 120
-            adb shell uiautomator dump /sdcard/window.xml
-            adb pull /sdcard/window.xml evidence/routes.xml
-            adb exec-out screencap -p > evidence/routes.png
-            adb logcat -d > evidence/logcat.txt
-            test -s evidence/jni-packets.jsonl
-            hook-env/bin/python replay.py
-            echo 'JNI packets captured; independent official fare comparison required'
+          script: bash cb6-diagnostic.sh
       - name: Require independent replay result
         if: always()
         run: |
