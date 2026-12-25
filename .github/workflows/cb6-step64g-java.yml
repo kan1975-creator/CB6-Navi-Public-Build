@@ -123,7 +123,9 @@ jobs:
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
           cat > "$RUNNER_TEMP/java-only.gradle" <<'EOF'
           gradle.taskGraph.whenReady { graph ->
-            def forbidden = graph.allTasks.findAll { t -> t.name.toLowerCase() =~ /assemble|package|sign|externalnative|cmake|bundle|dex|strip|merge.*native/ }
+            def allowed = [':sdk:packageReleaseResources', ':app:packageWebReleaseResources', ':app:processWebReleaseManifestForPackage', ':sdk:bundleLibCompileToJarRelease']
+            def forbidden = graph.allTasks.findAll { t -> !allowed.contains(t.path) && (t.name.toLowerCase() =~ /assemble|package|sign|externalnative|cmake|bundle|dex|strip|merge.*native/) }
+            println("Java-only task graph: " + graph.allTasks.collect { it.path })
             if (!forbidden.empty) throw new GradleException("Forbidden tasks: " + forbidden)
           }
           EOF
