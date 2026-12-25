@@ -1,0 +1,207 @@
+--- a/libs/map/routing_manager.hpp
++++ b/libs/map/routing_manager.hpp
+@@ -157,7 +157,10 @@
+   bool IsOnRoute() const { return m_routingSession.IsOnRoute(); }
+   bool IsRoutingFollowing() const { return m_routingSession.IsFollowing(); }
+   bool IsRouteValid() const { return m_routingSession.IsRouteValid(); }
+-  void BuildRoute(uint32_t timeoutSec = routing::RouterDelegate::kNoTimeout);
++  void BuildRoute(uint32_t timeoutSec = routing::RouterDelegate::kNoTimeout, bool cb6Direct = false);
++  bool IsCb6DirectPending() const { return m_routingSession.IsCb6DirectPending(); }
++  std::vector<RouteMarkData> GetCb6DirectPoints() const { return m_cb6DirectPoints; }
++  void FailCb6Direct(uint64_t generation);
+   void SetUserCurrentPosition(m2::PointD const & position);
+   void ResetRoutingSession() { m_routingSession.Reset(); }
+   // FollowRoute has a bug where the router follows the route even if the method hads't been called.
+@@ -408,6 +411,7 @@
+   bool m_cb6MobileImported = false;
+   std::atomic<bool> m_cb6MobileReplanPending{false};
+   uint64_t m_cb6SelectionVersion = 0;
++  std::vector<RouteMarkData> m_cb6DirectPoints;
+   routing::RouterType m_currentRouterType = routing::RouterType::Count;
+   bool m_loadAltitudes = false;
+   routing::RoutingSession m_routingSession;
+--- a/libs/map/routing_manager.cpp
++++ b/libs/map/routing_manager.cpp
+@@ -1003,21 +1003,29 @@
+   if(!m_drapeEngine || m_currentRouterType!=routing::RouterType::Vehicle || packets.empty() || packets.size()>3 || GetRoutePointsCount()!=2 ||
+      m_routingSession.IsFollowing())return false;
+   auto current=m_routingSession.GetCb6SelectedRoute();
+-  if(!current || !current->IsValid() || current->GetSubrouteCount()!=1)return false;
++  bool const direct = IsCb6DirectPending();
++  if(direct ? m_cb6DirectPoints.size()!=2 : (!current || !current->IsValid() || current->GetSubrouteCount()!=1))return false;
+   std::vector<std::shared_ptr<routing::Route>> routes;
+   for(auto const & packet:packets){
+-    auto const & base=current->GetPoly().GetPoints();
+-    if(base.size()<2)return false;
+-    auto r=cb6import::build(packet,base.front(),base.back(),current->GetRouterId(),current->GetCb6RouteId(),routes.size());
++    auto r = direct ? cb6import::build(packet,m_cb6DirectPoints.front().m_position,m_cb6DirectPoints.back().m_position,"CB6Valhalla",m_cb6SelectionVersion,routes.size()) :
++      cb6import::build(packet,current->GetPoly().GetPoints().front(),current->GetPoly().GetPoints().back(),current->GetRouterId(),current->GetCb6RouteId(),routes.size());
+     if(!r || !r->IsValid())return false;
+     for(auto const & other:routes)if(other->GetPoly().GetPoints()==r->GetPoly().GetPoints())return false;
+     routes.push_back(std::move(r));
+   }
+   if(pick<0 || static_cast<size_t>(pick)>=routes.size())return false;
+-  if(!m_routingSession.ImportCb6(std::move(routes),pick,mode))return false;
++  if(direct ? !m_routingSession.ImportCb6Direct(std::move(routes),pick,mode) : !m_routingSession.ImportCb6(std::move(routes),pick,mode))return false;
+   m_cb6MobileImported = true;
+-  InsertRoute(*m_routingSession.GetCb6SelectedRoute());
++  if(direct) OnBuildRouteReady(*m_routingSession.GetCb6SelectedRoute(), RouterResultCode::NoError);
++  else InsertRoute(*m_routingSession.GetCb6SelectedRoute());
+   return true;
++}
++
++void RoutingManager::FailCb6Direct(uint64_t generation)
++{
++  if (generation != m_cb6SelectionVersion || !IsCb6DirectPending()) return;
++  CloseRouting(false);
++  CallRouteBuilded(RouterResultCode::Cancelled, storage::CountriesSet());
+ }
+ 
+ bool RoutingManager::MatchCb6Geometry(std::string const & shape, int policy, int index, bool select)
+@@ -1281,6 +1289,8 @@
+ 
+ void RoutingManager::CloseRouting(bool removeRoutePoints)
+ {
++  ++m_cb6SelectionVersion;
++  m_cb6DirectPoints.clear();
+   m_cb6MobileImported = false;
+   m_cb6MobileReplanPending.store(false);
+   // Hide preview.
+@@ -1511,8 +1521,10 @@
+   m_routingSession.GenerateNotifications(turnNotifications, announceStreets);
+ }
+ 
+-void RoutingManager::BuildRoute(uint32_t timeoutSec)
+-{
++void RoutingManager::BuildRoute(uint32_t timeoutSec, bool cb6Direct)
++{
++  ++m_cb6SelectionVersion;
++  m_cb6DirectPoints.clear();
+   m_cb6MobileImported = false;
+   m_cb6MobileReplanPending.store(false);
+   CHECK_THREAD_CHECKER(m_threadChecker, ("BuildRoute"));
+@@ -1578,6 +1590,12 @@
+   for (auto const & point : routePoints)
+     points.push_back(point.m_position);
+ 
++  if (cb6Direct && m_currentRouterType == routing::RouterType::Vehicle && points.size() == 2)
++  {
++    m_cb6DirectPoints = routePoints;
++    m_routingSession.PrepareCb6Direct(Checkpoints(std::move(points)));
++    return;
++  }
+   m_routingSession.BuildRoute(Checkpoints(std::move(points)), timeoutSec);
+ }
+ 
+--- a/android/sdk/src/main/java/app/organicmaps/sdk/Framework.java
++++ b/android/sdk/src/main/java/app/organicmaps/sdk/Framework.java
+@@ -221,6 +221,10 @@
+   public static native void nativeCloseRouting();
+ 
+   public static native void nativeBuildRoute();
++  public static native void nativeCb6BuildDirect();
++  public static native boolean nativeCb6DirectPending();
++  public static native RouteMarkData[] nativeCb6DirectPoints();
++  public static native void nativeCb6FailDirect(long generation);
+ 
+   public static native void nativeRemoveRoute();
+ 
+--- a/android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp
++++ b/android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp
+@@ -1584,6 +1584,19 @@
+   frm()->GetRoutingManager().BuildRoute();
+ }
+ 
++JNIEXPORT void JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6BuildDirect(JNIEnv *, jclass)
++{
++  frm()->GetRoutingManager().BuildRoute(routing::RouterDelegate::kNoTimeout, true);
++}
++JNIEXPORT jboolean JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6DirectPending(JNIEnv *, jclass)
++{
++  return frm()->GetRoutingManager().IsCb6DirectPending();
++}
++JNIEXPORT void JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6FailDirect(JNIEnv *, jclass, jlong generation)
++{
++  frm()->GetRoutingManager().FailCb6Direct(static_cast<uint64_t>(generation));
++}
++
+ JNIEXPORT void JNICALL Java_app_organicmaps_sdk_Framework_nativeRemoveRoute(JNIEnv * env, jclass)
+ {
+   frm()->GetRoutingManager().RemoveRoute(false /* deactivateFollowing */);
+@@ -1902,6 +1915,11 @@
+   return frm()->GetRoutingManager().CouldAddIntermediatePoint();
+ }
+ 
++JNIEXPORT jobjectArray JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6DirectPoints(JNIEnv * env, jclass)
++{
++  return CreateRouteMarkDataArray(env, frm()->GetRoutingManager().GetCb6DirectPoints());
++}
++
+ JNIEXPORT jobjectArray JNICALL Java_app_organicmaps_sdk_Framework_nativeGetRoutePoints(JNIEnv * env, jclass)
+ {
+   return CreateRouteMarkDataArray(env, frm()->GetRoutingManager().GetRoutePoints());
+--- a/android/sdk/src/main/java/app/organicmaps/sdk/routing/RoutingController.java
++++ b/android/sdk/src/main/java/app/organicmaps/sdk/routing/RoutingController.java
+@@ -53,6 +53,7 @@
+     default void onRemovedStop() {}
+     default void onResetToPlanningState() {}
+     default void onBuiltRoute() {}
++    default boolean useCb6Direct() { return false; }
+     default void onDrivingOptionsWarning() {}
+ 
+     default void onCommonBuildError(int lastResultCode, @NonNull String[] lastMissingMaps) {}
+@@ -363,7 +364,8 @@
+ 
+     updatePlan();
+ 
+-    Framework.nativeBuildRoute();
++    if (mContainer != null && mContainer.useCb6Direct()) Framework.nativeCb6BuildDirect();
++    else Framework.nativeBuildRoute();
+   }
+ 
+   public void restoreRoute()
+--- a/android/app/src/main/java/app/organicmaps/MwmActivity.java
++++ b/android/app/src/main/java/app/organicmaps/MwmActivity.java
+@@ -2006,6 +2006,9 @@
+   }
+ 
+   @Override
++  public boolean useCb6Direct() { return true; }
++
++  @Override
+   public void onStartRouteBuilding()
+   {
+     mValhallaChoices.begin(false);
+@@ -2117,6 +2120,11 @@
+     if (token!=cb6RouteGeneration() || isDestroyed() || isFinishing() ||
+         selectionVersion!=app.organicmaps.sdk.Framework.nativeCb6SelectionVersion()) return false;
+     if (!RoutingController.get().isPlanning()) return false;
++    if (app.organicmaps.sdk.Framework.nativeCb6DirectPending()) {
++      boolean ok = cb6BindValhalla(token,result);
++      if (!ok) app.organicmaps.sdk.Framework.nativeCb6FailDirect(selectionVersion);
++      return ok;
++    }
+     if (RoutingController.get().isBuilding()) {
+       mCb6EarlyResult = result;
+       mCb6EarlyGeneration = token;
+@@ -2320,7 +2328,7 @@
+     final java.io.File dir = new java.io.File(getFilesDir(), "cb6-vh-50466133612");
+ 
+     final app.organicmaps.sdk.routing.RouteMarkData[] points =
+-        app.organicmaps.sdk.Framework.nativeGetRoutePoints();
++        app.organicmaps.sdk.Framework.nativeCb6DirectPending() ? app.organicmaps.sdk.Framework.nativeCb6DirectPoints() : app.organicmaps.sdk.Framework.nativeGetRoutePoints();
+     if (points == null || points.length != 2 || points[0] == null || points[1] == null) return;
+     final double a=points[0].mLat, b=points[0].mLon, c=points[1].mLat, d=points[1].mLon;
+     final long selectionVersion=app.organicmaps.sdk.Framework.nativeCb6SelectionVersion();
+@@ -2350,8 +2358,10 @@
+           if(!activity.isDestroyed()&&!activity.isFinishing()&&
+              activity.cb6RouteGeneration()==generation&&
+              app.organicmaps.sdk.Framework.nativeCb6SelectionVersion()==selectionVersion&&
+-             RoutingController.get().isPlanning()&&!activity.mValhallaChoices.ready())
++             RoutingController.get().isPlanning()&&!activity.mValhallaChoices.ready()) {
++            app.organicmaps.sdk.Framework.nativeCb6FailDirect(selectionVersion);
+             android.widget.Toast.makeText(activity,"料金・経路を安全に確認できる候補がありません。案内を開始できません。",android.widget.Toast.LENGTH_LONG).show();
++          }
+         });
+       }
+     });
