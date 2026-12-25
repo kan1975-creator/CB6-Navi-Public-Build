@@ -1,0 +1,475 @@
+diff -ruN original/source/android/app/src/main/java/app/organicmaps/Cb6Engine.java source/android/app/src/main/java/app/organicmaps/Cb6Engine.java
+--- original/source/android/app/src/main/java/app/organicmaps/Cb6Engine.java	2026-12-25 03:43:16.000000000 +0000
++++ source/android/app/src/main/java/app/organicmaps/Cb6Engine.java	2026-12-25 05:59:50.555818461 +0000
+@@ -68,18 +68,19 @@
+         android.util.Log.w("CB6Valhalla", "Candidate audit failed", invalid);
+       }
+     }
+-    if(accepted.size()<3) supplement(req,policy,backend,accepted);
++    supplement(req,policy,backend,accepted);
++    accepted=selectRoles(accepted);
+     if(accepted.isEmpty())throw new IOException("No verified route");
+     ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+     DataOutputStream out=new DataOutputStream(bytes);
+-    out.writeInt(0x43423631);out.writeLong(Cb6Fare.GRAPH);out.writeInt(accepted.size());
++    out.writeInt(0x43423632);out.writeLong(Cb6Fare.GRAPH);out.writeInt(accepted.size());
+     List<String> packets=new ArrayList<>();
+     for(int i=0;i<accepted.size();i++){
+       Candidate x=accepted.get(i);
+       packets.add(x.packet);
+       out.writeInt(i);out.writeDouble(x.metres);out.writeDouble(x.seconds);
+       out.writeDouble(x.cost);out.writeBoolean(x.motorway);
+-      out.writeBoolean(x.certified);out.writeInt(0);string(out,x.ic);string(out,x.shape);
++      out.writeBoolean(x.certified);out.writeInt(0);out.writeBoolean(x.paid);string(out,x.ic);string(out,x.shape);
+     }
+     List<Cb6ValhallaChoices.Route> choices=Cb6ValhallaChoices.decode(new ByteArrayInputStream(bytes.toByteArray()));
+     for(int i=0;i<choices.size();i++)choices.get(i).packet=packets.get(i);
+@@ -94,17 +95,17 @@
+ 
+   private static final class Candidate {
+     final double metres,seconds,cost;
+-    final boolean motorway,certified;
++    final boolean motorway,certified,paid;
+     final String ic,shape,packet;
+     final List<Long> ids;
+-    Candidate(double metres,double seconds,double cost,boolean motorway,boolean certified,
++    Candidate(double metres,double seconds,double cost,boolean motorway,boolean certified,boolean paid,
+               String ic,String shape,String packet,List<Long> ids) throws IOException {
+       if(!(metres>0&&metres<5000000)||!(seconds>0&&seconds<604800)||
+          !Double.isFinite(cost)||cost<0||!shape.matches("[?-~]+")||shape.length()>524288||
+          ic.indexOf('\t')>=0||ic.indexOf('\n')>=0||ic.getBytes(StandardCharsets.UTF_8).length>4096)
+         throw new IOException("Invalid candidate");
+       this.metres=metres;this.seconds=seconds;this.cost=cost;this.motorway=motorway;
+-      this.certified=certified;this.ic=ic;this.shape=shape;this.packet=packet;this.ids=ids;
++      this.certified=certified;this.paid=paid;this.ic=ic;this.shape=shape;this.packet=packet;this.ids=ids;
+     }
+   }
+ 
+@@ -114,6 +115,23 @@
+     return true;
+   }
+ 
++  private static List<Candidate> selectRoles(List<Candidate> all) {
++    List<Candidate> safe=new ArrayList<>();
++    for(Candidate x:all)if(!x.paid && (x.certified || !x.motorway))safe.add(x);
++    if(safe.isEmpty())return Collections.emptyList();
++    safe.sort(Comparator.comparingDouble(x->x.seconds));
++    Candidate best=safe.get(0); List<Candidate> result=new ArrayList<>();
++    result.add(best); int ordinary=best.motorway?0:1; boolean free=best.certified;
++    for(Candidate x:safe){
++      if(x==best || x.metres>best.metres*SUPPLEMENT_DISTANCE_RATIO || x.seconds>best.seconds*SUPPLEMENT_TIME_RATIO)continue;
++      if(x.certified && !free){result.add(x);free=true;}
++      else if(!x.motorway && ordinary<2){result.add(x);ordinary++;}
++    }
++    all.sort(Comparator.comparingDouble(x->x.seconds));
++    for(Candidate x:all)if(x.paid && x.motorway && x.metres<=best.metres*SUPPLEMENT_DISTANCE_RATIO && x.seconds<=best.seconds*SUPPLEMENT_TIME_RATIO){result.add(x);break;}
++    return result;
++  }
++
+   private static int missingModeScore(Candidate x,List<Candidate> accepted){
+     boolean hasFree=false,hasOrdinary=false;
+     for(Candidate y:accepted){hasFree|=y.certified;hasOrdinary|=!y.motorway;}
+@@ -123,17 +141,18 @@
+   private static void supplement(JSONObject req,Cb6Fare policy,Backend backend,List<Candidate> accepted)
+       throws Exception {
+     double distance=Double.POSITIVE_INFINITY,time=Double.POSITIVE_INFINITY;
+-    for(Candidate x:accepted){distance=Math.min(distance,x.metres);time=Math.min(time,x.seconds);}
++    for(Candidate x:accepted){if(x.paid)continue;distance=Math.min(distance,x.metres);time=Math.min(time,x.seconds);}
+     final double maxDistance=distance*SUPPLEMENT_DISTANCE_RATIO,maxTime=time*SUPPLEMENT_TIME_RATIO;
+     // Bounded alternative search; do not repeat a full successful three-route response.
+-    for(double profile:SUPPLEMENT_HIGHWAY_PROFILES){
+-      if(accepted.size()==3)break;
++    for(double profile:new double[]{.5,.25,0.0,1.0}){
++      
+       List<Candidate> candidates=new ArrayList<>();
+       try {
+         JSONObject extra=new JSONObject(req.toString());
+         // The base request's toll options, exclusions, locations and recosting stay intact.
+         extra.put("linear_cost_factors",new JSONArray());
+         extra.getJSONObject("costing_options").getJSONObject("auto").put("use_highways",profile);
++        if(profile==1.0)extra.getJSONObject("costing_options").getJSONObject("auto").put("use_tolls",1.0);
+         JSONObject more=new JSONObject(backend.call(false,extra.toString()));
+         if(!more.has("trip"))continue;
+         JSONArray alternates=more.optJSONArray("alternates");
+@@ -157,7 +176,7 @@
+         }
+       }catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw interrupted;}
+       catch(Exception unavailable){if(Thread.currentThread().isInterrupted())throw unavailable; android.util.Log.w("CB6Valhalla", "Supplement failed", unavailable);}
+-      while(accepted.size()<3&&!candidates.isEmpty()){
++      while(!candidates.isEmpty()){
+         candidates.sort((x,y)->{
+           int score=Integer.compare(missingModeScore(y,accepted),missingModeScore(x,accepted));
+           if(score!=0)return score;
+@@ -200,7 +219,7 @@
+       StringBuilder frame=new StringBuilder(shape).append('\n')
+           .append(Math.round(s.getDouble("length")*1000)).append(' ')
+           .append(Math.round(s.getDouble("time_unweighted")*1000)).append(' ')
+-          .append(verdict.express>0?1:(s.getBoolean("has_highway")?2:0)).append('\n');
++          .append(verdict.paid>0?3:verdict.express>0?1:(s.getBoolean("has_highway")?2:0)).append('\n');
+       int end=0;
+       for(int j=0;j<moves.length();j++){
+         JSONObject m=moves.getJSONObject(j);
+@@ -215,6 +234,6 @@
+       }
+       return new Candidate(s.getDouble("length")*1000,s.getDouble("time_unweighted"),
+           s.getDouble("cost"),s.getBoolean("has_highway")||verdict.express>0,
+-          verdict.express>0,String.join(" / ",labels),shape,frame.toString(),ids);
++          verdict.express>0,verdict.paid>0,String.join(" / ",labels),shape,frame.toString(),ids);
+   }
+ }
+diff -ruN original/source/android/app/src/main/java/app/organicmaps/Cb6Fare.java source/android/app/src/main/java/app/organicmaps/Cb6Fare.java
+--- original/source/android/app/src/main/java/app/organicmaps/Cb6Fare.java	2026-12-25 03:43:16.000000000 +0000
++++ source/android/app/src/main/java/app/organicmaps/Cb6Fare.java	2026-12-25 05:59:50.552601907 +0000
+@@ -24,7 +24,7 @@
+   }
+   static class Audit {
+     int express,access,ordinary,unknown,paid;
+-    boolean ok(){return paid==0 && unknown==0 && ordinary+access+express>0;}
++    boolean ok(){return unknown==0 && ordinary+access+express+paid>0;}
+     public String toString(){return express+" "+access+" "+ordinary+" "+unknown+" "+paid;}
+   }
+   private static boolean express(JSONObject e)throws JSONException {
+diff -ruN original/source/android/app/src/main/java/app/organicmaps/Cb6ValhallaChoices.java source/android/app/src/main/java/app/organicmaps/Cb6ValhallaChoices.java
+--- original/source/android/app/src/main/java/app/organicmaps/Cb6ValhallaChoices.java	2026-12-25 03:43:16.000000000 +0000
++++ source/android/app/src/main/java/app/organicmaps/Cb6ValhallaChoices.java	2026-12-25 05:59:50.557104567 +0000
+@@ -13,27 +13,22 @@
+   static final class Route {
+     final int index, unknown;
+     final double metres, seconds, weight;
+-    final boolean motorway, certifiedSection;
++    final boolean motorway, certifiedSection, paid;
++    int role;
+     final String ic, shape;
+     String packet;
+     Route(DataInputStream in) throws IOException {
+       index=in.readInt(); metres=in.readDouble(); seconds=in.readDouble(); weight=in.readDouble();
+-      motorway=in.readBoolean(); certifiedSection=in.readBoolean(); unknown=in.readInt();
++      motorway=in.readBoolean(); certifiedSection=in.readBoolean(); unknown=in.readInt(); paid=in.readBoolean();
+       ic=string(in,4096); shape=string(in,524288);
+-      if(index<0 || index>2 || unknown<0 || !(metres>0 && metres<5000000) ||
++      if(index<0 || index>3 || unknown<0 || !(metres>0 && metres<5000000) ||
+          !(seconds>0 && seconds<604800) || !Double.isFinite(weight) || weight<0 ||
+          !shape.matches("[?-~]+") || ic.indexOf('\t')>=0 || ic.indexOf('\n')>=0)
+         throw new IOException("Invalid candidate");
+     }
+     boolean eligible(int policy) {
+       if(unknown!=0)return false;
+-      switch(policy) {
+-        case 0:return index==0;
+-        case 1:return motorway && certifiedSection;
+-        case 2:return !motorway;
+-        case 3:return true;
+-        default:return false;
+-      }
++      return policy==0 ? index==0 && !paid : policy==role;
+     }
+   }
+   private static String string(DataInputStream in,int max) throws IOException {
+@@ -42,11 +37,14 @@
+   }
+   static List<Route> decode(InputStream stream)throws IOException{
+     DataInputStream in=new DataInputStream(stream);
+-    if(in.readInt()!=0x43423631 || in.readLong()!=50466133612L)throw new IOException("Wrong graph");
+-    int n=in.readInt(); if(n<0 || n>3)throw new IOException("Invalid count");
++    if(in.readInt()!=0x43423632 || in.readLong()!=50466133612L)throw new IOException("Wrong graph");
++    int n=in.readInt(); if(n<0 || n>4)throw new IOException("Invalid count");
+     List<Route> out=new ArrayList<>(); Set<String> shapes=new HashSet<>(); Set<Integer> ids=new HashSet<>();
++    int ordinary=0;
+     for(int j=0;j<n;j++){
+       Route r=new Route(in);
++      r.role=r.paid?4:r.certifiedSection?1:2+ordinary++;
++      if(r.role>4 || (j==0 && r.paid))throw new IOException("Invalid role");
+       if(!shapes.add(r.shape) || !ids.add(r.index))throw new IOException("Duplicate route");
+       out.add(r);
+     }
+@@ -81,16 +79,12 @@
+   }
+   String[] rows(){
+     List<String> rows=new ArrayList<>();Set<Integer> used=new HashSet<>();
+-    for(int slot=0;slot<5;slot++){
+-      int p=Math.min(slot,3);
+-      Route best=null;
+-      for(Route r:routes)if(r.eligible(p) && (p!=3 || !used.contains(r.index)) &&
+-          (best==null || (p==2 && used.contains(best.index) && !used.contains(r.index)) ||
+-            ((p!=2 || used.contains(best.index)==used.contains(r.index)) && r.seconds<best.seconds)))best=r;
+-      if(best==null){if(p<3)rows.add(p+"\t-1");continue;}
+-      used.add(best.index);
+-      rows.add(p+"\t"+best.index+"\t"+(selected==best.index && mode==p?1:0)+"\t"+best.metres+
+-               "\t"+best.seconds+"\t0\t"+(best.certifiedSection?1:0)+"\t"+best.ic);
++    for(int p=0;p<=4;p++){
++      for(Route r:routes)if(r.eligible(p)){
++        rows.add(p+"\t"+r.index+"\t"+(selected==r.index && mode==p?1:0)+"\t"+r.metres+
++          "\t"+r.seconds+"\t"+(r.paid?1:0)+"\t"+(r.certifiedSection?1:0)+"\t"+r.ic+"\t"+r.role);
++        break;
++      }
+     }
+     return rows.toArray(new String[0]);
+   }
+diff -ruN original/source/android/app/src/main/java/app/organicmaps/MwmActivity.java source/android/app/src/main/java/app/organicmaps/MwmActivity.java
+--- original/source/android/app/src/main/java/app/organicmaps/MwmActivity.java	2026-12-25 03:43:16.000000000 +0000
++++ source/android/app/src/main/java/app/organicmaps/MwmActivity.java	2026-12-25 05:59:50.559829603 +0000
+@@ -2146,7 +2146,7 @@
+     if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper() ||
+         isFinishing() || isDestroyed() || !RoutingController.get().isPlanning() ||
+         token != mValhallaChoices.token() || routes == null || routes.isEmpty() ||
+-        routes.size() > 3 || mValhallaChoices.ready()) return false;
++        routes.size() > 4 || mValhallaChoices.ready()) return false;
+     java.util.List<Cb6ValhallaChoices.Route> snapshot = new java.util.ArrayList<>(routes);
+     Cb6ValhallaChoices staged = new Cb6ValhallaChoices();
+     Cb6ValhallaChoices.Guidance guidance = (generation, shape, policy) -> {
+@@ -2184,7 +2184,8 @@
+     if(preferredUnavailable){preferred=0;pick=0;}
+     if(!app.organicmaps.sdk.Framework.nativeCb6Import(snapshot.get(0).packet,
+         snapshot.size()>1?snapshot.get(1).packet:null,
+-        snapshot.size()>2?snapshot.get(2).packet:null,pick,preferred))return false;
++        snapshot.size()>2?snapshot.get(2).packet:null,
++        snapshot.size()>3?snapshot.get(3).packet:null,pick,preferred))return false;
+     if(!mValhallaChoices.attach(token,snapshot,guidance))return false;
+     mValhallaChoices.markImported(pick,preferred);
+     showCb6ChoicePanel();
+@@ -2223,8 +2224,8 @@
+     android.view.View root = findViewById(android.R.id.content);
+     if (!(root instanceof android.widget.FrameLayout)) return;
+     android.widget.FrameLayout content = (android.widget.FrameLayout) root;
+-    final int[] colors = {0xff1e73eb, 0xff14965a, 0xffe98218};
+-    final String[] labels = {"推奨ルート", "無料高速道路優先", "一般道路優先", "別候補"};
++    final int[] colors = {0xff1e73eb, 0xff14965a, 0xff1e73eb, 0xffe98218, 0xff9333ea};
++    final String[] labels = {"推奨ルート", "無料高速道路優先", "一般道路①", "一般道路②", "有料高速（手動選択）"};
+     android.widget.LinearLayout panel = new android.widget.LinearLayout(this);
+     panel.setOrientation(android.widget.LinearLayout.VERTICAL);
+     panel.setBackgroundColor(0xeeffffff);
+@@ -2253,12 +2254,13 @@
+           distinct.add(index);
+           boolean selected = "1".equals(f[2]);
+           String ic = f[7].isEmpty() ? "IC/JCT情報なし" : f[7];
+-          String toll = "1".equals(f[5]) ? "料金未確認区間あり" : "有料回避";
++          String toll = "1".equals(f[5]) ? "有料区間あり" : "有料回避";
+           b.setText(String.format(java.util.Locale.JAPAN, "%s%s  %.1fkm・%d分\n%s / %s",
+-              selected ? "● " : "", policy == 3 && "1".equals(f[6]) ? "無料高速別候補" : labels[policy],
++              selected ? "● " : "", labels[policy],
+               Double.parseDouble(f[3])/1000.0,
+               Math.round(Double.parseDouble(f[4])/60.0), toll, ic));
+-          b.setTextColor(colors[index]);
++          if(f.length<9)continue;
++          b.setTextColor(colors[Integer.parseInt(f[8])]);
+           b.setOnClickListener(v -> {
+             if (token != mValhallaChoices.token() || external != mValhallaChoices.ready() ||
+                 !RoutingController.get().isPlanning()) return;
+diff -ruN original/source/android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp source/android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp
+--- original/source/android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp	2026-12-25 03:43:16.000000000 +0000
++++ source/android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp	2026-12-25 05:59:02.580486643 +0000
+@@ -1635,12 +1635,12 @@
+ }
+ 
+ JNIEXPORT jboolean JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6Import(
+-    JNIEnv * env, jclass, jstring a, jstring b, jstring c, jint pick, jint mode)
++    JNIEnv * env, jclass, jstring a, jstring b, jstring c, jstring d, jint pick, jint mode)
+ {
+-  if (!a || (!b && c)) return false;
+-  for (auto s : {a,b,c}) if (s && env->GetStringUTFLength(s)>1048576) return false;
++  if (!a || (!b && (c || d)) || (!c && d)) return false;
++  for (auto s : {a,b,c,d}) if (s && env->GetStringUTFLength(s)>1048576) return false;
+   std::vector<std::string> packets;
+-  for (auto s : {a,b,c})
++  for (auto s : {a,b,c,d})
+   {
+     if (!s) break;
+     packets.emplace_back(jni::ToNativeString(env,s));
+diff -ruN original/source/android/sdk/src/main/java/app/organicmaps/sdk/Framework.java source/android/sdk/src/main/java/app/organicmaps/sdk/Framework.java
+--- original/source/android/sdk/src/main/java/app/organicmaps/sdk/Framework.java	2026-12-25 03:43:16.000000000 +0000
++++ source/android/sdk/src/main/java/app/organicmaps/sdk/Framework.java	2026-12-25 05:59:02.579603206 +0000
+@@ -234,7 +234,7 @@
+   public static native boolean nativeCb6SelectChoice(int index, int policy);
+   @androidx.annotation.Keep
+   public static native long nativeCb6SelectionVersion();
+-  public static native boolean nativeCb6Import(String a,String b,String c,int pick,int mode);
++  public static native boolean nativeCb6Import(String a,String b,String c,String d,int pick,int mode);
+   public static native boolean nativeCb6MatchGeometry(String shape, int policy, int index, boolean select);
+   @androidx.annotation.Keep
+   public static native boolean nativeCb6CanFollowMobile();
+diff -ruN original/source/libs/drape_frontend/color_constants.cpp source/libs/drape_frontend/color_constants.cpp
+--- original/source/libs/drape_frontend/color_constants.cpp	2026-12-25 03:43:16.000000000 +0000
++++ source/libs/drape_frontend/color_constants.cpp	2026-12-25 05:59:50.562583700 +0000
+@@ -128,6 +128,7 @@
+   // F19C preview colors, independent of traffic coloring and map theme.
+   if (constant == "CB6RouteBlue") return dp::Color(30, 115, 235, 255);
+   if (constant == "CB6RouteGreen") return dp::Color(20, 150, 90, 255);
++  if (constant == "CB6RoutePurple") return dp::Color(147, 51, 234, 255);
+   if (constant == "CB6RouteOrange") return dp::Color(233, 130, 24, 255);
+   if (IsTransitColor(constant))
+     return TransitColors().GetColor(constant);
+diff -ruN original/source/libs/drape_frontend/route_renderer.cpp source/libs/drape_frontend/route_renderer.cpp
+--- original/source/libs/drape_frontend/route_renderer.cpp	2026-12-25 03:43:16.000000000 +0000
++++ source/libs/drape_frontend/route_renderer.cpp	2026-12-25 05:59:50.562707461 +0000
+@@ -452,7 +452,7 @@
+   size_t const styleIndex = subrouteData->m_styleIndex;
+   ASSERT_LESS(styleIndex, subrouteInfo.m_subroute->m_style.size(), ());
+   auto const & style = subrouteInfo.m_subroute->m_style[styleIndex];
+-  bool const cb6Preview = style.m_color == "CB6RouteBlue" || style.m_color == "CB6RouteGreen" || style.m_color == "CB6RouteOrange";
++  bool const cb6Preview = style.m_color == "CB6RouteBlue" || style.m_color == "CB6RouteGreen" || style.m_color == "CB6RouteOrange" || style.m_color == "CB6RoutePurple";
+ 
+   // Set up parameters.
+   gpu::RouteProgramParams params;
+diff -ruN original/source/libs/map/cb6_import.hpp source/libs/map/cb6_import.hpp
+--- original/source/libs/map/cb6_import.hpp	2026-12-25 03:43:16.000000000 +0000
++++ source/libs/map/cb6_import.hpp	2026-12-25 05:59:50.560121377 +0000
+@@ -18,7 +18,7 @@
+     std::string shape,line;
+     if(!getline(in,shape)||shape.size()>524288||!getline(in,line))return false;
+     std::istringstream summary(line);
+-    if(!(summary>>length>>ms>>kind)||length<=0||length>5000000||ms<=0||ms>604800000||kind<0||kind>2)return false;
++    if(!(summary>>length>>ms>>kind)||length<=0||length>5000000||ms<=0||ms>604800000||kind<0||kind>3)return false;
+     int64_t y=0,x=0;
+     std::string_view s(shape);
+     while(!s.empty()){
+@@ -100,11 +100,10 @@
+   route->SetRouteSegments(std::move(segs));
+   route->SetCb6UnknownFare(false);
+   route->SetCb6CertifiedFree(f.kind==1);
+-  route->AddCb6Policy(3);
+-  if(!slot)route->AddCb6Policy(0);
+-  if(f.kind==1)route->AddCb6Policy(1);
+-  if(f.kind==0)route->AddCb6Policy(2);
+-  route->SetCb6Policy(!slot?0:f.kind==1?1:f.kind==0?2:3);
++  int role=f.kind==3?4:f.kind==1?1:2;
++  route->AddCb6Policy(role);
++  if(!slot && role!=4)route->AddCb6Policy(0);
++  route->SetCb6Policy(role);
+   return route;
+ }
+ }
+diff -ruN original/source/libs/map/routing_manager.cpp source/libs/map/routing_manager.cpp
+--- original/source/libs/map/routing_manager.cpp	2026-12-25 03:43:16.000000000 +0000
++++ source/libs/map/routing_manager.cpp	2026-12-25 05:59:50.561720024 +0000
+@@ -927,9 +927,9 @@
+ 
+ namespace
+ {
+-std::string Cb6ChoiceColor(size_t index)
++std::string Cb6ChoiceColor(int role)
+ {
+-  return index == 0 ? "CB6RouteBlue" : index == 1 ? "CB6RouteGreen" : "CB6RouteOrange";
++  return role == 1 ? "CB6RouteGreen" : role == 3 ? "CB6RouteOrange" : role == 4 ? "CB6RoutePurple" : "CB6RouteBlue";
+ }
+ 
+ std::string Cb6IcSummary(Route const & route)
+@@ -970,7 +970,7 @@
+   auto const & selected = m_routingSession.GetCb6SelectedRoute();
+   if (choices.empty() || m_routingSession.IsFollowing()) return {};
+   std::vector<std::string> rows;
+-  for (int policy = 0; policy <= 3; ++policy)
++  for (int policy = 0; policy <= 4; ++policy)
+   {
+     bool found = false;
+     for (size_t i = 0; i < choices.size(); ++i)
+@@ -1000,17 +1000,24 @@
+ 
+ bool RoutingManager::ImportCb6(std::vector<std::string> const & packets,int pick,int mode)
+ {
+-  if(!m_drapeEngine || m_currentRouterType!=routing::RouterType::Vehicle || packets.empty() || packets.size()>3 || GetRoutePointsCount()!=2 ||
++  if(!m_drapeEngine || m_currentRouterType!=routing::RouterType::Vehicle || packets.empty() || packets.size()>4 || GetRoutePointsCount()!=2 ||
+      m_routingSession.IsFollowing())return false;
+   auto current=m_routingSession.GetCb6SelectedRoute();
+   bool const direct = IsCb6DirectPending();
+   if(direct ? m_cb6DirectPoints.size()!=2 : (!current || !current->IsValid() || current->GetSubrouteCount()!=1))return false;
+   std::vector<std::shared_ptr<routing::Route>> routes;
++  int ordinary=0;
+   for(auto const & packet:packets){
+     auto r = direct ? cb6import::build(packet,m_cb6DirectPoints.front().m_position,m_cb6DirectPoints.back().m_position,"CB6Valhalla",m_cb6SelectionVersion,routes.size()) :
+       cb6import::build(packet,current->GetPoly().GetPoints().front(),current->GetPoly().GetPoints().back(),current->GetRouterId(),current->GetCb6RouteId(),routes.size());
+     if(!r || !r->IsValid())return false;
+     for(auto const & other:routes)if(other->GetPoly().GetPoints()==r->GetPoly().GetPoints())return false;
++    int role=r->GetCb6Policy();
++    if(role==2)role+=ordinary++;
++    if(role>4 || ordinary>2 || (routes.empty() && role==4))return false;
++    r->SetCb6Role(role);
++    r->SetCb6PolicyMask((1u<<role) | (routes.empty()?1u:0u));
++    r->SetCb6Policy(role);
+     routes.push_back(std::move(r));
+   }
+   if(pick<0 || static_cast<size_t>(pick)>=routes.size())return false;
+@@ -1030,7 +1037,7 @@
+ 
+ bool RoutingManager::MatchCb6Geometry(std::string const & shape, int policy, int index, bool select)
+ {
+-  if (m_currentRouterType != routing::RouterType::Vehicle || index < 0 || index > 2 || policy < 0 || policy > 3 || m_routingSession.IsFollowing()) return false;
++  if (m_currentRouterType != routing::RouterType::Vehicle || index < 0 || index > 3 || policy < 0 || policy > 4 || m_routingSession.IsFollowing()) return false;
+   auto const & choices = m_routingSession.GetCb6Choices();
+   int found = -1;
+   for (size_t i = 0; i < choices.size(); ++i)
+@@ -1089,7 +1096,7 @@
+   if (ambiguous || selected == choices.size()) return false;
+   int policy = choices[selected]->GetCb6Policy();
+   if (!(choices[selected]->GetCb6PolicyMask() & (1u << policy)))
+-    for (int p = 0; p <= 3; ++p)
++    for (int p = 0; p <= 4; ++p)
+       if (choices[selected]->GetCb6PolicyMask() & (1u << p)) { policy = p; break; }
+   return SelectCb6Choice(selected, policy);
+ }
+@@ -1107,7 +1114,7 @@
+   for (size_t i = 0; i < choices.size(); ++i)
+   {
+     auto const & other = *choices[i];
+-    if (&other == &route) { choiceColor = Cb6ChoiceColor(i); continue; }
++    if (&other == &route) { choiceColor = Cb6ChoiceColor(other.GetCb6Role()); continue; }
+     double distance = 0.0;
+     std::vector<RouteSegment> segments;
+     for (size_t j = 0; j < other.GetSubrouteCount(); ++j)
+@@ -1119,7 +1126,7 @@
+       distance = segments.back().GetDistFromBeginningMerc();
+       sub->m_routeType = df::RouteType::Car;
+       sub->m_traffic.clear();
+-      sub->AddStyle(df::SubrouteStyle(Cb6ChoiceColor(i), Cb6ChoiceColor(i)));
++      sub->AddStyle(df::SubrouteStyle(Cb6ChoiceColor(other.GetCb6Role()), Cb6ChoiceColor(other.GetCb6Role())));
+       auto id = m_drapeEngine.SafeCallWithResult(&df::DrapeEngine::AddSubroute,
+           df::SubrouteConstPtr(sub.release()));
+       lock_guard<mutex> lock(m_drapeSubroutesMutex);
+diff -ruN original/source/libs/routing/route.hpp source/libs/routing/route.hpp
+--- original/source/libs/routing/route.hpp	2026-12-25 03:43:16.000000000 +0000
++++ source/libs/routing/route.hpp	2026-12-25 05:59:50.560411310 +0000
+@@ -361,6 +361,9 @@
+   // F19C transient search result metadata, never saved to settings.
+   // -1 = native/automatic request, 0 = recommended, 1 = certified free,
+   // 2 = general roads, 3 = ordinary native alternate.
++  int GetCb6Role() const { return m_cb6Role; }
++  void SetCb6Role(int role) { m_cb6Role=role; }
++  void SetCb6PolicyMask(unsigned mask) { m_cb6PolicyMask=mask; }
+   int GetCb6Policy() const { return m_cb6Policy; }
+   void SetCb6Policy(int policy) { m_cb6Policy = policy; }
+   uint64_t GetCb6RouteId() const { return m_routeId; }
+@@ -389,6 +392,7 @@
+ private:
+   bool m_cb6UnknownFare = false;
+   int m_cb6Policy = -1;
++  int m_cb6Role = -1;
+   unsigned m_cb6PolicyMask = 0;
+   bool m_cb6CertifiedFree = false;
+   std::vector<std::shared_ptr<Route>> m_cb6Alternatives;
+diff -ruN original/source/libs/routing/routing_session.cpp source/libs/routing/routing_session.cpp
+--- original/source/libs/routing/routing_session.cpp	2026-12-25 03:43:16.000000000 +0000
++++ source/libs/routing/routing_session.cpp	2026-12-25 05:59:50.562167155 +0000
+@@ -704,10 +704,10 @@
+ {
+   CHECK_THREAD_CHECKER(m_threadChecker, ());
+   if (m_isFollowing || IsBuilding() || IsFinished() || index >= m_cb6Choices.size() ||
+-      policy < 0 || policy > 3) return false;
++      policy < 0 || policy > 4) return false;
+   auto candidate = m_cb6Choices[index];
+   if (!(candidate->GetCb6PolicyMask() & (1u << policy))) return false;
+-  candidate->SetCb6Policy(policy == 3 && candidate->HasCb6CertifiedFree() ? 1 : policy);
++  candidate->SetCb6Policy(policy);
+   AssignRoute(candidate, RouterResultCode::NoError);
+   return true;
+ }
+diff -ruN original/source/libs/routing/routing_session.hpp source/libs/routing/routing_session.hpp
+--- original/source/libs/routing/routing_session.hpp	2026-12-25 03:43:16.000000000 +0000
++++ source/libs/routing/routing_session.hpp	2026-12-25 05:59:02.583104515 +0000
+@@ -170,7 +170,7 @@
+   bool SelectCb6Choice(size_t index, int policy);
+   bool ImportCb6(std::vector<std::shared_ptr<Route>> candidates,int pick,int mode)
+   {
+-    if (candidates.empty() || candidates.size()>3 || pick<0 || static_cast<size_t>(pick)>=candidates.size() || mode<0 || mode>3 ||
++    if (candidates.empty() || candidates.size()>4 || pick<0 || static_cast<size_t>(pick)>=candidates.size() || mode<0 || mode>4 ||
+         m_isFollowing || IsBuilding() || IsFinished() || !m_route || !m_route->IsValid()) return false;
+     for(auto const & c:candidates)
+       if(!c || !c->IsValid() || c->HasCb6UnknownFare()) return false;

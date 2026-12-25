@@ -1,0 +1,104 @@
+diff -ruN previous/android/app/src/main/java/app/organicmaps/Cb6Fare.java source/android/app/src/main/java/app/organicmaps/Cb6Fare.java
+--- previous/android/app/src/main/java/app/organicmaps/Cb6Fare.java	2026-12-25 06:00:41.245654610 +0000
++++ source/android/app/src/main/java/app/organicmaps/Cb6Fare.java	2026-12-25 06:00:41.085811613 +0000
+@@ -53,14 +53,18 @@
+       if(use.equals("ramp")){
+         int end=i;
+         boolean clean=true,marked=false;
++        int certifiedPaid=0;
+         while(end<a.length() && a.getJSONObject(end).getString("use").equals("ramp")){
+           JSONObject z=a.getJSONObject(end++);long k=z.getLong("id");
+           if(Cb6Pending.has(k))clean=false;
+-          if(paid.contains(k)||z.getBoolean("toll")){t.paid++;clean=false;}
++          if(paid.contains(k) && !Cb6Pending.has(k) && !partial.contains(k))certifiedPaid++;
++          else if(z.getBoolean("toll"))clean=false;
+           if(partial.contains(k)||k<=0)clean=false;
+           marked|=express(z)||free.contains(k);
+         }
+-        if(clean && connection(a,i,end))t.access+=end-i;
++        if(clean && certifiedPaid==end-i)t.paid+=certifiedPaid;
++        else if(certifiedPaid>0)t.unknown+=end-i;
++        else if(clean && connection(a,i,end))t.access+=end-i;
+         else if(clean && !marked && i>0 && end<a.length() &&
+                 !free.contains(a.getJSONObject(i-1).getLong("id")) && !free.contains(a.getJSONObject(end).getLong("id")) && !express(a.getJSONObject(i-1)) && !express(a.getJSONObject(end)))t.ordinary+=end-i;
+         else t.unknown+=end-i;
+@@ -69,7 +73,7 @@
+       if(id<=0 || partial.contains(id) || Cb6Pending.has(id))t.unknown++;
+       else if(paid.contains(id))t.paid++;
+       else if(free.contains(id)){if(express(e))t.express++;else t.ordinary++;}
+-      else if(e.getBoolean("toll"))t.paid++;
++      else if(e.getBoolean("toll"))t.unknown++;
+       else if(express(e)||!(use.equals("road")||use.equals("service_road")||use.equals("driveway")||use.equals("turn_channel")))t.unknown++;
+       else t.ordinary++;
+       i++;
+diff -ruN previous/libs/routing/routing_session.cpp source/libs/routing/routing_session.cpp
+--- previous/libs/routing/routing_session.cpp	2026-12-25 06:00:41.251330226 +0000
++++ source/libs/routing/routing_session.cpp	2026-12-25 06:00:41.085439207 +0000
+@@ -80,6 +80,7 @@
+ {
+   CHECK_THREAD_CHECKER(m_threadChecker, ());
+   CHECK(m_router, ());
++  m_cb6DirectPending = false;
+   m_cb6Choices.clear();
+   m_checkpoints = checkpoints;
+   m_router->ClearState();
+@@ -89,6 +90,30 @@
+   m_routingRebuildAnnounceCount = 0;
+ }
+ 
++void RoutingSession::PrepareCb6Direct(Checkpoints const & checkpoints)
++{
++  PrepareRouteBuild(checkpoints);
++  RemoveRoute();
++  m_cb6DirectPending = true;
++  SetState(SessionState::RouteBuilding);
++}
++
++bool RoutingSession::ImportCb6Direct(std::vector<std::shared_ptr<Route>> candidates, int pick, int mode)
++{
++  CHECK_THREAD_CHECKER(m_threadChecker, ());
++  if (!m_cb6DirectPending || m_isFollowing || candidates.empty() || candidates.size() > 4 ||
++      pick < 0 || static_cast<size_t>(pick) >= candidates.size() || mode < 0 || mode > 4) return false;
++  for (auto const & c : candidates)
++    if (!c || !c->IsValid() || c->HasCb6UnknownFare()) return false;
++  auto selected = candidates[pick];
++  if (!(selected->GetCb6PolicyMask() & (1u << mode)) || (selected->GetCb6Role() == 4 && mode != 4)) return false;
++  selected->SetCb6Policy(mode);
++  m_cb6Choices = std::move(candidates);
++  m_cb6DirectPending = false;
++  AssignRoute(selected, RouterResultCode::NoError);
++  return true;
++}
++
+ void RoutingSession::BuildRoute(Checkpoints const & checkpoints, uint32_t timeoutSec)
+ {
+   PrepareRouteBuild(checkpoints);
+@@ -254,6 +279,7 @@
+ 
+ void RoutingSession::Reset()
+ {
++  m_cb6DirectPending = false;
+   m_cb6Choices.clear();
+   CHECK_THREAD_CHECKER(m_threadChecker, ());
+   ASSERT(m_router != nullptr, ());
+diff -ruN previous/libs/routing/routing_session.hpp source/libs/routing/routing_session.hpp
+--- previous/libs/routing/routing_session.hpp	2026-12-25 06:00:41.252143654 +0000
++++ source/libs/routing/routing_session.hpp	2026-12-25 06:00:41.084338487 +0000
+@@ -168,6 +168,9 @@
+   std::shared_ptr<Route> const & GetCb6SelectedRoute() const { return m_route; }
+   std::vector<std::shared_ptr<Route>> const & GetCb6Choices() const { return m_cb6Choices; }
+   bool SelectCb6Choice(size_t index, int policy);
++  bool IsCb6DirectPending() const { return m_cb6DirectPending; }
++  void PrepareCb6Direct(Checkpoints const & checkpoints);
++  bool ImportCb6Direct(std::vector<std::shared_ptr<Route>> candidates, int pick, int mode);
+   bool ImportCb6(std::vector<std::shared_ptr<Route>> candidates,int pick,int mode)
+   {
+     if (candidates.empty() || candidates.size()>4 || pick<0 || static_cast<size_t>(pick)>=candidates.size() || mode<0 || mode>4 ||
+@@ -217,6 +220,7 @@
+ private:
+   std::unique_ptr<AsyncRouter> m_router;
+   std::shared_ptr<Route> m_route;
++  bool m_cb6DirectPending = false;
+   std::vector<std::shared_ptr<Route>> m_cb6Choices;
+   SessionState m_state;
+   bool m_isFollowing;
