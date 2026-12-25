@@ -1,0 +1,55 @@
+{
+  "base": "0be0808678cd33f64b319c510e9caee4f0dc8aba",
+  "base_run": 51705062934,
+  "max_routes": 4,
+  "roles": [
+    {
+      "id": "free",
+      "max": 1,
+      "color": "green"
+    },
+    {
+      "id": "ordinary_primary",
+      "max": 1,
+      "color": "blue"
+    },
+    {
+      "id": "ordinary_alternative",
+      "max": 1,
+      "color": "orange"
+    },
+    {
+      "id": "paid",
+      "max": 1,
+      "color": "purple",
+      "manual_only": true
+    }
+  ],
+  "recommended": {
+    "eligible": [
+      "free",
+      "ordinary_primary",
+      "ordinary_alternative"
+    ],
+    "criterion": "validated travel time",
+    "alias": true
+  },
+  "omit": [
+    "unreasonable highway",
+    "duplicate",
+    "unnecessary detour",
+    "unknown fare"
+  ],
+  "preserve": [
+    "direct Valhalla",
+    "selected width",
+    "replan mode"
+  ],
+  "require": [
+    "actual route replay",
+    "limited ARM64 compile",
+    "Java compile",
+    "fare and ETA validation"
+  ],
+  "apk": false
+}
