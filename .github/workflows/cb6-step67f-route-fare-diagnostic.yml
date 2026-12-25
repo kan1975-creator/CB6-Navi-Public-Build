@@ -103,6 +103,42 @@ jobs:
             adb exec-out screencap -p > evidence/routes.png
             adb logcat -d > evidence/logcat.txt
             echo 'Route and fare evidence captured; independent official fare comparison required'
+      - name: Independent fare comparison (fail closed)
+        if: always()
+        run: |
+          mkdir -p evidence
+          python3 - <<'PY'
+          import json, pathlib, sys
+          # Independent reference must contain official source and directed segment identifiers.
+          ref=pathlib.Path("audit/official_fare_reference.json")
+          actual=pathlib.Path("evidence/actual_route_segments.json")
+          report={"status":"UNVERIFIED","errors":[]}
+          try:
+              reference=json.loads(ref.read_text())
+              routes=json.loads(actual.read_text())
+              assert reference["source_url"].startswith("https://"), "Missing official source"
+              index={}
+              for seg in reference["segments"]:
+                  key=(str(seg["id"]),str(seg["direction"]))
+                  assert key not in index
+                  assert seg["fare"] in ("free","paid")
+                  index[key]=seg["fare"]
+              assert routes, "No actual routes"
+              for route in routes:
+                  assert route["segments"], "Empty route"
+                  for seg in route["segments"]:
+                      key=(str(seg["id"]),str(seg["direction"]))
+                      expected=index.get(key)
+                      if expected is None or seg["fare"]!=expected:
+                          report["errors"].append({"key":key,"expected":expected,"actual":seg["fare"]})
+                      if route["mode"]!=4 and expected=="paid":
+                          report["errors"].append({"key":key,"error":"Paid segment in non-paid mode"})
+              report["status"]="FAIL" if report["errors"] else "PASS"
+          except Exception as e:
+              report["errors"].append(str(e))
+          pathlib.Path("evidence/independent-fare-report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2))
+          sys.exit(0 if report["status"]=="PASS" else 1)
+          PY
       - name: Save diagnostic evidence
         if: always()
         uses: actions/upload-artifact@v4
