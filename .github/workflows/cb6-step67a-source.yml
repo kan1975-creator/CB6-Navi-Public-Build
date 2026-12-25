@@ -1,0 +1,72 @@
+name: CB6 Step67A source extraction
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: ['.github/workflows/cb6-step67a-source.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    env:
+      SKIP_MAP_DOWNLOAD: '1'
+      SKIP_GENERATE_SYMBOLS: '1'
+      SKIP_GENERATE_DRULES: '1'
+      SKIP_GENERATE_JSON_STRINGS: '1'
+      SKIP_GENERATE_STRINGS: '1'
+      SKIP_GENERATE_SERBIAN_LATIN_STRINGS: '1'
+      SKIP_PYTHON_VENV: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 619e2ba9dec577a2f745a8af07f7039c5d745b7b
+          path: handoff
+          sparse-checkout: |
+            build-support/e230-102/litert-offline
+          persist-credentials: false
+      - name: Restore saved product tree and Java deltas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence handoff/build-support/e230-102/out
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17682416161/zip" > product.zip
+          git clone --filter=blob:none --no-checkout https://github.com/CoMaps/comaps.git comaps
+          git -C comaps checkout 7113ccb5f086183f8884b2aa4e58c987466b6704
+          python3 - <<'PY'
+          import zipfile,pathlib
+          with zipfile.ZipFile('product.zip') as z:
+              for n in z.namelist():
+                  if not n.startswith(('comaps/android/','comaps/libs/')) or n.endswith('/'): continue
+                  if '/assets/' in n or '/build/' in n or '/.gradle/' in n or 'secure.properties' in n or n.endswith('.keystore'): continue
+                  p=pathlib.Path(n)
+                  p.parent.mkdir(parents=True,exist_ok=True)
+                  p.write_bytes(z.read(n))
+          PY
+          git -C comaps apply ../build-support/step61b/Step60Y_product.patch
+          git -C comaps apply ../build-support/step64e/Step64E_integrated.patch
+          echo '28538f1f7350226881b5af0983e0916b573daa09918b1df4bbc291aa5e0b5d13  build-support/step64i/Step64I_direct_session.patch' | sha256sum -c -
+          echo '21e2756ee429c15025f2421c910b2afd94120449399600960bd155e272ccdb1f  build-support/step64i/Step64I_direct_connection.patch' | sha256sum -c -
+          git -C comaps apply ../build-support/step64i/Step64I_direct_connection.patch
+          git -C comaps apply ../build-support/step64k/Step64K_safety.patch
+          echo '37bd18e5581d0abfc1228829d70bda095d3278cb9bd03360f53305a696a2ec6d  build-support/step64m/Step64M_replan.patch' | sha256sum -c -
+          git -C comaps apply --check ../build-support/step64m/Step64M_replan.patch
+          git -C comaps apply ../build-support/step64m/Step64M_replan.patch
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+          root=Path('comaps')
+          for p in root.rglob('*'):
+              if not p.is_file() or p.suffix not in ('.java','.cpp','.hpp','.h','.fsh','.vsh'): continue
+              if p.name.startswith('Cb6') or p.name in ('MwmActivity.java','RoutingController.java','Framework.java','Framework.cpp','routing_manager.cpp','routing_manager.hpp','routing_session.cpp','routing_session.hpp','cb6_import.hpp','route_builder.cpp','route_shape.cpp','route_renderer.cpp','route.hpp','route.cpp','color_constants.hpp','color_constants.cpp'):
+                  q=Path('evidence/source')/p.relative_to(root)
+                  q.parent.mkdir(parents=True,exist_ok=True)
+                  shutil.copyfile(p,q)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP67A_SOURCE
+          path: evidence/
+          if-no-files-found: error
