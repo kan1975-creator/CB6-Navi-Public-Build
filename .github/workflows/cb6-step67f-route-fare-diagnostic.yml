@@ -257,15 +257,24 @@ jobs:
           adb root
           adb wait-for-device
           test "$(adb shell id -u | tr -d '\r')" = 0
-          adb push frida-server /data/local/tmp/cb6-frida-server
-          adb shell chmod 755 /data/local/tmp/cb6-frida-server
-          adb shell 'nohup /data/local/tmp/cb6-frida-server >/data/local/tmp/cb6-frida.log 2>&1 </dev/null &'
-          ready=0
-          for i in $(seq 1 60); do
-            if adb shell pm path android | grep -q '^package:'; then ready=1; break; fi
-            sleep 2
+          adb shell cat /proc/meminfo > evidence/ram-meminfo.txt
+          adb shell getprop sys.boot_completed > evidence/boot-completed.txt
+          stable=0
+          previous=""
+          for i in $(seq 1 90); do
+            current=$(adb shell pidof system_server | tr -d '\r' || true)
+            if [ -n "$current" ] && adb shell service check package | grep -q 'found' && adb shell pm path android | grep -q '^package:'; then
+              if [ "$current" = "$previous" ]; then stable=$((stable+1)); else stable=1; fi
+              previous="$current"
+              if [ "$stable" -ge 6 ]; then break; fi
+            else
+              stable=0
+              previous=""
+            fi
+            sleep 5
           done
-          if [ "$ready" != 1 ]; then adb logcat -d > evidence/install-logcat.txt; exit 1; fi
+          if [ "$stable" -lt 6 ]; then adb logcat -d > evidence/install-logcat.txt; exit 1; fi
+          echo "$previous" > evidence/stable-system-server-pid.txt
           adb shell df -h /data > evidence/install-storage.txt
           adb shell getprop ro.product.cpu.abilist > evidence/install-abi.txt
           if ! adb install --no-streaming -g existing.apk > evidence/install-result.txt 2>&1; then
@@ -275,6 +284,11 @@ jobs:
           fi
           cat evidence/install-result.txt
           adb install --no-streaming helper/input.apk
+          adb push frida-server /data/local/tmp/cb6-frida-server
+          adb shell chmod 755 /data/local/tmp/cb6-frida-server
+          adb shell 'nohup /data/local/tmp/cb6-frida-server >/data/local/tmp/cb6-frida.log 2>&1 </dev/null &'
+          sleep 3
+          adb shell pidof cb6-frida-server > evidence/frida-pid.txt || true
           adb emu geo fix 141.3545 43.0621
           adb shell monkey -p jp.cb6.navi -c android.intent.category.LAUNCHER 1
           sleep 25
