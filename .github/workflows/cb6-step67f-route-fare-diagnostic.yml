@@ -265,8 +265,21 @@ jobs:
             adb push frida-server /data/local/tmp/cb6-frida-server
             adb shell chmod 755 /data/local/tmp/cb6-frida-server
             adb shell 'nohup /data/local/tmp/cb6-frida-server >/data/local/tmp/cb6-frida.log 2>&1 </dev/null &'
-            adb install -g existing.apk
-            adb install helper/input.apk
+            ready=0
+            for i in $(seq 1 60); do
+              if adb shell pm path android | grep -q '^package:'; then ready=1; break; fi
+              sleep 2
+            done
+            if [ "$ready" != 1 ]; then adb logcat -d > evidence/install-logcat.txt; exit 1; fi
+            adb shell df -h /data > evidence/install-storage.txt
+            adb shell getprop ro.product.cpu.abilist > evidence/install-abi.txt
+            if ! adb install --no-streaming -g existing.apk > evidence/install-result.txt 2>&1; then
+              cat evidence/install-result.txt
+              adb logcat -d > evidence/install-logcat.txt
+              exit 1
+            fi
+            cat evidence/install-result.txt
+            adb install --no-streaming helper/input.apk
             adb emu geo fix 141.3545 43.0621
             adb shell monkey -p jp.cb6.navi -c android.intent.category.LAUNCHER 1
             sleep 25
