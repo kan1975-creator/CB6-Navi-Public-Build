@@ -291,18 +291,41 @@ jobs:
           adb shell pidof cb6-frida-server > evidence/frida-pid.txt || true
           adb emu geo fix 141.3545 43.0621
           adb shell monkey -p jp.cb6.navi -c android.intent.category.LAUNCHER 1
-          sleep 25
-          pid=$(adb shell pidof jp.cb6.navi | tr -d '\r')
-          test -n "$pid"
+          hook_pid=""
+          collect() {
+            rc=$?
+            trap - EXIT
+            set +e
+            echo "$rc" > evidence/diagnostic-exit.txt
+            timeout 20 adb logcat -d -b all > evidence/exit-logcat.txt 2>&1
+            timeout 15 adb shell ps -A > evidence/exit-processes.txt 2>&1
+            timeout 15 adb shell dumpsys activity activities > evidence/exit-activities.txt 2>&1
+            timeout 15 adb shell cat /data/local/tmp/cb6-frida.log > evidence/frida-server.log 2>&1
+            if [ -n "$hook_pid" ]; then kill "$hook_pid" 2>/dev/null || true; fi
+            if [ -f evidence/hook.log ]; then tail -40 evidence/hook.log; fi
+            exit "$rc"
+          }
+          trap collect EXIT
+          echo APP_PID_WAIT | tee evidence/stage.txt
+          pid=""
+          for i in $(seq 1 60); do
+            pid=$(adb shell pidof jp.cb6.navi | tr -d '\r' | awk '{print $1}' || true)
+            echo "$i pid=$pid" >> evidence/app-pid-poll.txt
+            if [[ "$pid" =~ ^[0-9]+$ ]]; then break; fi
+            sleep 2
+          done
+          [[ "$pid" =~ ^[0-9]+$ ]] || { echo APP_PID_MISSING; exit 1; }
+          echo "$pid" > evidence/app-pid.txt
+          echo FRIDA_ATTACH | tee evidence/stage.txt
           hook-env/bin/python -u capture.py --pid "$pid" > evidence/hook.log 2>&1 &
           hook_pid=$!
-          trap 'kill "$hook_pid" 2>/dev/null || true' EXIT
-          for i in $(seq 1 40); do
+          for i in $(seq 1 60); do
             if grep -q JNI_HOOK_READY evidence/hook.log; then break; fi
-            kill -0 "$hook_pid"
+            if ! kill -0 "$hook_pid" 2>/dev/null; then echo FRIDA_ATTACH_EXIT; cat evidence/hook.log; exit 1; fi
             sleep 1
           done
-          grep -q JNI_HOOK_READY evidence/hook.log
+          grep -q JNI_HOOK_READY evidence/hook.log || { echo JNI_HOOK_TIMEOUT; exit 1; }
+          echo JNI_HOOK_READY | tee evidence/stage.txt
           python3 -c 'exec("import subprocess as s,time,re,xml.etree.ElementTree as E\ndef adb(*a): return s.check_output([\"adb\",*a])\ndef snap(name):\n    adb(\"shell\",\"uiautomator\",\"dump\",\"/sdcard/window.xml\")\n    adb(\"pull\",\"/sdcard/window.xml\",\"evidence/\"+name+\".xml\")\n    open(\"evidence/\"+name+\".png\",\"wb\").write(adb(\"exec-out\",\"screencap\",\"-p\"))\n    return list(E.parse(\"evidence/\"+name+\".xml\").iter(\"node\"))\ndef tap(n):\n    b=list(map(int,re.findall(r\"\\d+\",n.get(\"bounds\",\"\"))))\n    assert len(b)==4\n    adb(\"shell\",\"input\",\"tap\",str((b[0]+b[2])//2),str((b[1]+b[3])//2))\ndef label(n): return (n.get(\"text\",\"\")+\" \"+n.get(\"content-desc\",\"\")).strip().lower()\ndeadline=time.monotonic()+480\nlast={}\ni=0\nwhile time.monotonic()<deadline:\n    nodes=snap(\"maps\")\n    setup=[n for n in nodes if n.get(\"resource-id\",\"\").endswith(\":id/btn_download_resources\")]\n    search=[n for n in nodes if n.get(\"enabled\")==\"true\" and (n.get(\"resource-id\",\"\").split(\"/\")[-1] in (\"search\",\"btn_search\",\"search_button\",\"search_frame\") or label(n) in (\"search\",\"検索\"))]\n    if not setup and search:\n        tap(search[0])\n        print(\"MAP_READY_SEARCH_OPEN\",flush=True)\n        break\n    candidates=[n for n in nodes if n.get(\"enabled\")==\"true\" and (label(n) in (\"go to map\",\"download\",\"download maps\",\"continue\",\"地図へ\",\"地図に移動\",\"ダウンロード\",\"続行\") or (n in setup and n.get(\"clickable\")==\"true\"))]\n    for n in candidates:\n        k=(n.get(\"resource-id\"),label(n))\n        if time.monotonic()-last.get(k,-1000)>20:\n            print(\"Setup control:\",n.attrib,flush=True)\n            tap(n)\n            last[k]=time.monotonic()\n            break\n    time.sleep(5)\nelse: raise AssertionError(\"Map/search readiness timeout\")")' || { adb logcat -d > evidence/logcat.txt; exit 1; }
           sleep 5
           python3 facility.py
