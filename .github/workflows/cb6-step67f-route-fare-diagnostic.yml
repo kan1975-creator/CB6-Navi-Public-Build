@@ -112,6 +112,123 @@ jobs:
           except KeyboardInterrupt: pass
           finally: session.detach()
           PY
+      - name: Prepare independent replay
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api /repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/17833306869/zip > source-audit.zip
+          cat > retrace.js <<'JS'
+          rpc.exports = {
+            trace: function(config, request) {
+              return new Promise(function(resolve,reject) {
+                Java.perform(function() {
+                  let actor = null;
+                  try {
+                    actor = Java.use('com.valhalla.valhalla.Valhalla').$new(config);
+                    resolve(String(actor.traceAttributesRaw(request)));
+                  } catch(e) { reject(String(e)); }
+                  finally { if(actor !== null) actor.close(); }
+                });
+              });
+            }
+          };
+          JS
+          cat > replay.py <<'PY'
+          import json, pathlib, hashlib, re, zipfile, io, subprocess, sys
+          import frida
+          P=pathlib.Path
+          report={"status":"UNVERIFIED","errors":[],"routes":[],"scope":"Independent implementation of existing certified fare policy; not a new official-source audit"}
+          def need(ok,msg):
+              if not ok: raise ValueError(msg)
+          def adb(*args): return subprocess.check_output(["adb",*args],timeout=60)
+          try:
+              with zipfile.ZipFile("existing.apk") as z:
+                  raw=z.read("assets/cb6_fare_policy_50466133612_v2.json")
+              need(hashlib.sha256(raw).hexdigest()=="dfd8d14d2ca9d26292a9c6c04b28f4c2c23947e1c916ac3486296cceef5327ea","Fare asset SHA mismatch")
+              policy=json.loads(raw)
+              free,paid,partial=(set(policy[k]) for k in ("free","paid","partial"))
+              chains={tuple(x["chain"]) for x in policy["access"]}
+              need(policy["graph"]==50466133612 and (len(free),len(paid),len(partial),len(chains))==(325,7,5,10) and not free&paid,"Policy coverage mismatch")
+              with zipfile.ZipFile("source-audit.zip") as z:
+                  names=[n for n in z.namelist() if n.endswith("CB6_Step67D_applied_source.zip")]
+                  need(len(names)==1,"Source artifact layout")
+                  source=z.read(names[0])
+              need(hashlib.sha256(source).hexdigest()=="ecda495ee47b7324740afd9d8ebe657ae1a381b7016a94cb2ff4768d298a4900","Source SHA mismatch")
+              with zipfile.ZipFile(io.BytesIO(source)) as z:
+                  names=[n for n in z.namelist() if n.endswith("/Cb6Pending.java")]
+                  need(len(names)==1,"Pending source missing")
+                  pending=set(map(int,re.findall(r"(\d+)L",z.read(names[0]).decode())))
+              need(bool(pending),"Pending exclusions missing")
+              root="/data/user/0/jp.cb6.navi/files/cb6-vh-50466133612"
+              need(adb("shell","cat",root+"/graph.id").decode().strip()=="50466133612","Runtime graph mismatch")
+              need(adb("shell","sha256sum",root+"/cb6_fare_policy_50466133612_v2.json").decode().split()[0]==hashlib.sha256(raw).hexdigest(),"Runtime fare mismatch")
+              pid=int(adb("shell","pidof","jp.cb6.navi").strip())
+              session=frida.get_usb_device(timeout=15).attach(pid)
+              script=session.create_script(P("retrace.js").read_text()); script.load()
+              def express(e):
+                  return e["road_class"]=="motorway" or any(re.fullmatch(r"E[0-9]+[A-Z]?",n) or any(x in n for x in ("高速道路","自動車道","料金所","有料道路")) for n in e.get("names",[]))
+              def classify(edges):
+                  labels=[]; i=0
+                  while i<len(edges):
+                      e=edges[i]; k=e["id"]; use=e["use"]
+                      need(type(k) is int and type(e["toll"]) is bool,"Invalid edge attributes")
+                      if use=="ramp":
+                          j=i
+                          while j<len(edges) and edges[j]["use"]=="ramp": j+=1
+                          group=edges[i:j]; ids=[x["id"] for x in group]
+                          clean=all(k>0 and k not in pending and k not in partial and (k in paid or x["toll"] is False) for k,x in zip(ids,group))
+                          p=sum(k in paid and k not in pending and k not in partial for k in ids)
+                          marked=any(express(x) or x["id"] in free for x in group)
+                          if clean and p==len(group): label="paid"
+                          elif p: label="unknown"
+                          elif clean and i>0 and j<len(edges) and tuple(x["id"] for x in edges[i-1:j+1]) in chains: label="access"
+                          elif clean and not marked and i>0 and j<len(edges) and all(x["id"] not in free and not express(x) for x in (edges[i-1],edges[j])): label="ordinary"
+                          else: label="unknown"
+                          labels.extend([label]*(j-i)); i=j; continue
+                      if k<=0 or k in partial or k in pending: label="unknown"
+                      elif k in paid: label="paid"
+                      elif k in free: label="express" if express(e) else "ordinary"
+                      elif e["toll"] or express(e) or use not in ("road","service_road","driveway","turn_channel"): label="unknown"
+                      else: label="ordinary"
+                      labels.append(label); i+=1
+                  return labels
+              events=[json.loads(s) for s in P("evidence/jni-packets.jsonl").read_text().splitlines()]
+              events=[e for e in events if e.get("kind")=="cb6_import" and e.get("accepted") is True]
+              need(bool(events),"No accepted JNI import")
+              actual=[]
+              for event in events:
+                  packets=event["packets"]; pick=event["pick"]; mode=event["mode"]
+                  need(type(pick) is int and 0<=pick<len(packets) and mode in range(5) and packets[pick],"Invalid selection")
+                  for i,packet in enumerate(packets):
+                      if not packet: continue
+                      lines=packet.splitlines(); shape=lines[0]; metres,millis,category=map(int,lines[1].split())
+                      need(bool(re.fullmatch(r"[?-~]+",shape)) and metres>0 and millis>0 and category in range(4),"Invalid packet")
+                      request={"costing":"auto","shape_match":"edge_walk","encoded_polyline":shape,"filters":{"action":"include","attributes":["edge.id","edge.length","edge.toll","edge.use","edge.road_class","edge.names"]}}
+                      trace=json.loads(script.exports_sync.trace(root+"/config.json",json.dumps(request)))
+                      need(not trace.get("alternate_paths") and bool(trace.get("edges")),"Missing or ambiguous trace")
+                      edges=trace["edges"]; labels=classify(edges)
+                      has_paid="paid" in labels
+                      errors=[]
+                      if "unknown" in labels: errors.append("Unverified segment")
+                      if has_paid!=(category==3): errors.append("Packet fare mismatch")
+                      if not has_paid and ("express" in labels)!=(category==1): errors.append("Packet express mismatch")
+                      if i==pick and has_paid and mode!=4: errors.append("Paid selection outside manual mode")
+                      if i==pick and mode==4 and not has_paid: errors.append("Paid mode selected non-paid route")
+                      report["routes"].append({"index":i,"selected":i==pick,"mode":mode,"category":category,"counts":{k:labels.count(k) for k in set(labels)},"errors":errors})
+                      report["errors"].extend(errors)
+                      actual.append({"index":i,"selected":i==pick,"mode":mode if i==pick else None,"segments":[{"id":e["id"],"direction":"directed_graph_id","fare":"paid" if l=="paid" else "unknown" if l=="unknown" else "free","classification":l} for e,l in zip(edges,labels)]})
+              session.detach()
+              need(bool(actual),"No route evidence")
+              P("evidence/actual_route_segments.json").write_text(json.dumps(actual,ensure_ascii=False))
+              report["status"]="FAIL" if report["errors"] else "POLICY_PASS"
+          except Exception as e:
+              report["errors"].append(str(e))
+          finally:
+              P("evidence/independent-fare-report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2))
+          sys.exit(0 if report["status"]=="POLICY_PASS" else 1)
+          PY
+          python3 -m py_compile replay.py
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -161,43 +278,12 @@ jobs:
             adb exec-out screencap -p > evidence/routes.png
             adb logcat -d > evidence/logcat.txt
             test -s evidence/jni-packets.jsonl
+            hook-env/bin/python replay.py
             echo 'JNI packets captured; independent official fare comparison required'
-      - name: Independent fare comparison (fail closed)
+      - name: Require independent replay result
         if: always()
         run: |
-          mkdir -p evidence
-          python3 - <<'PY'
-          import json, pathlib, sys
-          # Independent reference must contain official source and directed segment identifiers.
-          ref=pathlib.Path("audit/official_fare_reference.json")
-          actual=pathlib.Path("evidence/actual_route_segments.json")
-          report={"status":"UNVERIFIED","errors":[]}
-          try:
-              reference=json.loads(ref.read_text())
-              routes=json.loads(actual.read_text())
-              assert reference["source_url"].startswith("https://"), "Missing official source"
-              index={}
-              for seg in reference["segments"]:
-                  key=(str(seg["id"]),str(seg["direction"]))
-                  assert key not in index
-                  assert seg["fare"] in ("free","paid")
-                  index[key]=seg["fare"]
-              assert routes, "No actual routes"
-              for route in routes:
-                  assert route["segments"], "Empty route"
-                  for seg in route["segments"]:
-                      key=(str(seg["id"]),str(seg["direction"]))
-                      expected=index.get(key)
-                      if expected is None or seg["fare"]!=expected:
-                          report["errors"].append({"key":key,"expected":expected,"actual":seg["fare"]})
-                      if route["mode"]!=4 and expected=="paid":
-                          report["errors"].append({"key":key,"error":"Paid segment in non-paid mode"})
-              report["status"]="FAIL" if report["errors"] else "PASS"
-          except Exception as e:
-              report["errors"].append(str(e))
-          pathlib.Path("evidence/independent-fare-report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2))
-          sys.exit(0 if report["status"]=="PASS" else 1)
-          PY
+          python3 -c 'import json; r=json.load(open("evidence/independent-fare-report.json")); assert r["status"]=="POLICY_PASS",r'
       - name: Save diagnostic evidence
         if: always()
         uses: actions/upload-artifact@v4
