@@ -1,6 +1,8 @@
 name: CB6 Step67E signed product
 on:
-  workflow_dispatch:
+  push:
+    branches: [cb6-step67e-product-isolated-20261225]
+    paths: ['.github/workflows/cb6-step67e-product.yml']
 permissions:
   contents: write
   actions: read
@@ -652,7 +654,6 @@ jobs:
                   print('STEP67D_OVERLAY', p, hashlib.sha256(payload).hexdigest())
           PY
       - name: Build and link actual signed Valhalla 0.6.2 ARM64 APK
-        if: ${{ false }}
         run: |
           set -euo pipefail
           OUT="$GITHUB_WORKSPACE/f19e-out"
@@ -666,7 +667,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: CB6_STEP65_UNVERIFIED_QUARANTINE
+          name: CB6_STEP67E_UNVERIFIED_QUARANTINE
           path: comaps/android/app/build/outputs/apk/web/release/*.apk
           if-no-files-found: error
           retention-days: 7
@@ -679,7 +680,7 @@ jobs:
           from pathlib import Path
           root=Path("comaps").resolve()
           out=Path("f19e-out")
-          final=Path("deliver/CB6_Navi_Step65_ARM64_signed.apk")
+          final=Path("deliver/CB6_Navi_Step67E_ARM64_signed.apk")
           old=Path("prior-f19g/CB6_Navi_F19G_ARM64_signed.apk")
           def sha(p):
             with Path(p).open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
@@ -809,7 +810,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: CB6_STEP65_ARM64_SIGNED_APK
+          name: CB6_STEP67E_ARM64_SIGNED_APK
           path: |
             deliver/
             out/apk_execution_record.json
@@ -838,9 +839,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="cb6-step65-build-$GITHUB_RUN_ID"
-          gh release create "$tag" deliver/CB6_Navi_Step65_ARM64_signed.apk deliver/APK_RESULT.json deliver/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "CB6 Navi Step65 signed ARM64" --notes "Verified signed build with Step64N integrated changes. Device acceptance not yet run." --prerelease
+          tag="cb6-step67e-build-$GITHUB_RUN_ID"
+          gh release create "$tag" deliver/CB6_Navi_Step67E_ARM64_signed.apk deliver/APK_RESULT.json deliver/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "CB6 Navi Step67E signed ARM64" --notes "Verified signed build with Step64N integrated changes. Device acceptance not yet run." --prerelease
           mkdir release-check
-          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern CB6_Navi_Step65_ARM64_signed.apk --dir release-check
-          cmp deliver/CB6_Navi_Step65_ARM64_signed.apk release-check/CB6_Navi_Step65_ARM64_signed.apk
-          echo "RELEASE_VERIFIED https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/CB6_Navi_Step65_ARM64_signed.apk"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern CB6_Navi_Step67E_ARM64_signed.apk --dir release-check
+          cmp deliver/CB6_Navi_Step67E_ARM64_signed.apk release-check/CB6_Navi_Step67E_ARM64_signed.apk
+          echo "RELEASE_VERIFIED https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/CB6_Navi_Step67E_ARM64_signed.apk"
