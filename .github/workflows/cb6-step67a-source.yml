@@ -40,7 +40,7 @@ jobs:
           with zipfile.ZipFile('product.zip') as z:
               for n in z.namelist():
                   if not n.startswith(('comaps/android/','comaps/libs/')) or n.endswith('/'): continue
-                  if '/assets/' in n or '/build/' in n or '/.gradle/' in n or 'secure.properties' in n or n.endswith('.keystore'): continue
+                  if ('/assets/' in n and not n.endswith('/cb6_fare_policy_50466133612_v2.json')) or '/build/' in n or '/.gradle/' in n or 'secure.properties' in n or n.endswith('.keystore'): continue
                   p=pathlib.Path(n)
                   p.parent.mkdir(parents=True,exist_ok=True)
                   p.write_bytes(z.read(n))
