@@ -609,16 +609,21 @@ jobs:
           echo '5c4ee4ebbe6d9ce81333ec3be5676131869b6ecbe7ad808de0af24e9d886da68  step65.patch' | sha256sum -c -
           git -C comaps apply --check ../step65.patch
           git -C comaps apply ../step65.patch
-          git -C comaps apply --check ../build-support/step64e/Step64E_integrated.patch
-          git -C comaps apply ../build-support/step64e/Step64E_integrated.patch
-          git -C comaps apply --check ../build-support/step64i/Step64I_direct_session.patch
-          git -C comaps apply ../build-support/step64i/Step64I_direct_session.patch
-          git -C comaps apply --check ../build-support/step64i/Step64I_direct_connection.patch
-          git -C comaps apply ../build-support/step64i/Step64I_direct_connection.patch
-          git -C comaps apply --check ../build-support/step64k/Step64K_safety.patch
-          git -C comaps apply ../build-support/step64k/Step64K_safety.patch
-          git -C comaps apply --check ../build-support/step64m/Step64M_replan.patch
-          git -C comaps apply ../build-support/step64m/Step64M_replan.patch
+          gh api "repos/$GITHUB_REPOSITORY/contents/build-support/step64e/Step64E_integrated.patch?ref=375b22db3a55f9b8a9e0b35a104db8269bddf48c" --jq .content | base64 -d > Step64E_integrated.patch
+          git -C comaps apply --check ../Step64E_integrated.patch
+          git -C comaps apply ../Step64E_integrated.patch
+          gh api "repos/$GITHUB_REPOSITORY/contents/build-support/step64i/Step64I_direct_session.patch?ref=375b22db3a55f9b8a9e0b35a104db8269bddf48c" --jq .content | base64 -d > Step64I_direct_session.patch
+          git -C comaps apply --check ../Step64I_direct_session.patch
+          git -C comaps apply ../Step64I_direct_session.patch
+          gh api "repos/$GITHUB_REPOSITORY/contents/build-support/step64i/Step64I_direct_connection.patch?ref=375b22db3a55f9b8a9e0b35a104db8269bddf48c" --jq .content | base64 -d > Step64I_direct_connection.patch
+          git -C comaps apply --check ../Step64I_direct_connection.patch
+          git -C comaps apply ../Step64I_direct_connection.patch
+          gh api "repos/$GITHUB_REPOSITORY/contents/build-support/step64k/Step64K_safety.patch?ref=375b22db3a55f9b8a9e0b35a104db8269bddf48c" --jq .content | base64 -d > Step64K_safety.patch
+          git -C comaps apply --check ../Step64K_safety.patch
+          git -C comaps apply ../Step64K_safety.patch
+          gh api "repos/$GITHUB_REPOSITORY/contents/build-support/step64m/Step64M_replan.patch?ref=375b22db3a55f9b8a9e0b35a104db8269bddf48c" --jq .content | base64 -d > Step64M_replan.patch
+          git -C comaps apply --check ../Step64M_replan.patch
+          git -C comaps apply ../Step64M_replan.patch
           echo STEP65_INTEGRATED_PATCH_APPLIED
       - name: Build and link actual signed Valhalla 0.6.2 ARM64 APK
         run: |
