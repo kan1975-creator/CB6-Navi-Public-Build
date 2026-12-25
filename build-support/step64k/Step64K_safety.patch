@@ -1,0 +1,46 @@
+--- a/libs/routing/routing_session.cpp
++++ b/libs/routing/routing_session.cpp
+@@ -192,6 +192,8 @@
+ void RoutingSession::RebuildRouteOnTrafficUpdate()
+ {
+   CHECK_THREAD_CHECKER(m_threadChecker, ());
++  // Traffic cache updates remain active; never invoke the legacy router for a direct route.
++  if (m_cb6DirectPending || m_route->GetRouterId() == "CB6Valhalla") return;
+   m2::PointD startPoint;
+ 
+   {
+--- a/android/app/src/main/java/app/organicmaps/MwmActivity.java
++++ b/android/app/src/main/java/app/organicmaps/MwmActivity.java
+@@ -2121,9 +2121,15 @@
+         selectionVersion!=app.organicmaps.sdk.Framework.nativeCb6SelectionVersion()) return false;
+     if (!RoutingController.get().isPlanning()) return false;
+     if (app.organicmaps.sdk.Framework.nativeCb6DirectPending()) {
+-      boolean ok = cb6BindValhalla(token,result);
+-      if (!ok) app.organicmaps.sdk.Framework.nativeCb6FailDirect(selectionVersion);
+-      return ok;
++      try {
++        boolean ok = cb6BindValhalla(token,result);
++        if (!ok) app.organicmaps.sdk.Framework.nativeCb6FailDirect(selectionVersion);
++        return ok;
++      } catch (RuntimeException | LinkageError failure) {
++        android.util.Log.w("CB6Valhalla", "Direct candidate binding failed", failure);
++        app.organicmaps.sdk.Framework.nativeCb6FailDirect(selectionVersion);
++        return false;
++      }
+     }
+     if (RoutingController.get().isBuilding()) {
+       mCb6EarlyResult = result;
+--- a/android/app/src/main/java/app/organicmaps/MwmActivity.java
++++ b/android/app/src/main/java/app/organicmaps/MwmActivity.java
+@@ -2335,7 +2335,10 @@
+ 
+     final app.organicmaps.sdk.routing.RouteMarkData[] points =
+         app.organicmaps.sdk.Framework.nativeCb6DirectPending() ? app.organicmaps.sdk.Framework.nativeCb6DirectPoints() : app.organicmaps.sdk.Framework.nativeGetRoutePoints();
+-    if (points == null || points.length != 2 || points[0] == null || points[1] == null) return;
++    if (points == null || points.length != 2 || points[0] == null || points[1] == null) {
++      app.organicmaps.sdk.Framework.nativeCb6FailDirect(app.organicmaps.sdk.Framework.nativeCb6SelectionVersion());
++      return;
++    }
+     final double a=points[0].mLat, b=points[0].mLon, c=points[1].mLat, d=points[1].mLon;
+     final long selectionVersion=app.organicmaps.sdk.Framework.nativeCb6SelectionVersion();
+     mCb6RequestedGeneration = generation;
