@@ -284,11 +284,6 @@ jobs:
           fi
           cat evidence/install-result.txt
           adb install --no-streaming helper/input.apk
-          adb push frida-server /data/local/tmp/cb6-frida-server
-          adb shell chmod 755 /data/local/tmp/cb6-frida-server
-          adb shell 'nohup /data/local/tmp/cb6-frida-server >/data/local/tmp/cb6-frida.log 2>&1 </dev/null &'
-          sleep 3
-          adb shell pidof cb6-frida-server > evidence/frida-pid.txt || true
           adb emu geo fix 141.3545 43.0621
           adb shell monkey -p jp.cb6.navi -c android.intent.category.LAUNCHER 1
           hook_pid=""
@@ -316,6 +311,11 @@ jobs:
           done
           [[ "$pid" =~ ^[0-9]+$ ]] || { echo APP_PID_MISSING; exit 1; }
           echo "$pid" > evidence/app-pid.txt
+          adb push frida-server /data/local/tmp/cb6-frida-server
+          adb shell chmod 755 /data/local/tmp/cb6-frida-server
+          adb shell 'nohup /data/local/tmp/cb6-frida-server >/data/local/tmp/cb6-frida.log 2>&1 </dev/null &'
+          sleep 3
+          adb shell pidof cb6-frida-server > evidence/frida-pid.txt || true
           echo FRIDA_ATTACH | tee evidence/stage.txt
           hook-env/bin/python -u capture.py --pid "$pid" > evidence/hook.log 2>&1 &
           hook_pid=$!
@@ -346,7 +346,7 @@ jobs:
       - name: Existing APK route evidence
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
+          api-level: 34
           target: google_apis
           arch: x86_64
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096
