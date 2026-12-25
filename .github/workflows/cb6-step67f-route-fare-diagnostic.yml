@@ -12,7 +12,7 @@ permissions:
 jobs:
   diagnostic:
     if: github.ref == 'refs/heads/cb6-step67e-product-isolated-20261225'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - name: Download fixed existing artifacts
@@ -30,16 +30,19 @@ jobs:
           cp "${apks[0]}" existing.apk
           sha256sum existing.apk > evidence/apk-sha256.txt
           find audit -type f > evidence/audit-inventory.txt
+      - name: Initialize Android SDK
+        uses: android-actions/setup-android@v3
       - name: Prepare diagnostic helper
         run: |
           set -euo pipefail
-          sdkmanager 'platforms;android-35'
+          command -v sdkmanager
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
           mkdir -p helper/classes helper/dex
           printf %s 'package cb6.test; import android.app.Instrumentation; import android.os.Bundle; import android.view.accessibility.AccessibilityNodeInfo; import android.app.UiAutomation; public class Input extends Instrumentation {  String q;  public void onCreate(Bundle b){q=b.getString("query");start();}  AccessibilityNodeInfo find(AccessibilityNodeInfo n){if(n==null)return null;if("android.widget.EditText".contentEquals(n.getClassName()))return n;for(int i=0;i<n.getChildCount();i++){AccessibilityNodeInfo x=find(n.getChild(i));if(x!=null)return x;}return null;}  public void onStart(){Bundle out=new Bundle();try{UiAutomation u=getUiAutomation();AccessibilityNodeInfo n=find(u.getRootInActiveWindow());if(n==null)throw new Exception("field missing");Bundle b=new Bundle();b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,q);if(!n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,b))throw new Exception("set text failed");Thread.sleep(700);n=find(u.getRootInActiveWindow());if(n==null||!q.contentEquals(n.getText()))throw new Exception("text mismatch");out.putString("stream","UNICODE_INPUT_PASS");finish(-1,out);}catch(Exception e){out.putString("stream",e.toString());finish(0,out);}} }' > helper/Input.java
           printf %s '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cb6.test"><uses-sdk android:minSdkVersion="23" android:targetSdkVersion="28"/><application android:debuggable="true"/><instrumentation android:name=".Input" android:targetPackage="cb6.test"/></manifest>' > helper/AndroidManifest.xml
           SDK="$ANDROID_HOME"
           JAR="$SDK/platforms/android-35/android.jar"
-          BT=$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          BT="$SDK/build-tools/35.0.0"
           javac -source 8 -target 8 -cp "$JAR" -d helper/classes helper/Input.java
           "$BT/d8" --lib "$JAR" --output helper/dex helper/classes/cb6/test/Input.class
           "$BT/aapt" package -f -M helper/AndroidManifest.xml -I "$JAR" -F helper/unsigned.apk
