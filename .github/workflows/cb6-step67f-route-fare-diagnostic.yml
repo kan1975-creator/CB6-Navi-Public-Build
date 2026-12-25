@@ -332,7 +332,40 @@ jobs:
           sleep 10
           adb shell uiautomator dump /sdcard/window.xml
           adb pull /sdcard/window.xml evidence/destination.xml
-          python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next((n for n in E.parse("evidence/destination.xml").iter("node") if n.get("text","").lower() in ("route to","route","directions") or n.get("content-desc","").lower() in ("route to","directions")),None); print("Route control:",n.attrib if n is not None else "NOT_FOUND"); assert n is not None; b=list(map(int,re.findall(r"\d+",n.get("bounds")))); subprocess.run(["adb","shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2)],check=True)' || { adb logcat -d > evidence/logcat.txt; exit 1; }
+          python3 - <<'PY'
+          import subprocess as s, time, re, xml.etree.ElementTree as E
+          def adb(*args):
+              return s.check_output(["adb",*args])
+          def tap(n):
+              b=list(map(int,re.findall(r"\d+",n.get("bounds",""))))
+              assert len(b)==4
+              adb("shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2))
+          deadline=time.monotonic()+120
+          selected=False
+          i=0
+          while time.monotonic()<deadline:
+              i+=1
+              adb("shell","uiautomator","dump","/sdcard/window.xml")
+              p=f"evidence/route-transition-{i}.xml"
+              adb("pull","/sdcard/window.xml",p)
+              nodes=list(E.parse(p).iter("node"))
+              def label(n): return (n.get("text","")+" "+n.get("content-desc","")).strip().lower()
+              dest=next((n for n in nodes if n.get("enabled")=="true" and n.get("resource-id")=="android:id/button1" and n.get("text")=="目的地に設定"),None)
+              if dest is not None and not selected:
+                  tap(dest)
+                  selected=True
+                  print("DESTINATION_CONFIRMED",flush=True)
+                  time.sleep(5)
+                  continue
+              route=next((n for n in nodes if n.get("enabled")=="true" and (label(n) in ("route to","route","directions","経路","経路検索","ここへ行く") or n.get("resource-id","").split("/")[-1] in ("btn_route_to","route_to"))),None)
+              if route is not None:
+                  tap(route)
+                  print("ROUTE_CONTROL_SELECTED",flush=True)
+                  break
+              time.sleep(3)
+          else:
+              raise AssertionError("Route control not found after destination confirmation")
+          PY
           sleep 120
           adb shell uiautomator dump /sdcard/window.xml
           adb pull /sdcard/window.xml evidence/routes.xml
