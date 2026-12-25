@@ -1,0 +1,111 @@
+name: CB6 Step67F route and fare diagnostic
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnostic:
+    if: github.ref == 'refs/heads/cb6-step67e-product-isolated-20261225'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download fixed existing artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence product audit
+          gh api /repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/17841297223/zip > product.zip
+          gh api /repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/17846099425/zip > audit.zip
+          unzip -q product.zip -d product
+          unzip -q audit.zip -d audit
+          mapfile -t apks < <(find product -type f -name '*.apk')
+          test "${#apks[@]}" -eq 1
+          cp "${apks[0]}" existing.apk
+          sha256sum existing.apk > evidence/apk-sha256.txt
+          find audit -type f > evidence/audit-inventory.txt
+      - name: Prepare diagnostic helper
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-35'
+          mkdir -p helper/classes helper/dex
+          printf %s 'package cb6.test; import android.app.Instrumentation; import android.os.Bundle; import android.view.accessibility.AccessibilityNodeInfo; import android.app.UiAutomation; public class Input extends Instrumentation {  String q;  public void onCreate(Bundle b){q=b.getString("query");start();}  AccessibilityNodeInfo find(AccessibilityNodeInfo n){if(n==null)return null;if("android.widget.EditText".contentEquals(n.getClassName()))return n;for(int i=0;i<n.getChildCount();i++){AccessibilityNodeInfo x=find(n.getChild(i));if(x!=null)return x;}return null;}  public void onStart(){Bundle out=new Bundle();try{UiAutomation u=getUiAutomation();AccessibilityNodeInfo n=find(u.getRootInActiveWindow());if(n==null)throw new Exception("field missing");Bundle b=new Bundle();b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,q);if(!n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,b))throw new Exception("set text failed");Thread.sleep(700);n=find(u.getRootInActiveWindow());if(n==null||!q.contentEquals(n.getText()))throw new Exception("text mismatch");out.putString("stream","UNICODE_INPUT_PASS");finish(-1,out);}catch(Exception e){out.putString("stream",e.toString());finish(0,out);}} }' > helper/Input.java
+          printf %s '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cb6.test"><uses-sdk android:minSdkVersion="23" android:targetSdkVersion="28"/><application android:debuggable="true"/><instrumentation android:name=".Input" android:targetPackage="cb6.test"/></manifest>' > helper/AndroidManifest.xml
+          SDK="$ANDROID_HOME"
+          JAR="$SDK/platforms/android-35/android.jar"
+          BT=$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          javac -source 8 -target 8 -cp "$JAR" -d helper/classes helper/Input.java
+          "$BT/d8" --lib "$JAR" --output helper/dex helper/classes/cb6/test/Input.class
+          "$BT/aapt" package -f -M helper/AndroidManifest.xml -I "$JAR" -F helper/unsigned.apk
+          (cd helper/dex && zip -q ../unsigned.apk classes.dex)
+          "$BT/zipalign" -f 4 helper/unsigned.apk helper/aligned.apk
+          keytool -genkeypair -keystore helper/test.jks -storepass android -keypass android -alias test -dname CN=Diagnostic -keyalg RSA -validity 30
+          "$BT/apksigner" sign --ks helper/test.jks --ks-pass pass:android --key-pass pass:android --out helper/input.apk helper/aligned.apk
+          cat > facility.py <<'PY'
+          import subprocess as s,time,re,xml.etree.ElementTree as E,shlex
+          def adb(*a): return s.check_output(["adb",*a],timeout=45)
+          def snap(name):
+              adb("shell","rm","-f","/sdcard/window.xml")
+              adb("shell","uiautomator","dump","/sdcard/window.xml")
+              adb("pull","/sdcard/window.xml","evidence/"+name+".xml")
+              return list(E.parse("evidence/"+name+".xml").iter("node"))
+          def tap(n):
+              b=list(map(int,re.findall(r"\d+",n.get("bounds",""))))
+              adb("shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2))
+          q="留萌ロータリークラブ"
+          out=adb("shell","am instrument -w -e query "+shlex.quote(q)+" cb6.test/.Input").decode()
+          assert "UNICODE_INPUT_PASS" in out,out
+          nodes=snap("input")
+          assert any(n.get("class")=="android.widget.EditText" and n.get("text")==q for n in nodes)
+          tap(next(n for n in nodes if "AI検索" in (n.get("text","")+" "+n.get("content-desc","")) and n.get("class")!="android.widget.EditText"))
+          deadline=time.monotonic()+180
+          i=0
+          while time.monotonic()<deadline:
+              time.sleep(5)
+              i+=1
+              try: nodes=snap("results_"+str(i))
+              except (s.SubprocessError, E.ParseError): continue
+              found=next((n for n in nodes if q in n.get("text","") and n.get("class")!="android.widget.EditText" and n.get("enabled")=="true"),None)
+              if found is not None:
+                  tap(found)
+                  break
+          else: raise AssertionError("No facility result after polling")
+          PY
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Existing APK route evidence
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            adb install -g existing.apk
+            adb install helper/input.apk
+            adb emu geo fix 141.3545 43.0621
+            adb shell monkey -p jp.cb6.navi -c android.intent.category.LAUNCHER 1
+            sleep 25
+            python3 -c 'exec("import subprocess as s,time,re,xml.etree.ElementTree as E\ndef adb(*a): return s.check_output([\"adb\",*a])\ndef snap(name):\n    adb(\"shell\",\"uiautomator\",\"dump\",\"/sdcard/window.xml\")\n    adb(\"pull\",\"/sdcard/window.xml\",\"evidence/\"+name+\".xml\")\n    open(\"evidence/\"+name+\".png\",\"wb\").write(adb(\"exec-out\",\"screencap\",\"-p\"))\n    return list(E.parse(\"evidence/\"+name+\".xml\").iter(\"node\"))\ndef tap(n):\n    b=list(map(int,re.findall(r\"\\d+\",n.get(\"bounds\",\"\"))))\n    assert len(b)==4\n    adb(\"shell\",\"input\",\"tap\",str((b[0]+b[2])//2),str((b[1]+b[3])//2))\ndef label(n): return (n.get(\"text\",\"\")+\" \"+n.get(\"content-desc\",\"\")).strip().lower()\ndeadline=time.monotonic()+480\nlast={}\ni=0\nwhile time.monotonic()<deadline:\n    nodes=snap(\"maps\")\n    setup=[n for n in nodes if n.get(\"resource-id\",\"\").endswith(\":id/btn_download_resources\")]\n    search=[n for n in nodes if n.get(\"enabled\")==\"true\" and (n.get(\"resource-id\",\"\").split(\"/\")[-1] in (\"search\",\"btn_search\",\"search_button\",\"search_frame\") or label(n) in (\"search\",\"検索\"))]\n    if not setup and search:\n        tap(search[0])\n        print(\"MAP_READY_SEARCH_OPEN\",flush=True)\n        break\n    candidates=[n for n in nodes if n.get(\"enabled\")==\"true\" and (label(n) in (\"go to map\",\"download\",\"download maps\",\"continue\",\"地図へ\",\"地図に移動\",\"ダウンロード\",\"続行\") or (n in setup and n.get(\"clickable\")==\"true\"))]\n    for n in candidates:\n        k=(n.get(\"resource-id\"),label(n))\n        if time.monotonic()-last.get(k,-1000)>20:\n            print(\"Setup control:\",n.attrib,flush=True)\n            tap(n)\n            last[k]=time.monotonic()\n            break\n    time.sleep(5)\nelse: raise AssertionError(\"Map/search readiness timeout\")")' || { adb logcat -d > evidence/logcat.txt; exit 1; }
+            sleep 5
+            python3 facility.py
+            sleep 10
+            adb shell uiautomator dump /sdcard/window.xml
+            adb pull /sdcard/window.xml evidence/destination.xml
+            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next((n for n in E.parse("evidence/destination.xml").iter("node") if n.get("text","").lower() in ("route to","route","directions") or n.get("content-desc","").lower() in ("route to","directions")),None); print("Route control:",n.attrib if n is not None else "NOT_FOUND"); assert n is not None; b=list(map(int,re.findall(r"\d+",n.get("bounds")))); subprocess.run(["adb","shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2)],check=True)' || { adb logcat -d > evidence/logcat.txt; exit 1; }
+            sleep 120
+            adb shell uiautomator dump /sdcard/window.xml
+            adb pull /sdcard/window.xml evidence/routes.xml
+            adb exec-out screencap -p > evidence/routes.png
+            adb logcat -d > evidence/logcat.txt
+            echo 'Route and fare evidence captured; independent official fare comparison required'
+      - name: Save diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP67F_ROUTE_FARE_EVIDENCE
+          path: evidence
