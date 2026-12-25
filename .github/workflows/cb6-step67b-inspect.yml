@@ -1,0 +1,35 @@
+name: CB6 Step67B source inspection
+on:
+  push:
+    branches: [cb6-step41-product-isolated-20261223]
+    paths: ['.github/workflows/cb6-step67b-inspect.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Inspect saved source without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17822741922/zip" > source.zip
+          unzip -q source.zip -d saved
+          find saved -type f | sort
+          python3 - <<'PY'
+          from pathlib import Path
+          for p in Path('saved').rglob('*'):
+              if p.name in ('Cb6Engine.java','Cb6ValhallaChoices.java','Cb6Fare.java','Cb6Pending.java','cb6_import.hpp'):
+                  print('SOURCE',p)
+                  print(p.read_text())
+              elif p.name in ('MwmActivity.java','routing_manager.cpp','routing_session.cpp','route.hpp','route_renderer.cpp','route_builder.cpp','route_shape.cpp'):
+                  lines=p.read_text().splitlines()
+                  indices=set()
+                  for i,line in enumerate(lines):
+                      if 'cb6' in line.lower():
+                          indices.update(range(max(0,i-3),min(len(lines),i+4)))
+                  print('SOURCE',p)
+                  for i in sorted(indices): print(f'{i+1}: {lines[i]}')
+          PY
