@@ -383,6 +383,9 @@ jobs:
                   print("DESTINATION_CONFIRMED",flush=True)
                   time.sleep(5)
                   continue
+              if selected and any(n.get("resource-id")=="jp.cb6.navi:id/tv__message" and "add a route starting point" in n.get("text","") for n in nodes):
+                  adb("emu","geo","fix","141.3545","43.0621")
+                  print("START_POINT_REQUIRED_GPS_REFRESH",flush=True)
               route=next((n for n in nodes if n.get("enabled")=="true" and (label(n) in ("route to","route","directions","経路","経路検索","ここへ行く") or n.get("resource-id","").split("/")[-1] in ("btn_route_to","route_to"))),None)
               if route is not None:
                   tap(route)
@@ -392,7 +395,7 @@ jobs:
           else:
               raise AssertionError("Route control not found after destination confirmation")
           PY
-          sleep 120
+          sleep 5
           adb shell uiautomator dump /sdcard/window.xml
           adb pull /sdcard/window.xml evidence/routes.xml
           adb exec-out screencap -p > evidence/routes.png
