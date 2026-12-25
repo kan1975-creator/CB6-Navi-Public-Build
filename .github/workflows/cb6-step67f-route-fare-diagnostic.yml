@@ -366,6 +366,15 @@ jobs:
               p=f"evidence/route-transition-{i}.xml"
               adb("pull","/sdcard/window.xml",p)
               nodes=list(E.parse(p).iter("node"))
+              import pathlib,json
+              packet_file=pathlib.Path("evidence/jni-packets.jsonl")
+              if packet_file.exists():
+                  try:
+                      accepted=any(v.get("kind")=="cb6_import" and v.get("accepted") is True and any(v.get("packets",[])) for v in map(json.loads,packet_file.read_text().splitlines()))
+                  except (ValueError,OSError): accepted=False
+                  if accepted and any(n.get("resource-id")=="jp.cb6.navi:id/start" and n.get("enabled")=="true" for n in nodes):
+                      print("ROUTE_ALREADY_BUILT_JNI_ACCEPTED",flush=True)
+                      break
               def label(n): return (n.get("text","")+" "+n.get("content-desc","")).strip().lower()
               dest=next((n for n in nodes if n.get("enabled")=="true" and n.get("resource-id")=="android:id/button1" and n.get("text")=="目的地に設定"),None)
               if dest is not None and not selected:
