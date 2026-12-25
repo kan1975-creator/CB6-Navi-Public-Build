@@ -1,6 +1,11 @@
 name: CB6 Step67F route and fare diagnostic
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - cb6-step67e-product-isolated-20261225
+    paths:
+      - '.github/workflows/cb6-step67f-route-fare-diagnostic.yml'
 permissions:
   contents: read
   actions: read
