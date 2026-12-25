@@ -1,0 +1,34 @@
+name: CB6 Step67H OCI evidence
+on:
+  push:
+    branches: [cb6-step67e-product-isolated-20261225]
+    paths: ['.github/workflows/cb6-step67h-oci-evidence.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Inspect pinned public image
+        run: |
+          set -euo pipefail
+          image='ghcr.io/valhalla/valhalla@sha256:a447e72541eab1517c78b3f096fd2bd3bbb17b8314c6acb908a15aec913bdefd'
+          docker pull "$image"
+          docker image inspect "$image" > image-inspect.json
+          python3 - <<'PY'
+          import json
+          x=json.load(open('image-inspect.json'))[0]
+          labels=x.get('Config',{}).get('Labels') or {}
+          expected='sha256:a447e72541eab1517c78b3f096fd2bd3bbb17b8314c6acb908a15aec913bdefd'
+          assert any(d.endswith('@'+expected) for d in x.get('RepoDigests',[]))
+          result={'digest':expected,'revision':labels.get('org.opencontainers.image.revision'),'source':labels.get('org.opencontainers.image.source')}
+          result['status']='REVISION_RECORDED' if result['revision'] else 'REVISION_ABSENT'
+          print(json.dumps(result))
+          json.dump(result,open('oci-evidence.json','w'),indent=2)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cb6-step67h-oci-evidence
+          path: oci-evidence.json
