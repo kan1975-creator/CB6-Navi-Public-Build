@@ -1,0 +1,87 @@
+name: CB6 Step77 Sapporo Rumoi paid candidate evidence
+on:
+  push:
+    branches: [cb6-step67i-manual-isolated-20261226]
+    paths: ['.github/workflows/cb6-step77-sapporo-rumoi-candidate.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/cb6-step67i-manual-isolated-20261226'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Restore immutable runtime and verify pinned graph
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence runtime
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip" > runtime-artifact.zip
+          unzip -p runtime-artifact.zip runtime.zip > runtime.zip
+          echo '22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05  runtime.zip' | sha256sum -c -
+          unzip -q runtime.zip -d runtime
+          python3 - <<'PY_CFG'
+          import pathlib,json,hashlib
+          g=pathlib.Path("runtime/cb6-vh-50466133612")
+          assert len(list(g.rglob("*.gph")))==414
+          assert (g/"graph.id").read_text().strip()=="50466133612"
+          assert hashlib.sha256((g/"request.json").read_bytes()).hexdigest()=="dc6fe0bb60e2cf7cb48077145220f8abfa644ed44ce19d6002580ef4a6967eae"
+          c=json.loads((g/"config.template.json").read_text().replace("__CB6_PRIVATE__","/graph"))
+          c["mjolnir"]["tile_dir"]="/graph/tiles";c["mjolnir"].pop("tile_extract",None);c["mjolnir"]["concurrency"]=1
+          pathlib.Path("config.json").write_text(json.dumps(c))
+          PY_CFG
+      - name: Trace paid profile for prior public Sapporo Rumoi test points
+        run: |
+          set -euo pipefail
+          cat > probe.py <<'PROBE'
+          import pathlib,json,copy,hashlib,urllib.request,collections
+          P=pathlib.Path;root=P('runtime/cb6-vh-50466133612');out=P('evidence')
+          req=json.loads((root/'request.json').read_text())
+          assert hashlib.sha256((root/'request.json').read_bytes()).hexdigest()=='dc6fe0bb60e2cf7cb48077145220f8abfa644ed44ce19d6002580ef4a6967eae'
+          assert len(req['exclude_locations'])==6 and (root/'graph.id').read_text().strip()=='50466133612'
+          assert len(list(root.rglob('*.gph')))==414
+          def api(path,request):
+           q=urllib.request.Request('http://127.0.0.1:8002/'+path,data=json.dumps(request).encode(),headers={'Content-Type':'application/json'})
+           with urllib.request.urlopen(q,timeout=90) as r:return json.load(r)
+          # Public Step75 fixture: Sapporo test GPS and Rumoi public facility road snap.
+          # No coordinates from the user's actual device logs are transmitted.
+          od=[{'lat':43.0621,'lon':141.3545},{'lat':43.929908,'lon':141.670054}]
+          r=copy.deepcopy(req);r['locations']=od;r['linear_cost_factors']=[]
+          r['costing_options']['auto']['use_highways']=1.0;r['costing_options']['auto']['use_tolls']=1.0
+          assert r['exclude_locations']==req['exclude_locations']
+          result={'scope':'new actual paid-profile traces only from public Step75 Sapporo/Rumoi test fixture; not certification; not user phone exact endpoints','graph':50466133612,'locations':od,'exclusions_retained':6,'routes':[]}
+          v=api('route',r)
+          for t in [v['trip']]+[a['trip'] for a in v.get('alternates',[])[:2]]:
+           if len(t['legs'])!=1 or t.get('warnings'):continue
+           s=t['summary'];shape=t['legs'][0]['shape']
+           trace=api('trace_attributes',{'costing':'auto','shape_match':'edge_walk','encoded_polyline':shape,'filters':{'action':'include','attributes':['edge.id','edge.length','edge.toll','edge.use','edge.road_class','edge.names']}})
+           if trace.get('alternate_paths') or not trace.get('edges'):continue
+           edges=trace['edges'];route={'metres':s['length']*1000,'seconds':s['time_unweighted'],'has_highway':s.get('has_highway',False),'edges':edges,'shape_sha256':hashlib.sha256(shape.encode()).hexdigest(),'graph_toll_edges':sum(e['toll'] for e in edges)}
+           result['routes'].append(route)
+           print('ROUTE',route['metres'],route['seconds'],'EDGES',len(edges),'TOLL',route['graph_toll_edges'],flush=True)
+          (out/'step77-paid-probe.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
+          assert result['routes'],'no actual edge walk'
+          print('STEP77_TARGETED_PAID_TRACE_ACQUIRED_NOT_CERTIFIED',flush=True)
+          PROBE
+          python3 -m py_compile probe.py
+          image=ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43
+          docker pull "$image"
+          cid=$(docker run -d --cpus=1 -p 127.0.0.1:8002:8002 -v "$PWD/runtime/cb6-vh-50466133612:/graph:ro" -v "$PWD/config.json:/config.json:ro" --entrypoint valhalla_service "$image" /config.json 1)
+          trap 'docker rm -f "$cid" >/dev/null || true' EXIT
+          ok=0
+          for i in $(seq 1 60); do
+            if curl -fsS --max-time 2 http://127.0.0.1:8002/status > evidence/status.json; then ok=1; break; fi
+            sleep 1
+          done
+          test "$ok" = 1
+          python3 probe.py
+      - name: Save targeted route evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP77_SAPPORO_RUMOI_CANDIDATE
+          path: evidence
+          if-no-files-found: error
+          retention-days: 7
