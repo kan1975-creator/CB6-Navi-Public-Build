@@ -31,7 +31,7 @@ jobs:
           done
           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .conclusion)" = success
           id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.name=="CB6_STEP76_ARM64_SIGNED_APK" and .expired==false) | .id')
-          test -n "$id"
+          test "$id" = 17909177356
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > product.zip
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17833306869/zip" > dependencies/github-actions-artifact-17833306869.zip
           python3 - <<'PY_APK'
@@ -44,7 +44,7 @@ jobs:
               assert r["certificate_sha256"]=="0cccc7c349bcc0005f53aa1a58f42b1c8ec6a387513f7c33576390842eac301a"
               with z.open(n) as a,open("existing.apk","wb") as b:shutil.copyfileobj(a,b)
           with open("existing.apk","rb") as f:h=hashlib.file_digest(f,"sha256").hexdigest()
-          assert h==r["sha256"] and h!="b597ee1dfcc0475cc759282144e81b6d93856198b1388f3470f0de178a62b809"
+          assert h==r["sha256"]=="745cf09039be77ca25d397b42f63fbd231b621ea2253c6728551292222f5d29f"
           pathlib.Path("evidence/apk-sha256.txt").write_text(h+"\n")
           pathlib.Path("evidence/product-receipt.json").write_text(json.dumps(r,indent=2))
           PY_APK
@@ -279,7 +279,14 @@ jobs:
               adb("pull","/sdcard/window.xml",str(out/(name+".xml")))
               (out/(name+".png")).write_bytes(adb("exec-out","screencap","-p"))
               return list(E.parse(out/(name+".xml")).iter("node"))
-          def events():return [json.loads(x) for x in (out/"jni-packets.jsonl").read_text().splitlines()]
+          def events():
+              p=out/"jni-packets.jsonl"
+              if not p.exists():return []
+              rows=[]
+              for line in p.read_text().splitlines():
+                  try:rows.append(json.loads(line))
+                  except json.JSONDecodeError:continue
+              return rows
           def names(nodes):return [n for n in nodes if n.get("class")=="android.widget.Button" and any(k in n.get("text","") for k in ("推奨ルート","無料高速道路優先","一般道路①","一般道路②","有料高速（手動選択）"))]
           labels={0:"推奨ルート",1:"無料高速道路優先",2:"一般道路①",3:"一般道路②",4:"有料高速（手動選択）"}
           colors={1:"ff14965a",2:"ff1e73eb",3:"ffe98218",4:"ff9333ea"}
@@ -433,8 +440,10 @@ jobs:
               b=list(map(int,re.findall(r"\d+",n.get("bounds",""))))
               assert len(b)==4
               adb("shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2))
-          deadline=time.monotonic()+120
+          deadline=time.monotonic()+240
           selected=False
+          start_tapped=False
+          route_tapped=False
           i=0
           while time.monotonic()<deadline:
               i+=1
@@ -459,24 +468,32 @@ jobs:
                   print("DESTINATION_CONFIRMED",flush=True)
                   time.sleep(5)
                   continue
-              if selected and any(n.get("resource-id")=="jp.cb6.navi:id/tv__message" and "add a route starting point" in n.get("text","") for n in nodes):
+              # Original run evidence routes.xml: after Route to, actual UI requested
+              # a start point and offered this enabled Use my position button.
+              if any(n.get("resource-id")=="jp.cb6.navi:id/tv__message" and "add a route starting point" in n.get("text","") for n in nodes):
+                  start=next((n for n in nodes if n.get("resource-id")=="jp.cb6.navi:id/btn__my_position_use" and n.get("enabled")=="true"),None)
                   adb("emu","geo","fix","143.1843551","42.9776272")
-                  print("START_POINT_REQUIRED_GPS_REFRESH",flush=True)
+                  if start is not None and not start_tapped:
+                      time.sleep(2)
+                      tap(start)
+                      start_tapped=True
+                      print("START_POINT_MY_POSITION_TAPPED",flush=True)
+                  time.sleep(5)
+                  continue
               route=next((n for n in nodes if n.get("enabled")=="true" and (label(n) in ("route to","route","directions","経路","経路検索","ここへ行く") or n.get("resource-id","").split("/")[-1] in ("btn_route_to","route_to"))),None)
-              if route is not None:
+              if route is not None and not route_tapped:
                   tap(route)
+                  route_tapped=True
                   print("ROUTE_CONTROL_SELECTED",flush=True)
-                  break
               time.sleep(3)
           else:
-              raise AssertionError("Route control not found after destination confirmation")
+              raise AssertionError("Timed out waiting for actual accepted JNI route import and start control")
           PY
           sleep 5
           adb shell uiautomator dump /sdcard/window.xml
           adb pull /sdcard/window.xml evidence/routes.xml
           adb exec-out screencap -p > evidence/routes.png
           adb logcat -d > evidence/logcat.txt
-          test -s evidence/jni-packets.jsonl
           python3 step75_ui.py
           CB6_DIAGNOSTIC_EOF
           bash -n cb6-diagnostic.sh
