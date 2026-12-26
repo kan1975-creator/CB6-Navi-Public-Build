@@ -1,0 +1,242 @@
+name: CB6 Step78 northern Sapporo paid evidence gap probe
+on:
+  push:
+    branches: [cb6-step67i-manual-isolated-20261226]
+    paths: ['.github/workflows/cb6-step78-paid-gap-probe.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/cb6-step67i-manual-isolated-20261226'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Restore immutable runtime and verify pinned graph
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence runtime
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip" > runtime-artifact.zip
+          unzip -p runtime-artifact.zip runtime.zip > runtime.zip
+          echo '22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05  runtime.zip' | sha256sum -c -
+          unzip -q runtime.zip -d runtime
+          python3 - <<'PY_CFG'
+          import pathlib,json,hashlib
+          g=pathlib.Path("runtime/cb6-vh-50466133612")
+          assert len(list(g.rglob("*.gph")))==414
+          assert (g/"graph.id").read_text().strip()=="50466133612"
+          assert hashlib.sha256((g/"request.json").read_bytes()).hexdigest()=="dc6fe0bb60e2cf7cb48077145220f8abfa644ed44ce19d6002580ef4a6967eae"
+          c=json.loads((g/"config.template.json").read_text().replace("__CB6_PRIVATE__","/graph"))
+          c["mjolnir"]["tile_dir"]="/graph/tiles";c["mjolnir"].pop("tile_extract",None);c["mjolnir"]["concurrency"]=1
+          pathlib.Path("config.json").write_text(json.dumps(c))
+          PY_CFG
+      - name: Restore previously verified base fare and direction policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17841297223/zip" > prior-artifact.zip
+          unzip -p prior-artifact.zip deliver/CB6_Navi_Step67E_ARM64_signed.apk > prior.apk
+          echo 'b597ee1dfcc0475cc759282144e81b6d93856198b1388f3470f0de178a62b809  prior.apk' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17833306869/zip" > source-artifact.zip
+      - name: Probe synthetic city-grid starts with all original exclusions
+        run: |
+          set -euo pipefail
+          cat > step75_policy.py <<'PY_step75_policy_py'
+          import argparse, hashlib, io, json, pathlib, re, urllib.request, zipfile
+          GRAPH=50466133612
+          SOURCE='270d817957c3ac543f6944b00c43ca8d2206e3a6439961db19292ef47b08c862'
+          POLICY='dfd8d14d2ca9d26292a9c6c04b28f4c2c23947e1c916ac3486296cceef5327ea'
+          RUNTIME='22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05'
+          def sha(b): return hashlib.sha256(b).hexdigest()
+          def require(ok,msg):
+              if not ok: raise ValueError(msg)
+          def inputs(root):
+              def z(i): return zipfile.ZipFile(root/f'github-actions-artifact-{i}.zip')
+              with z(17833306869) as a:
+                  raw=a.read('CB6_Step67D_applied_source.zip'); require(sha(raw)==SOURCE,'source SHA')
+              with zipfile.ZipFile(io.BytesIO(raw)) as a:
+                  n=next(n for n in a.namelist() if n.endswith('/Cb6Pending.java'))
+                  pending=set(map(int,re.findall(r'(\d+)L',a.read(n).decode().split('pending={',1)[1].split('};',1)[0])))
+              require(len(pending)==4057,'pending count')
+              events=[json.loads(line) for line in (root/'jni-packets.jsonl').read_text().splitlines() if line.strip()]
+              tap=json.loads((root/'tap.json').read_text()); require(type(tap.get('device_ms')) is int,'missing device tap timestamp')
+              matches=[e for e in events if e.get('kind')=='cb6_import' and e.get('mode')==4 and type(e.get('entered_ms')) is int and e['entered_ms']>=tap['device_ms']]
+              require(len(matches)==1,'expected one fresh mode 4 event')
+              e=matches[0]; require(e['accepted'] is True,'JNI rejected')
+              require(type(e['pick']) is int and 0<=e['pick']<len(e['packets']),'pick range')
+              routes=[]
+              for i,p in enumerate(e['packets']):
+                  if p is None: continue
+                  lines=p.splitlines(); m,t,c=map(int,lines[1].split()); require(m>0 and t>0 and c in (0,1,3),'packet metadata')
+                  routes.append(dict(index=i,metres=m,millis=t,category=c,request=dict(costing='auto',shape_match='edge_walk',encoded_polyline=lines[0],filters=dict(action='include',attributes=['edge.id','edge.length','edge.toll','edge.use','edge.road_class','edge.names']))))
+              require(1<=len(routes)<=4 and any(r['index']==e['pick'] and r['category']==3 for r in routes),'paid pick required')
+              return pending,e,routes
+
+          def policy(raw):
+              require(sha(raw)==POLICY,'policy SHA'); p=json.loads(raw); require(p['graph']==GRAPH,'policy graph')
+              f,d,u=(set(p[k]) for k in ('free','paid','partial')); require((len(f),len(d),len(u),len(p['access']))==(325,7,5,10),'policy coverage'); require(not f&d,'policy overlap')
+              return f,d,u,{tuple(a['chain']) for a in p['access']}
+          def express(e): return e['road_class']=='motorway' or any(re.fullmatch(r'E[0-9]+[A-Z]?',n) or any(s in n for s in ('高速道路','自動車道','料金所','有料道路')) for n in e.get('names',[]))
+          def classify(edges,p,pending):
+              f,d,u,chains=p; counts=dict(express=0,access=0,ordinary=0,unknown=0,paid=0)
+              require(isinstance(edges,list) and edges,'empty edges')
+              for e in edges:
+                  require(type(e['id']) is int and type(e['toll']) is bool and isinstance(e['use'],str) and isinstance(e['road_class'],str) and isinstance(e.get('names',[]),list) and all(isinstance(n,str) for n in e.get('names',[])),'edge schema')
+              def bad(e): return e['id']<=0 or e['id'] in pending or e['id'] in u
+              def ordinary_neighbor(e): return not bad(e) and e['id'] not in f|d and not e['toll'] and not express(e) and e['use'] in ('road','service_road','driveway','turn_channel')
+              i=0
+              while i<len(edges):
+                  e=edges[i]; k=e['id']; j=i+1
+                  if e['use']=='ramp':
+                      while j<len(edges) and edges[j]['use']=='ramp': j+=1
+                      group=edges[i:j]; clean=all(not bad(x) and (not x['toll'] or x['id'] in d) for x in group); paid=sum(x['id'] in d for x in group)
+                      if clean and paid==len(group): c='paid'
+                      elif not clean or paid: c='unknown'
+                      elif i>0 and j<len(edges) and not any(bad(x) or x['id'] in d for x in edges[i-1:j+1]) and tuple(x['id'] for x in edges[i-1:j+1]) in chains: c='access'
+                      elif i>0 and j<len(edges) and ordinary_neighbor(edges[i-1]) and ordinary_neighbor(edges[j]) and not any(express(x) or x['id'] in f for x in group): c='ordinary'
+                      else: c='unknown'
+                  elif bad(e): c='unknown'
+                  elif k in d: c='paid'
+                  elif k in f: c='express' if express(e) else 'ordinary'
+                  elif e['toll'] or express(e) or e['use'] not in ('road','service_road','driveway','turn_channel'): c='unknown'
+                  else: c='ordinary'
+                  counts[c]+=j-i; i=j
+              return counts
+
+
+          PY_step75_policy_py
+          cat > step77_device_policy.py <<'PY_step77_device_policy_py'
+          import step75_policy as v
+          PROOF = {1327782453072: ('PAID', 'ramp', 'primary', True), 1338352099152: ('PAID', 'ramp', 'primary', True), 1321205784400: ('PAID', 'ramp', 'primary', True), 1320702467920: ('PAID', 'road', 'motorway', True), 1320232705872: ('PAID', 'road', 'motorway', True), 1320098488144: ('PAID', 'road', 'motorway', True), 1339560058704: ('PAID', 'road', 'motorway', True), 1339358732112: ('PAID', 'road', 'motorway', True), 1338956078928: ('PAID', 'road', 'motorway', True), 1339157405520: ('PAID', 'road', 'motorway', True), 1339224514384: ('PAID', 'road', 'motorway', True), 1338888970064: ('PAID', 'road', 'motorway', True), 1338754752336: ('PAID', 'road', 'motorway', True), 1347344686928: ('PAID', 'road', 'motorway', True), 1347512459088: ('PAID', 'road', 'motorway', True), 1350498803536: ('PAID', 'road', 'motorway', True), 1350263922512: ('PAID', 'road', 'motorway', True), 1424754761552: ('PAID', 'road', 'motorway', True), 1422405951312: ('PAID', 'road', 'motorway', True), 1418245201744: ('PAID', 'road', 'motorway', True), 1413715353424: ('PAID', 'road', 'motorway', True), 1413178482512: ('PAID', 'road', 'motorway', True), 1414118006608: ('PAID', 'road', 'motorway', True), 1414252224336: ('PAID', 'road', 'motorway', True), 1393884684112: ('PAID', 'road', 'motorway', True), 1394018901840: ('PAID', 'road', 'motorway', True), 1394220228432: ('PAID', 'road', 'motorway', True), 1403145707344: ('PAID', 'road', 'motorway', True), 1395159752528: ('PAID', 'road', 'motorway', True), 1395327524688: ('PAID', 'road', 'motorway', True), 1396871028560: ('PAID', 'road', 'motorway', True), 1396468375376: ('PAID', 'road', 'motorway', True), 1396669701968: ('PAID', 'road', 'motorway', True), 1397844107088: ('PAID', 'road', 'motorway', True), 1398582304592: ('PAID', 'road', 'motorway', True), 1398649413456: ('PAID', 'road', 'motorway', True), 1398984957776: ('PAID', 'road', 'motorway', True), 1398850740048: ('PAID', 'road', 'motorway', True), 1399186284368: ('PAID', 'road', 'motorway', True), 1497366552400: ('PAID', 'road', 'motorway', True), 1497232334672: ('PAID', 'road', 'motorway', True), 1461664636752: ('PAID', 'road', 'motorway', True), 1461731745616: ('PAID', 'road', 'motorway', True), 1464684535632: ('PAID', 'road', 'motorway', True), 1464818753360: ('PAID', 'road', 'motorway', True), 1464885862224: ('PAID', 'road', 'motorway', True), 1465355624272: ('PAID', 'road', 'motorway', True), 1465154297680: ('PAID', 'road', 'motorway', True), 1465087188816: ('PAID', 'road', 'motorway', True), 1465489842000: ('PAID', 'road', 'motorway', True), 1465556950864: ('PAID', 'road', 'motorway', True), 1465422733136: ('PAID', 'road', 'motorway', True), 1465825386320: ('PAID', 'road', 'motorway', True), 1465959604048: ('PAID', 'road', 'motorway', True), 1466160930640: ('PAID', 'road', 'motorway', True), 1466228039504: ('PAID', 'road', 'motorway', True), 1466496474960: ('PAID', 'road', 'motorway', True), 1466563583824: ('PAID', 'road', 'motorway', True), 1466966237008: ('PAID', 'road', 'motorway', True), 1466764910416: ('PAID', 'road', 'motorway', True), 1466697801552: ('PAID', 'road', 'motorway', True), 1467100454736: ('PAID', 'road', 'motorway', True), 1489783250768: ('PAID', 'road', 'motorway', True), 1489649033040: ('PAID', 'road', 'motorway', True), 1489514815312: ('PAID', 'road', 'motorway', True), 1489313488720: ('PAID', 'road', 'motorway', True), 1489246379856: ('PAID', 'road', 'motorway', True), 1488977944400: ('PAID', 'road', 'motorway', True), 1489045053264: ('PAID', 'road', 'motorway', True), 1489850359632: ('PAID', 'road', 'motorway', True), 1489984577360: ('PAID', 'road', 'motorway', True), 1490185903952: ('PAID', 'road', 'motorway', True), 1490320121680: ('PAID', 'road', 'motorway', True), 1482065731408: ('PAID', 'road', 'motorway', True), 1481931513680: ('PAID', 'road', 'motorway', True), 1481663078224: ('PAID', 'road', 'motorway', True), 1481730187088: ('PAID', 'road', 'motorway', True), 1481260425040: ('PAID', 'road', 'motorway', True), 1481394642768: ('PAID', 'road', 'motorway', True), 1481461751632: ('PAID', 'road', 'motorway', True), 1481059098448: ('PAID', 'road', 'motorway', True), 1480991989584: ('PAID', 'road', 'motorway', True), 1569105928016: ('PAID', 'road', 'motorway', True), 1568971710288: ('PAID', 'road', 'motorway', True), 1569374363472: ('PAID', 'road', 'motorway', True), 1569173036880: ('PAID', 'road', 'motorway', True), 1570380996432: ('PAID', 'road', 'motorway', True), 1570783649616: ('PAID', 'road', 'motorway', True), 1579105148752: ('PAID', 'road', 'motorway', True), 1579004485456: ('PAID', 'road', 'motorway', True), 1573132459856: ('PAID', 'road', 'motorway', True), 1572763361104: ('PAID', 'road', 'motorway', True), 1572461371216: ('PAID', 'road', 'motorway', True), 1573333786448: ('PAID', 'road', 'motorway', True), 1573568667472: ('PAID', 'road', 'motorway', True), 1573736439632: ('PAID', 'road', 'motorway', True), 1573803548496: ('PAID', 'road', 'motorway', True), 1591721615184: ('PAID', 'road', 'motorway', True), 1591855832912: ('PAID', 'road', 'motorway', True), 1592023605072: ('PAID', 'road', 'motorway', True), 1592426258256: ('PAID', 'road', 'motorway', True), 1559375142736: ('PAID', 'road', 'motorway', True), 1559173816144: ('PAID', 'road', 'motorway', True), 1558100074320: ('PAID', 'road', 'motorway', True), 1558234292048: ('PAID', 'road', 'motorway', True), 1558368509776: ('PAID', 'road', 'motorway', True), 1558502727504: ('PAID', 'road', 'motorway', True), 1558636945232: ('PAID', 'road', 'motorway', True), 1559039598416: ('PAID', 'road', 'motorway', True), 1558704054096: ('PAID', 'road', 'motorway', True), 1558771162960: ('PAID', 'road', 'motorway', True), 1550382554960: ('PAID', 'road', 'motorway', True), 1550583881552: ('PAID', 'road', 'motorway', True), 1550952980304: ('PAID', 'road', 'motorway', True), 1552160939856: ('PAID', 'road', 'motorway', True), 1551758286672: ('PAID', 'road', 'motorway', True), 1551691177808: ('PAID', 'road', 'motorway', True), 1551456296784: ('PAID', 'road', 'motorway', True), 1615008390992: ('PAID', 'road', 'motorway', True), 1615209717584: ('PAID', 'road', 'motorway', True), 1620712644432: ('PAID', 'road', 'motorway', True), 1621115297616: ('PAID', 'road', 'motorway', True), 1620846862160: ('PAID', 'road', 'motorway', True), 1620779753296: ('PAID', 'road', 'motorway', True), 1630913191760: ('PAID', 'road', 'motorway', True), 1631684943696: ('PAID', 'road', 'motorway', True), 1631584280400: ('PAID', 'road', 'motorway', True), 1632255369040: ('PAID', 'road', 'motorway', True), 1632087596880: ('PAID', 'road', 'motorway', True), 1633060675408: ('PAID', 'road', 'motorway', True), 1632590913360: ('PAID', 'road', 'motorway', True), 1632825794384: ('PAID', 'road', 'motorway', True), 1634302189392: ('PAID', 'road', 'motorway', True), 1633933090640: ('PAID', 'road', 'motorway', True), 1634805505872: ('PAID', 'road', 'motorway', True), 1634738397008: ('PAID', 'road', 'motorway', True), 1635006832464: ('PAID', 'road', 'motorway', True), 1635073941328: ('PAID', 'road', 'motorway', True), 1635711475536: ('PAID', 'road', 'motorway', True), 1636214792016: ('PAID', 'road', 'motorway', True), 1641180847952: ('PAID', 'road', 'motorway', True), 1641315065680: ('PAID', 'road', 'motorway', True), 1658897588048: ('PAID', 'road', 'motorway', True), 1658494934864: ('PAID', 'road', 'motorway', True), 1658696261456: ('PAID', 'road', 'motorway', True), 1658025172816: ('PAID', 'road', 'motorway', True), 1657555410768: ('PAID', 'road', 'motorway', True), 1656750104400: ('PAID', 'road', 'motorway', True), 1659971329872: ('PAID', 'road', 'motorway', True), 1659837112144: ('PAID', 'road', 'motorway', True), 1654803947344: ('PAID', 'road', 'motorway', True), 1654736838480: ('PAID', 'road', 'motorway', True), 1655072382800: ('PAID', 'road', 'motorway', True), 1650106326864: ('PAID', 'road', 'motorway', True), 1650240544592: ('PAID', 'road', 'motorway', True), 1649905000272: ('PAID', 'road', 'motorway', True), 1752581562192: ('PAID', 'road', 'motorway', True), 1752447344464: ('PAID', 'road', 'motorway', True), 1752246017872: ('PAID', 'road', 'motorway', True), 1743219875664: ('PAID', 'road', 'motorway', True), 1743085657936: ('PAID', 'road', 'motorway', True), 1742884331344: ('PAID', 'road', 'motorway', True), 1743924518736: ('PAID', 'road', 'motorway', True), 1745770012496: ('PAID', 'road', 'motorway', True), 1741978361680: ('PAID', 'road', 'motorway', True), 1741844143952: ('PAID', 'road', 'motorway', True), 1753252650832: ('PAID', 'road', 'motorway', True), 1753386868560: ('PAID', 'road', 'motorway', True), 1753051324240: ('PAID', 'road', 'motorway', True), 1752917106512: ('PAID', 'road', 'motorway', True), 1752849997648: ('PAID', 'road', 'motorway', True), 1757178519376: ('PAID', 'road', 'motorway', True), 1756708757328: ('PAID', 'road', 'motorway', True), 1756272549712: ('PAID', 'road', 'motorway', True), 1756171886416: ('PAID', 'road', 'motorway', True), 1755769233232: ('PAID', 'road', 'motorway', True), 1755836342096: ('PAID', 'road', 'motorway', True), 1760768843600: ('PAID', 'road', 'motorway', True), 1760835952464: ('PAID', 'road', 'motorway', True), 1760634625872: ('PAID', 'road', 'motorway', True), 1760500408144: ('PAID', 'road', 'motorway', True), 1759963537232: ('PAID', 'road', 'motorway', True), 1760097754960: ('PAID', 'road', 'motorway', True), 1760164863824: ('PAID', 'road', 'motorway', True), 1760366190416: ('PAID', 'road', 'motorway', True), 1782713442128: ('PAID', 'road', 'motorway', True), 1782579224400: ('PAID', 'road', 'motorway', True), 3098483384144: ('PAID', 'ramp', 'motorway', True), 3099053809488: ('PAID', 'ramp', 'motorway', True), 3099288690512: ('PAID', 'road', 'motorway', True), 3099154472784: ('PAID', 'road', 'motorway', True), 3099523571536: ('PAID', 'road', 'motorway', True), 3097275424592: ('PAID', 'road', 'motorway', True), 3097543860048: ('PAID', 'road', 'motorway', True), 3089289469776: ('PAID', 'road', 'motorway', True), 3089356578640: ('PAID', 'road', 'motorway', True), 3089155252048: ('PAID', 'road', 'motorway', True), 3088584826704: ('PAID', 'road', 'motorway', True), 3088786153296: ('FREE', 'road', 'motorway', False), 3086873550672: ('FREE', 'road', 'motorway', False), 3087443976016: ('FREE', 'road', 'motorway', False), 3086336679760: ('FREE', 'road', 'motorway', False), 3086470897488: ('FREE', 'road', 'motorway', False), 3085799808848: ('FREE', 'road', 'motorway', False), 3085632036688: ('FREE', 'road', 'motorway', False), 3085430710096: ('FREE', 'road', 'motorway', False), 3085363601232: ('FREE', 'road', 'motorway', False), 1790095417168: ('FREE', 'road', 'motorway', False), 1790229634896: ('FREE', 'road', 'motorway', False), 1790430961488: ('FREE', 'road', 'motorway', False), 1790531624784: ('FREE', 'road', 'motorway', False), 1790665842512: ('FREE', 'road', 'motorway', False), 1790598733648: ('FREE', 'road', 'motorway', False), 1790732951376: ('FREE', 'road', 'motorway', False), 1790800060240: ('FREE', 'road', 'motorway', False), 1790934277968: ('FREE', 'road', 'motorway', False), 1790867169104: ('FREE', 'road', 'motorway', False), 1791001386832: ('FREE', 'road', 'motorway', False), 1791135604560: ('FREE', 'road', 'motorway', False), 1791303376720: ('FREE', 'road', 'motorway', False), 1825730223952: ('FREE', 'road', 'motorway', False), 1825596006224: ('FREE', 'road', 'motorway', False), 1825461788496: ('FREE', 'road', 'motorway', False), 1824891363152: ('FREE', 'road', 'motorway', False), 1824220274512: ('FREE', 'road', 'motorway', False), 1824555818832: ('FREE', 'road', 'motorway', False), 1824086056784: ('FREE', 'road', 'motorway', False), 1822945206096: ('FREE', 'road', 'motorway', False), 1823750512464: ('FREE', 'road', 'motorway', False), 1823683403600: ('FREE', 'road', 'motorway', False), 1826871074640: ('FREE', 'road', 'motorway', False), 1826669748048: ('FREE', 'road', 'motorway', False), 1826401312592: ('FREE', 'road', 'motorway', False), 1827072401232: ('FREE', 'road', 'motorway', False), 1827206618960: ('FREE', 'road', 'motorway', False), 1827609272144: ('FREE', 'road', 'motorway', False), 1828381024080: ('FREE', 'road', 'motorway', False), 1828615905104: ('FREE', 'road', 'motorway', False), 1828850786128: ('FREE', 'road', 'motorway', False), 1829085667152: ('FREE', 'road', 'motorway', False), 1829286993744: ('FREE', 'road', 'motorway', False), 1829555429200: ('FREE', 'road', 'motorway', False), 1829354102608: ('FREE', 'road', 'motorway', False), 1829689646928: ('FREE', 'road', 'motorway', False), 1829823864656: ('FREE', 'road', 'motorway', False), 1830025191248: ('FREE', 'road', 'motorway', False), 1830125854544: ('FREE', 'road', 'motorway', False), 1830192963408: ('FREE', 'road', 'motorway', False), 1830260072272: ('FREE', 'road', 'motorway', False), 1830327181136: ('FREE', 'road', 'motorway', False), 1830394290000: ('FREE', 'road', 'motorway', False), 1830461398864: ('FREE', 'road', 'motorway', False), 1830998269776: ('FREE', 'road', 'motorway', False), 1830931160912: ('FREE', 'road', 'motorway', False), 1830796943184: ('FREE', 'road', 'motorway', False), 1830864052048: ('FREE', 'road', 'motorway', False), 1830729834320: ('FREE', 'road', 'motorway', False), 1830662725456: ('FREE', 'road', 'motorway', False), 1830528507728: ('FREE', 'road', 'motorway', False), 1830595616592: ('FREE', 'road', 'motorway', False), 1820126633808: ('FREE', 'road', 'motorway', False), 1820160188240: ('FREE', 'road', 'motorway', False), 1818180476752: ('FREE', 'road', 'motorway', False), 1818079813456: ('FREE', 'road', 'motorway', False), 1817744269136: ('FREE', 'road', 'motorway', False), 1818012704592: ('FREE', 'road', 'motorway', False), 1817912041296: ('FREE', 'road', 'motorway', False), 1816804745040: ('FREE', 'road', 'motorway', False), 1816704081744: ('FREE', 'road', 'motorway', False), 1816301428560: ('FREE', 'road', 'motorway', False), 1814757924688: ('FREE', 'road', 'motorway', False), 1806100881232: ('ACCESS', 'ramp', 'motorway', False), 1807342395216: ('ACCESS', 'ramp', 'motorway', False), 1807107514192: ('ACCESS', 'ramp', 'trunk', False)}
+          RAMP_CHAINS = {(1782579224400, 3098483384144, 3099053809488, 3099288690512), (1806235098960, 1806100881232, 1807342395216, 1807107514192, 1806973296464), (1327849561936, 1327782453072, 1338352099152, 1321205784400, 1320702467920)}
+          BLOCKED = {2693380726608, 2693548498768, 2693615607632, 2699990949712, 2693582053200, 2700024504144, 3675049189200}
+
+          def classify_paid(edges,p,pending):
+              f,d,u,chains=p
+              new={k:set() for k in ("PAID","FREE","ACCESS")}
+              for e in edges:
+                  k=e["id"]
+                  v.require(type(k) is int and k>0 and k not in BLOCKED|u,"forbidden directed ID")
+                  if k not in PROOF:continue
+                  kind,use,cls,toll=PROOF[k]
+                  v.require((e["use"],e["road_class"],e["toll"])==(use,cls,toll),"trace disagrees with certified direction metadata")
+                  v.require(k not in f|d and k not in new[kind],"overlap or repeated directed ID")
+                  new[kind].add(k)
+              ep,ef,ea=(new[k] for k in ("PAID","FREE","ACCESS"))
+              v.require(ep,"no verified supplementary paid direction")
+              extra_chains=set()
+              i=0
+              while i<len(edges):
+                  if edges[i]["use"]!="ramp":
+                      i+=1
+                      continue
+                  j=i
+                  while j<len(edges) and edges[j]["use"]=="ramp":j+=1
+                  ids={e["id"] for e in edges[i:j]}
+                  if ids&(ep|ef|ea):
+                      v.require(i>0 and j<len(edges),"missing ramp boundary")
+                      seq=tuple(e["id"] for e in edges[i-1:j+1])
+                      v.require(seq in RAMP_CHAINS and (ids<=ep or ids<=ea),"unverified ramp context")
+                      for e in (edges[i-1],edges[j]):
+                          k=e["id"]
+                          if k in ep|ef:continue
+                          v.require(k not in pending|u|BLOCKED,"unresolved ramp boundary")
+                          if k in f|d:continue
+                          v.require(e["use"]=="road" and not e["toll"] and not v.express(e),"unverified ramp boundary")
+                      if ids<=ea:extra_chains.add(seq)
+                  i=j
+              counts=v.classify(edges,(f|ef,d|ep,u,chains|extra_chains),pending-(ep|ef|ea))
+              v.require(counts["unknown"]==0 and counts["paid"]>0 and sum(counts.values())==len(edges),"paid audit incomplete")
+              return counts
+
+          PY_step77_device_policy_py
+          cat > probe.py <<'PY_probe_py'
+          import pathlib, json, copy, hashlib, urllib.request, re, io, zipfile
+          import step75_policy as base
+          from step77_device_policy import classify_paid,PROOF,RAMP_CHAINS,BLOCKED
+          P=pathlib.Path; root=P('runtime/cb6-vh-50466133612');out=P('evidence');out.mkdir(exist_ok=True)
+          req0=json.loads((root/'request.json').read_text());base.require(base.sha((root/'request.json').read_bytes())=='dc6fe0bb60e2cf7cb48077145220f8abfa644ed44ce19d6002580ef4a6967eae','request checksum')
+          base.require(len(req0['exclude_locations'])==6,'exclusions')
+          with zipfile.ZipFile('prior.apk') as z:p=base.policy(z.read('assets/cb6_fare_policy_50466133612_v2.json'))
+          with zipfile.ZipFile('source-artifact.zip') as z:raw=z.read('CB6_Step67D_applied_source.zip')
+          base.require(base.sha(raw)==base.SOURCE,'source sha')
+          with zipfile.ZipFile(io.BytesIO(raw)) as z:
+           n=next(n for n in z.namelist() if n.endswith('/Cb6Pending.java'))
+           pending=set(map(int,re.findall(r'(\d+)L',z.read(n).decode().split('pending={',1)[1].split('};',1)[0])))
+          base.require(len(pending)==4057,'pending count')
+          # Synthetic city-grid starts; no actual phone coordinates are included.
+          starts=[(43.10,141.35),(43.12,141.38),(43.13,141.34)]
+          dest=(43.929908,141.670054)  # previously published public Rumoi fixture
+          def api(path,r):
+           q=urllib.request.Request('http://127.0.0.1:8002/'+path,data=json.dumps(r).encode(),headers={'Content-Type':'application/json'})
+           with urllib.request.urlopen(q,timeout=40) as f:return json.load(f)
+          def diag(edges):
+           f,d,u,chains=p
+           uncovered=[]; ramp=[]
+           for i,e in enumerate(edges):
+            id=e['id']; proof=PROOF.get(id)
+            if id in BLOCKED|u or id<=0:why='blocked_or_partial'
+            elif proof and tuple(proof[1:])!=(e['use'],e['road_class'],e['toll']):why='proof_metadata_mismatch'
+            elif id not in PROOF and (id in pending or (id not in f|d and (e['toll'] or base.express(e) or e['use'] not in ('road','service_road','driveway','turn_channel','ramp')))):why='outside_existing_proof'
+            else:continue
+            uncovered.append({'index':i,'reason':why,'edge':e})
+           i=0
+           while i<len(edges):
+            if edges[i]['use']!='ramp':i+=1;continue
+            j=i+1
+            while j<len(edges) and edges[j]['use']=='ramp':j+=1
+            seq=tuple(e['id'] for e in edges[max(0,i-1):min(len(edges),j+1)])
+            if any(e['id'] in PROOF or e['toll'] or base.express(e) for e in edges[i:j]) and seq not in RAMP_CHAINS and seq not in chains:
+             ramp.append({'start':i,'end':j,'context':list(seq),'edges':edges[max(0,i-1):min(len(edges),j+1)]})
+            i=j
+           return uncovered,ramp
+          report={'scope':'synthetic northern Sapporo public grid to existing public Rumoi fixture; not actual phone route; no fare promotion','graph':50466133612,'cases':[]}
+          for ix,start in enumerate(starts):
+           r=copy.deepcopy(req0);r['locations']=[{'lat':a,'lon':b} for a,b in (start,dest)];r['linear_cost_factors']=[]
+           r['costing_options']['auto']['use_tolls']=1.0;r['costing_options']['auto']['use_highways']=1.0
+           base.require(r['exclude_locations']==req0['exclude_locations'],'all exclusions kept')
+           row={'case':ix+1,'routes':[]}
+           try:
+            response=api('route',r)
+            for trip in [response['trip']]+[x['trip'] for x in response.get('alternates',[])[:2]]:
+             if trip.get('warnings') or len(trip['legs'])!=1:continue
+             s=trip['summary'];shape=trip['legs'][0]['shape']
+             t=api('trace_attributes',{'costing':'auto','shape_match':'edge_walk','encoded_polyline':shape,'filters':{'action':'include','attributes':['edge.id','edge.length','edge.toll','edge.use','edge.road_class','edge.names']}})
+             if t.get('alternate_paths') or not t.get('edges'):continue
+             edges=t['edges'];b=base.classify(edges,p,pending)
+             try:verdict=classify_paid(edges,p,pending);status='COMMON_PAID_PASS';reason=None
+             except Exception as ex:verdict=None;status='COMMON_PAID_REJECT';reason=str(ex)
+             uncovered,ramp=diag(edges)
+             rec={'metres':s['length']*1000,'seconds':s['time_unweighted'],'graph_toll_edges':sum(e['toll'] for e in edges),'base':b,'common':verdict,'status':status,'first_error':reason,'uncovered':uncovered,'unproven_ramp_contexts':ramp,'edges':edges}
+             row['routes'].append(rec)
+             print('CASE',ix+1,'m',rec['metres'],'paid_flags',rec['graph_toll_edges'],'status',status,'reason',reason,'uncovered',len(uncovered),'ramps',len(ramp),flush=True)
+           except Exception as ex:row['error']=str(ex)
+           report['cases'].append(row)
+          (out/'step78-public-grid-evidence.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
+          assert all(x['routes'] for x in report['cases']), 'at least one real trace per test point required'
+          print('STEP78_SYNTHETIC_GRID_PROBE_COMPLETE_NOT_FARE_CERTIFICATION')
+
+          PY_probe_py
+          python3 -m py_compile probe.py
+          image=ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43
+          docker pull "$image"
+          cid=$(docker run -d --cpus=1 -p 127.0.0.1:8002:8002 -v "$PWD/runtime/cb6-vh-50466133612:/graph:ro" -v "$PWD/config.json:/config.json:ro" --entrypoint valhalla_service "$image" /config.json 1)
+          trap 'docker rm -f "$cid" >/dev/null || true' EXIT
+          ok=0
+          for i in $(seq 1 60); do
+            if curl -fsS --max-time 2 http://127.0.0.1:8002/status > evidence/status.json; then ok=1; break; fi
+            sleep 1
+          done
+          test "$ok" = 1
+          python3 probe.py
+      - name: Save targeted route evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP78_PAID_GAP_PROBE
+          path: evidence
+          if-no-files-found: error
+          retention-days: 7
