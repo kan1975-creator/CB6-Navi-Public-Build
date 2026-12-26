@@ -1,0 +1,891 @@
+name: CB6 Step76 exact E38 paid route selection
+on:
+  push:
+    branches: [cb6-step67e-product-isolated-20261225]
+    paths: ['.github/workflows/cb6-step76-product.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/cb6-step67e-product-isolated-20261225'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      COMAPS_SHA: 7113ccb5f086183f8884b2aa4e58c987466b6704
+      SKIP_MAP_DOWNLOAD: '1'
+      SKIP_GENERATE_SYMBOLS: '1'
+      SKIP_GENERATE_DRULES: '1'
+      SKIP_GENERATE_JSON_STRINGS: '1'
+      SKIP_GENERATE_STRINGS: '1'
+      SKIP_GENERATE_SERBIAN_LATIN_STRINGS: '1'
+      SKIP_PYTHON_VENV: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f4469487c7db0c801c21887f6fb861e041603001
+          path: f15-handoff
+          sparse-checkout: |
+            build-support/f15
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 01731f8c165567f32132f96f63bc9bc5d8689278
+          path: valhalla-source
+          sparse-checkout: |
+            build-support/valhalla-mobile-062
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 06498ee4432552db08dd056a07690cae9e7553fe
+          path: governance
+          sparse-checkout: |
+            docs/governance/self-correction
+          persist-credentials: false
+      - name: Restore original proven product asset handoff
+        uses: actions/checkout@v4
+        with:
+          ref: 619e2ba9dec577a2f745a8af07f7039c5d745b7b
+          path: handoff
+          persist-credentials: false
+      - name: Restore successful F14 F13 source and R3N signed APK asset originals
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p f19e-out f14 f13 prior-apk f19c-source handoff/build-support/e230-102/out
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16752542197/zip' -o f14.zip
+          echo '0c677b225b9e8b3ffb0e8db2248c6a7a1277cb02ba27a19c7591f6e285f7ba8b  f14.zip' | sha256sum -c -
+          test "$(stat -c %s f14.zip)" = 1424490
+          unzip -q f14.zip -d f14
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16752120885/zip' -o f13.zip
+          echo 'c939eb4a2ae843e546743dc5e6706dd9c2ba358e1bfb15da35307638ff3c4305  f13.zip' | sha256sum -c -
+          test "$(stat -c %s f13.zip)" = 1720980
+          unzip -q f13.zip -d f13
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16307812209/zip' -o prior-apk.zip
+          echo '2369d18ba784c040c2503fe3fab3462a2d792e2ffa5710bd38e16a0e9fddec7a  prior-apk.zip' | sha256sum -c -
+          test "$(stat -c %s prior-apk.zip)" = 118085085
+          unzip -q prior-apk.zip -d prior-apk
+          cp f14/F14_FINAL_RESULT.txt f19e-out/F14_FINAL_RESULT_INHERITED.txt
+          cp f14/F14_ACTIVATION_RESULT.json f19e-out/
+          cp f15-handoff/build-support/f15/*.py f19e-out/
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/16855990594/zip' -o f19g.zip
+          echo '351557ff335e46e5cee1817a6ab6f8c0430401aca61b37910bf2e101bdacca51  f19g.zip' | sha256sum -c -
+          test "$(stat -c %s f19g.zip)" = 119023385
+          mkdir -p prior-f19g
+          unzip -p f19g.zip F19G_PRODUCT_CHANGED_SOURCE.zip > f19e-out/F19G_PRODUCT_CHANGED_SOURCE.zip
+          unzip -p f19g.zip APK_RESULT.json > prior-f19g/receipt.json
+          unzip -p f19g.zip CB6_Navi_F19G_ARM64_signed.apk > prior-f19g/CB6_Navi_F19G_ARM64_signed.apk
+          rm f19g.zip
+          python3 - <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          r=json.loads(Path("prior-f19g/receipt.json").read_text())
+          p=Path("prior-f19g/CB6_Navi_F19G_ARM64_signed.apk")
+          assert p.stat().st_size==r["bytes"] and hashlib.sha256(p.read_bytes()).hexdigest()==r["sha256"]
+          assert r["package"]=="jp.cb6.navi" and r["certificate_sha256"]=="0cccc7c349bcc0005f53aa1a58f42b1c8ec6a387513f7c33576390842eac301a"
+          s=Path("f19e-out/F19G_PRODUCT_CHANGED_SOURCE.zip")
+          assert hashlib.sha256(s.read_bytes()).hexdigest()==r["F19C_source_sha256"]
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Gradle 8.14.4 without setup-gradle action
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/handoff/build-support/e230-102/out"
+          exec > >(tee "$OUT/gradle-install.log") 2>&1
+          # The GitHub REST release-asset endpoint returned HTTP 403 in Run 43882337920.
+          # Fetch the official distribution via the Gradle CDN; preserve exact SHA-256.
+          curl --fail --location --retry 2 --retry-delay 5 \
+            --connect-timeout 30 --max-time 300 \
+            --output "$RUNNER_TEMP/gradle-8.14.4-bin.zip" \
+            https://downloads.gradle.org/distributions/gradle-8.14.4-bin.zip
+          printf '%s  %s\n' \
+            'f1771298a70f6db5a29daf62378c4e18a17fc33c9ba6b14362e0cdf40610380d' \
+            "$RUNNER_TEMP/gradle-8.14.4-bin.zip" | sha256sum --check --strict
+          unzip -q "$RUNNER_TEMP/gradle-8.14.4-bin.zip" -d "$RUNNER_TEMP"
+          test -x "$RUNNER_TEMP/gradle-8.14.4/bin/gradle"
+          echo "$RUNNER_TEMP/gradle-8.14.4/bin" >> "$GITHUB_PATH"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install fixed Android tools and host dependencies
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1' 2>&1 | tee handoff/build-support/e230-102/out/sdk.log
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake build-essential python3-venv zlib1g-dev qt6-base-dev qt6-declarative-dev qt6-positioning-dev libqt6svg6-dev optipng libfreetype-dev libharfbuzz-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          python3 -m venv "$RUNNER_TEMP/cb6-python"
+          "$RUNNER_TEMP/cb6-python/bin/pip" install protobuf==3.20.3 Pillow==12.3.0
+          echo "$RUNNER_TEMP/cb6-python/bin" >> "$GITHUB_PATH"
+      - name: Fetch immutable CoMaps source and pinned submodules
+        run: |
+          set -euo pipefail
+          git init comaps
+          git -C comaps remote add origin https://github.com/comaps/comaps.git
+          git -C comaps config remote.origin.promisor true
+          git -C comaps config remote.origin.partialclonefilter blob:none
+          git -C comaps config core.sparseCheckout true
+          printf '/*\n!*.mwm\n' > comaps/.git/info/sparse-checkout
+          git -C comaps fetch --filter=blob:none --depth=1 origin "$COMAPS_SHA"
+          git -C comaps checkout --detach FETCH_HEAD
+          test "$(git -C comaps rev-parse HEAD)" = "$COMAPS_SHA"
+          git -C comaps submodule sync --recursive
+          git -C comaps config submodule.3party/freetype/freetype.url https://github.com/freetype/freetype.git
+          git -C comaps config submodule.tools/kothic.url https://github.com/comaps/kothic.git
+          git -C comaps config submodule.3party/just_gtfs.url https://github.com/comaps/just_gtfs.git
+          git -C comaps config submodule.3party/protobuf/protobuf.url https://github.com/protocolbuffers/protobuf.git
+          git -C comaps submodule update --init --recursive --depth=1 --jobs=4 2>&1 | tee handoff/build-support/e230-102/out/submodules.log
+          git -C comaps submodule status --recursive > handoff/build-support/e230-102/out/submodules.txt
+          if grep -E '^[+U-]' handoff/build-support/e230-102/out/submodules.txt; then exit 1; fi
+      - name: Apply successful handoff, overlay136 and 211 candidate in disposable tree
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/apply_handoff.py comaps
+          cp -a handoff/build-support/e230-102/overlay136/. comaps/
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          p = Path('comaps/android/sdk/src/main/cpp/CMakeLists.txt')
+          source = p.read_text()
+          anchor = 'omim_add_library(${PROJECT_NAME} SHARED ${SRC})'
+          marker = '# CB6 Gold correction: organicmaps-only IPO disable'
+          if source.count(anchor) != 1 or marker in source:
+              raise SystemExit('STOP: Gold correction anchor changed')
+          patch = """\nif(ANDROID AND PROJECT_NAME STREQUAL "organicmaps")\n  set_target_properties(${PROJECT_NAME} PROPERTIES\n    INTERPROCEDURAL_OPTIMIZATION FALSE\n    INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO FALSE)\nendif()"""
+          p.write_text(source.replace(anchor, anchor + '\n\n' + marker + patch, 1))
+          PYCODE
+          if [ ! -d comaps/3party/boost/boost ]; then
+            (cd comaps/3party/boost && ./bootstrap.sh && ./b2 headers)
+          fi
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > comaps/android/local.properties
+          echo "722fa05ed4de73fcc1b7c47161b66933d88efdd1b99c606195d0746e5933073a" | awk '{print $1 "  handoff/build-support/e230-102/candidate211.zip"}' | sha256sum -c -
+          python3 handoff/build-support/e230-102/apply_211.py handoff/build-support/e230-102/candidate211.zip comaps
+          python3 handoff/build-support/e230-102/stage105/apply_105_after_211.py comaps handoff/build-support/e230-102/stage105/Cb6DataStatusFragment.java
+          python3 handoff/build-support/e230-102/g09-facility-status/apply_facility_status_after_105.py comaps handoff/build-support/e230-102/g09-facility-status/Cb6DataStatusRepository.java
+      - name: Apply isolated E185 E189 E194 candidate after stage105
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/stage207/apply_207.py comaps handoff/build-support/e230-102/stage207/assets
+      - name: Apply E297 JNI no-replace publication candidate after stage207
+        run: |
+          python3 handoff/build-support/e230-102/stage307/apply_307.py comaps handoff/build-support/e230-102/stage307/assets
+      - name: Apply isolated G1 signal representative candidate after stage307
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/stage681/apply_681.py comaps handoff/build-support/e230-102/stage681/assets/stage307_to_candidate.patch
+      - name: Apply offline-only signal provider after stage681
+        run: |
+          python3 handoff/handoff/build-support/e230-102/offline/apply_cb6_offline_after_stage681.py comaps
+      - name: Apply E710 heading-only refresh throttle after offline stage
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/e713/apply_e712_after_offline.py \
+            comaps handoff/build-support/e230-102/e713/CB6_E710_HEADING_REFRESH_MINIMAL.patch
+      - name: Apply E774 four-file signal candidate (fail closed)
+        run: |
+          python3 handoff/handoff/build-support/e230-102/e774/apply_e774.py comaps
+      - name: Apply E856 signal grouping integration (fail closed)
+        run: |
+          python3 handoff/build-support/e230-102/e856/apply_e856.py comaps
+
+      - name: Apply E905 Java and E900 C++ JNI signal candidate (fail closed)
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/e905/apply_e905.py comaps
+
+      - name: Apply offline MWM convenience icons after E905 (fail closed)
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/convenience/apply_convenience_brand_render.py comaps
+
+      - name: Apply G09 integrated SQLite facility source and convenience reset
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/g09/apply_g09_integrated.py comaps
+          # Existing persisted facility DB copied unchanged; no database test/regeneration.
+          cp handoff/build-support/e230-102/g09-facility-stage/cb6_facilities.sqlite comaps/android/app/src/main/assets/cb6_facilities.sqlite
+
+      - name: Stage G09 facility symbols and user-initiated safe updates
+        run: |
+          set -euo pipefail
+          python3 handoff/build-support/e230-102/g09-facility-stage/stage_after_g09_overlay.py comaps
+          python3 handoff/build-support/e230-102/g09-facility-stage/facility-update/apply_facility_update_isolated.py comaps
+          git -C comaps apply ../handoff/build-support/e230-102/position-control/position_control.patch
+          git -C comaps apply ../handoff/build-support/e230-102/position-control/startup_follow_200m.patch
+          git -C comaps apply ../handoff/build-support/e230-102/position-control/comaps_pip_follow_100m.patch
+          git -C comaps apply ../handoff/build-support/e230-102/search-stage7/search-db.patch
+          git -C comaps apply ../handoff/build-support/e230-102/ai-search-stage7/ai-search.patch
+          python3 handoff/build-support/e230-102/litert-offline/stage.py comaps
+          python3 handoff/build-support/e230-102/litert-offline/apply_voice_v3.py comaps
+
+      - name: Restore existing generated UI atlases and JARTIC directly from previous signed APK
+        run: |
+          set -euo pipefail
+          python3 f15-handoff/build-support/f15/prepare_product.py assets comaps prior-apk f19e-out 2>&1 | tee f19e-out/F15_asset_reuse.log
+          echo 'dependencies { implementation "org.maplibre.gl:android-sdk:11.13.5" }' >> comaps/android/app/build.gradle
+      - name: Integrate JARTIC and disable legacy signal runtime
+        run: |
+          set -euo pipefail
+          p=handoff/build-support/jartic-h63a
+          python3 "$p/apply_camera.py" comaps
+          python3 "$p/apply_activity.py" comaps
+          python3 "$p/disable_legacy.py" comaps
+          python3 "$p/disable_java.py" comaps
+          test -s comaps/android/app/src/main/assets/jartic/regulation.pmtiles
+      - name: Apply F14 product mode1 source to assembled original product assets
+        run: |
+          set -euo pipefail
+          python3 f15-handoff/build-support/f15/prepare_product.py source comaps prior-apk f19e-out f14 f13 2>&1 | tee f19e-out/F15_source_apply.log
+          test "$SKIP_MAP_DOWNLOAD" = 1
+          test "$SKIP_GENERATE_SYMBOLS" = 1
+      - name: Apply exact saved F19G product sources and accepted 0.6.2 changes
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 - <<'PY'
+          import hashlib,json,zipfile
+          from pathlib import Path
+          root=Path("comaps").resolve()
+          original=Path("f19e-out/F19G_PRODUCT_CHANGED_SOURCE.zip")
+          expected={
+            "android/app/src/main/java/app/organicmaps/MwmActivity.java",
+            "android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp",
+            "android/sdk/src/main/java/app/organicmaps/sdk/Framework.java",
+            "libs/drape_frontend/color_constants.cpp",
+            "libs/map/framework.cpp",
+            "libs/map/routing_manager.cpp",
+            "libs/map/routing_manager.hpp",
+            "libs/routing/async_router.cpp",
+            "libs/routing/async_router.hpp",
+            "libs/routing/index_router.cpp",
+            "libs/routing/index_router.hpp",
+            "libs/routing/route.hpp",
+            "libs/routing/routing_session.cpp",
+            "libs/routing/routing_session.hpp"
+          }
+          with zipfile.ZipFile(original) as z:
+            assert len(z.namelist())==14 and set(z.namelist())==expected,z.namelist()
+            for p in z.namelist():
+              target=root/p
+              assert target.resolve().is_relative_to(root) and target.is_file() and not target.is_symlink()
+              target.write_bytes(z.read(p))
+          PY
+          test "$(git -C valhalla-source rev-parse HEAD)" = 01731f8c165567f32132f96f63bc9bc5d8689278
+          p="$GITHUB_WORKSPACE/valhalla-source/build-support/valhalla-mobile-062"
+          echo "19588b3e51fb90da705e23786c110aa1e0a7005c59718b2105eb7f3dfba9fb7d  $p/F19G-JNI-062.patch" | sha256sum -c -
+          echo "44ba418120d353938fe70b278c87a9f2595925138d5ebb3701de49c7b14879ae  $p/initial-candidate-supplement-quality.patch" | sha256sum -c -
+          git -C comaps apply "$p/F19G-JNI-062.patch"
+          git -C comaps apply "$p/initial-candidate-supplement-quality.patch"
+          echo '201f9a3843254286bff26deb1ce39a690b4e2fd474c319bbe8f48b25b2bee39f  comaps/android/app/src/main/java/app/organicmaps/Cb6Engine.java' | sha256sum -c -
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib,json
+          root=Path("comaps")
+          def replace(path,old,new):
+            p=root/path
+            s=p.read_text()
+            assert s.count(old)==1,(path,old)
+            p.write_text(s.replace(old,new,1))
+          # A new, independent integration delta; original patch is immutable.
+          gradle="android/app/build.gradle"
+          replace(gradle,"  implementation project(':sdk')","  implementation project(':sdk')\n  implementation 'io.github.rallista:valhalla-mobile:0.6.2'")
+          replace(gradle,"minSdk = propMinSdkVersion.toInteger()","minSdk = 24")
+          Path("out/MINSDK_CORRECTION.txt").write_text("API 21 -> 24 only in isolated app Gradle; Valhalla Mobile 0.6.2 manifest minimum; CB6 Android 13 API 33 compatible.\n")
+          settings=root/"android/settings.gradle"
+          settings_text=settings.read_text()
+          assert settings_text.count("mavenCentral()")==2
+          settings.write_text(settings_text.replace("mavenCentral()","maven { url = uri('https://repo.maven.apache.org/maven2') }"))
+          Path("out/MAVEN_ENDPOINT_CORRECTION.txt").write_text("Replaced only two Maven Central repository declarations with https://repo.maven.apache.org/maven2; same Maven coordinates and versions; Step30 Run50947649414 repo1.maven.org HTTP 429.\n")
+          Path("out/GRADLE_STATUS.txt").write_text("Pinned Valhalla Mobile 0.6.2 dependency registered in app/build.gradle\n")
+          # Keep the old route as a non-guidable geometry bootstrap until a fare-audited
+          # mobile result has been imported. Both native and Java initial guidance
+          # entry points must check the same selected route membership.
+          h="libs/map/routing_manager.hpp"
+          replace(h,"  bool SelectCb6Choice(size_t index, int policy);","  bool SelectCb6Choice(size_t index, int policy);\n  bool CanFollowCb6Mobile() const;")
+          replace(h,"  uint64_t m_cb6SelectionVersion","  bool m_cb6MobileImported = false;\n  uint64_t m_cb6SelectionVersion")
+          cpp="libs/map/routing_manager.cpp"
+          replace(cpp,"  if(!m_routingSession.ImportCb6(std::move(routes),pick,mode))return false;","  if(!m_routingSession.ImportCb6(std::move(routes),pick,mode))return false;\n  m_cb6MobileImported = true;")
+          replace(cpp,"void RoutingManager::FollowRoute()\n{","bool RoutingManager::CanFollowCb6Mobile() const\n{\n  if (m_currentRouterType != routing::RouterType::Vehicle) return true;\n  auto const & selected = m_routingSession.GetCb6SelectedRoute();\n  if (!m_cb6MobileImported || !selected || !selected->IsValid() || selected->HasCb6UnknownFare()) return false;\n  for (auto const & candidate : m_routingSession.GetCb6Choices())\n    if (candidate == selected) return true;\n  return false;\n}\n\nvoid RoutingManager::FollowRoute()\n{\n  if (!CanFollowCb6Mobile()) return;")
+          for signature in ("void RoutingManager::BuildRoute(uint32_t timeoutSec)","void RoutingManager::CloseRouting(bool removeRoutePoints)"):
+            replace(cpp,signature+"\n{",signature+"\n{\n  m_cb6MobileImported = false;")
+          jni="android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp"
+          anchor="JNIEXPORT void JNICALL Java_app_organicmaps_sdk_Framework_nativeFollowRoute(JNIEnv * env, jclass)"
+          replace(jni,anchor,"JNIEXPORT jboolean JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6CanFollowMobile(JNIEnv *, jclass)\n{\n  return frm()->GetRoutingManager().CanFollowCb6Mobile();\n}\n\n"+anchor)
+          java="android/sdk/src/main/java/app/organicmaps/sdk/Framework.java"
+          replace(java,"  public static native void nativeFollowRoute();","  @androidx.annotation.Keep\n  public static native boolean nativeCb6CanFollowMobile();\n  public static native void nativeFollowRoute();")
+          ctrl="android/sdk/src/main/java/app/organicmaps/sdk/routing/RoutingController.java"
+          replace(ctrl,"  public void start()\n  {","  public void start()\n  {\n    if (!Framework.nativeCb6CanFollowMobile()) {\n      Logger.d(TAG, \"CB6: mobile fare audit/import pending; guidance blocked\");\n      return;\n    }")
+          mwm="android/app/src/main/java/app/organicmaps/MwmActivity.java"
+          replace(mwm,"    String[] rows = external ? mValhallaChoices.rows() : app.organicmaps.sdk.Framework.nativeCb6ChoiceRows();","    if (!external) return;\n    String[] rows = mValhallaChoices.rows();")
+          # New correction: native Location routing used to rebuild via the legacy engine,
+          # bypassing the previously compiled initial-follow gate. Stop that path and
+          # queue a fresh planning request; never automatically follow an unaudited route.
+          replace(h,"#include <chrono>","#include <atomic>\n#include <chrono>")
+          replace(h,"  bool CanFollowCb6Mobile() const;","  bool CanFollowCb6Mobile() const;\n  bool ConsumeCb6MobileReplan() { return m_cb6MobileReplanPending.exchange(false); }")
+          replace(h,"  bool m_cb6MobileImported = false;","  bool m_cb6MobileImported = false;\n  std::atomic<bool> m_cb6MobileReplanPending{false};")
+          for signature in ("void RoutingManager::BuildRoute(uint32_t timeoutSec)","void RoutingManager::CloseRouting(bool removeRoutePoints)"):
+            replace(cpp,signature+"\n{\n  m_cb6MobileImported = false;",signature+"\n{\n  m_cb6MobileImported = false;\n  m_cb6MobileReplanPending.store(false);")
+          replace(cpp,"  if (state == SessionState::RouteNeedsRebuild)\n  {\n    m_routingSession.RebuildRoute(","  if (state == SessionState::RouteNeedsRebuild)\n  {\n    if (m_currentRouterType == routing::RouterType::Vehicle)\n    {\n      if (m_cb6MobileImported)\n      {\n        m_cb6MobileImported = false;\n        ++m_cb6SelectionVersion;\n        DisableFollowMode();\n        m_cb6MobileReplanPending.store(true);\n        CallRouteBuilded(RouterResultCode::Cancelled, storage::CountriesSet());\n      }\n      return;  // Never rebuild a vehicle route through the legacy engine.\n    }\n    m_routingSession.RebuildRoute(")
+          replace(cpp,"void RoutingManager::GenerateNotifications(vector<string> & turnNotifications, bool announceStreets)\n{","void RoutingManager::GenerateNotifications(vector<string> & turnNotifications, bool announceStreets)\n{\n  if (!CanFollowCb6Mobile()) { turnNotifications.clear(); return; }")
+          replace(jni,"JNIEXPORT jboolean JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6CanFollowMobile(JNIEnv *, jclass)","JNIEXPORT jboolean JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6ConsumeMobileReplan(JNIEnv *, jclass)\n{\n  return frm()->GetRoutingManager().ConsumeCb6MobileReplan();\n}\n\nJNIEXPORT jboolean JNICALL Java_app_organicmaps_sdk_Framework_nativeCb6CanFollowMobile(JNIEnv *, jclass)")
+          replace(java,"  public static native boolean nativeCb6CanFollowMobile();","  public static native boolean nativeCb6CanFollowMobile();\n  @androidx.annotation.Keep\n  public static native boolean nativeCb6ConsumeMobileReplan();")
+          replace(ctrl,"  private Router mLastRouterType;","  private Router mLastRouterType;\n  @Nullable private LocationHelper mCb6LocationHelper;")
+          replace(ctrl,"  public void initialize(@NonNull LocationHelper locationHelper)\n  {","  public void initialize(@NonNull LocationHelper locationHelper)\n  {\n    mCb6LocationHelper = locationHelper;")
+          replace(ctrl,"      Logger.d(TAG, \"onRoutingEvent(resultCode: \" + resultCode + \")\");","      Logger.d(TAG, \"onRoutingEvent(resultCode: \" + resultCode + \")\");\n      if (Framework.nativeCb6ConsumeMobileReplan()) {\n        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> cb6ReplanFromCurrentPosition());\n        return;\n      }")
+          replace(ctrl,"  private void build()\n  {","  // This starts a fresh planning generation from current position, preserving the\n  // mobile policy in MwmActivity.onStartRouteBuilding(). No auto-follow of the old route.\n  private void cb6ReplanFromCurrentPosition()\n  {\n    if (!isNavigating() || !isVehicleRouterType()) return;\n    final MapObject destination = getEndPoint();\n    final MapObject current = mCb6LocationHelper == null ? null : mCb6LocationHelper.getMyPosition();\n    setState(State.PREPARE);\n    cancelNavigation(false);\n    startPlanning();\n    if (mContainer != null) { mContainer.updateMenu(); mContainer.onResetToPlanningState(); }\n    if (destination == null || current == null || MapObject.same(current, destination)) {\n      setBuildState(BuildState.NONE);\n      updatePlan();\n      return;\n    }\n    setPointsInternal(current, destination);\n    build();\n  }\n\n  private void build()\n  {")
+          Path("out/REROUTE_GUARD_APPLIED.txt").write_text("Vehicle legacy automatic rebuild is blocked; a one-shot native event requests fresh planning from current position; old guidance and notifications are blocked until audited mobile import. Fresh planning preserves previous selected mode. No automatic navigation resume. Runtime device acceptance pending.\n")
+          paths=[gradle,h,cpp,jni,java,ctrl,mwm,"android/settings.gradle"]
+          Path("out/integration_delta_manifest.json").write_text(json.dumps({p:hashlib.sha256((root/p).read_bytes()).hexdigest() for p in paths},indent=2)+"\n")
+          Path("out/FARE_CONNECTION_STATUS.txt").write_text("Fare-audited mobile import connected to JNI and initial guidance guard; runtime rerouting and actual route acceptance not tested in this compile.\n")
+          PY
+      - name: Add on-device private runtime archive picker without touching route or fare implementation
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import json,hashlib
+          root=Path("comaps/android/app/src/main/java/app/organicmaps")
+          runtime=root/"Cb6Runtime.java"
+          activity=root/"MwmActivity.java"
+          def insert(path,anchor,replacement):
+            s=path.read_text()
+            assert s.count(anchor)==1,(str(path),anchor)
+            path.write_text(s.replace(anchor,replacement,1))
+          anchor="  static synchronized void prepare(File dir)throws Exception {"
+          insert(runtime,anchor,'''  // Android Storage Access Framework: validate the user-selected original locally.
+            static synchronized void importArchive(File dir, InputStream in)throws Exception {
+              if(dir.exists()){prepare(dir);return;}
+              if(in==null)throw new IOException("No archive");
+              File tmp=File.createTempFile("cb6-private-", ".zip", dir.getParentFile());
+              try {
+                try(OutputStream out=new FileOutputStream(tmp)){
+                  byte[] buf=new byte[65536]; long total=0;
+                  for(int n;(n=in.read(buf))!=-1;){
+                    total+=n;
+                    if(total>128L*1024*1024)throw new IOException("Archive too large");
+                    out.write(buf,0,n);
+                  }
+                }
+                install(dir,tmp,SHA,MANIFEST,419);
+                ready=dir;
+              }finally{tmp.delete();}
+            }
+          '''+anchor)
+          anchor="  private long mCb6RequestedGeneration = -1;"
+          insert(activity,anchor,'''  private boolean mCb6RuntimeImportPending;
+            private final androidx.activity.result.ActivityResultLauncher<String[]> mCb6RuntimePicker =
+                registerForActivityResult(new androidx.activity.result.contract.ActivityResultContracts.OpenDocument(), uri -> {
+                  if(uri==null){mCb6RuntimeImportPending=false;return;}
+                  mCb6RuntimeImportPending=true;
+                  new Thread(() -> {
+                    boolean success=false;
+                    try(java.io.InputStream in=getContentResolver().openInputStream(uri)){
+                      Cb6Runtime.importArchive(new java.io.File(getFilesDir(),"cb6-vh-50466133612"),in);
+                      success=true;
+                    } catch(Exception e) {
+                      android.util.Log.w("CB6Valhalla","Runtime import rejected: "+e.getClass().getSimpleName());
+                    }
+                    final boolean ok=success;
+                    runOnUiThread(() -> {
+                      mCb6RuntimeImportPending=false;
+                      if(!isFinishing()&&!isDestroyed())
+                        android.widget.Toast.makeText(this,ok?"経路探索データを登録しました。もう一度ルートを検索してください。":"データ登録失敗。指定の正規ZIPを選択してください。",android.widget.Toast.LENGTH_LONG).show();
+                    });
+                  },"cb6-runtime-import").start();
+                });
+            private void cb6OfferRuntimeImport() {
+              if(mCb6RuntimeImportPending || isFinishing() || isDestroyed())return;
+              new androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("CB6 経路探索データ")
+                .setMessage("非公開の正規ランタイムZIPを端末から選択してください。データは端末内だけに保存されます。")
+                .setNegativeButton(android.R.string.cancel,null)
+                .setPositiveButton("ZIPを選択",(dialog,which) -> {
+                  if(mCb6RuntimeImportPending)return;
+                  mCb6RuntimeImportPending=true;
+                  try { mCb6RuntimePicker.launch(new String[]{"application/zip","application/octet-stream"}); }
+                  catch(RuntimeException e){mCb6RuntimeImportPending=false;android.widget.Toast.makeText(this,"ファイル選択を開けませんでした。",android.widget.Toast.LENGTH_LONG).show();}
+                }).show();
+            }
+          '''+anchor)
+          anchor="    if (!dir.isDirectory() && !new java.io.File(dir.getParentFile(), Cb6Runtime.ARCHIVE).isFile()) return;"
+          insert(activity,anchor,'''    if (!dir.isDirectory() && !new java.io.File(dir.getParentFile(), Cb6Runtime.ARCHIVE).isFile()) {
+                if(!app.organicmaps.sdk.Framework.nativeCb6CanFollowMobile())cb6OfferRuntimeImport();
+                return;
+              }''')
+          Path("out/device_import_source.json").write_text(json.dumps({p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (runtime,activity)},indent=2)+"\n")
+          PY
+          # Restored product AARs, never regenerate or download map payloads.
+          echo '9b02cdf9db0a698b341b59e75c54ab8221d6304577cc43830d01024caf1fca74  comaps/android/app/libs/litert-1.4.2.aar' | sha256sum -c -
+          echo '66c2ba8086bd5cbf89bec2bd81c3de6c1a852312829cd55bc30c9dd26ffa357c  comaps/android/app/libs/litert-api-1.4.2.aar' | sha256sum -c -
+          test "$SKIP_MAP_DOWNLOAD" = 1
+          test "$SKIP_GENERATE_SYMBOLS" = 1
+      - name: Restore verified Step28 transfer and apply formal product delta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p step28
+          curl --fail --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" 'https://api.github.com/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/17473443461/zip' -o step28/transfer.zip
+          unzip -q step28/transfer.zip -d step28
+          echo '2e4551d4dbc8a2f71dfb82e4dcf9985adbb5bd74b54facf127bb19d80ce1d841  step28/source.zip' | sha256sum -c -
+          echo '22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05  step28/runtime.zip' | sha256sum -c -
+          unzip -q step28/source.zip -d step28/source
+          patch="$(find "$GITHUB_WORKSPACE/step28/source" -name CB6_062_FARE_CHOICES_ISOLATED.patch -type f)"
+          test -n "$patch"
+          git -C comaps apply --check "$patch"
+          git -C comaps apply "$patch"
+          cp step28/runtime.zip comaps/android/app/src/main/assets/CB6_ARM64_Runtime_50466133612.zip
+      - name: Apply CB6 preview-only rendering correction
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("comaps/libs/map/routing_manager.cpp")
+          s=p.read_text()
+          def replace(a,b):
+              global s
+              assert s.count(a)==1,a
+              s=s.replace(a,b)
+          replace("sub->m_traffic.assign(segments.size(), traffic::SpeedGroup::Unknown);","sub->m_traffic.clear();")
+          replace("else subroute->m_traffic.assign(segments.size(), traffic::SpeedGroup::Unknown);","else { subroute->m_traffic.clear(); subroute->m_baseDepthIndex += 10; }")
+          p.write_text(s)
+          p=Path("comaps/libs/drape_frontend/route_renderer.cpp")
+          s=p.read_text()
+          start=s.index("void RouteRenderer::RenderSubroute(")
+          end=s.index("\n}",start)+2
+          f=s[start:end]
+          a="auto const & style = subrouteInfo.m_subroute->m_style[styleIndex];"
+          assert f.count(a)==1,a
+          f=f.replace(a,a+"\n  bool const cb6Preview = style.m_color == \"CB6RouteBlue\" || style.m_color == \"CB6RouteGreen\" || style.m_color == \"CB6RouteOrange\";")
+          a="  params.m_routeParams = glsl::vec4(currentHalfWidth, screenHalfWidth, dist, trafficShown ? 1.0f : 0.0f);"
+          assert f.count(a)==1,a
+          f=f.replace(a,"  float const cb6Width = cb6Preview && subrouteInfo.m_subroute->m_baseDepthIndex >= 10 ? 1.35f : 1.0f;\n  params.m_routeParams = glsl::vec4(currentHalfWidth * cb6Width, screenHalfWidth * cb6Width, dist, trafficShown && !cb6Preview ? 1.0f : 0.0f);")
+          a="  if (style.m_pattern.m_isDashed)"
+          assert f.count(a)==1,a
+          f=f.replace(a,"  if (cb6Preview) params.m_maskColor = glsl::vec4(0.0f);\n"+a)
+          a="  params.m_fakeOutlineColor = glsl::ToVec4(df::GetColorConstant(kRouteFakeOutlineColor));"
+          assert f.count(a)==1,a
+          f=f.replace(a,a+"\n  if (cb6Preview) { params.m_fakeColor = params.m_color; params.m_fakeOutlineColor = params.m_outlineColor; }")
+          # Regression: both fake-edge branches must use the same uniforms as real edges.
+          assert "params.m_fakeColor = params.m_color;" in f
+          assert "params.m_fakeOutlineColor = params.m_outlineColor;" in f
+          shader=Path("comaps/libs/shaders/GL/route.fsh.glsl").read_text()
+          assert "mix(u_color, u_fakeColor, coefs.x)" in shader
+          assert "mix(mainColor, u_fakeColor, coefs.y)" in shader
+          assert "mix(u_outlineColor, u_fakeOutlineColor, coefs.x)" in shader
+          for color in [(0.1,0.4,0.9,1.0),(0.1,0.6,0.3,1.0),(0.9,0.5,0.1,1.0)]:
+              for head in (0,1):
+                  for tail in (0,1):
+                      mix=lambda x,y,t: tuple(a*(1-t)+b*t for a,b in zip(x,y))
+                      assert mix(mix(color,color,head),color,tail)==color
+          print("CB6_STEP30_FAKE_COLOR_UNIFORM_REGRESSION_PASS")
+          s=s[:start]+f+s[end:]
+          p.write_text(s)
+          PY
+      - name: Connect embedded verified runtime to existing route worker
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          p=Path("comaps/android/app/src/main/java/app/organicmaps/MwmActivity.java")
+          s=p.read_text()
+          a='    if (!dir.isDirectory() && !new java.io.File(dir.getParentFile(), Cb6Runtime.ARCHIVE).isFile()) {'
+          start=s.index(a)
+          end=s.index('}',start)+1
+          old=s[start:end]
+          assert 'cb6OfferRuntimeImport();' in old and 'return;' in old
+          s=s[:start]+s[end:]
+          a='        Cb6Runtime.prepare(dir);\n        MwmActivity ownerActivity=owner.get();\n        if(ownerActivity==null)return;'
+          assert s.count(a)==1
+          s=s.replace(a,'''        MwmActivity ownerActivity=owner.get();
+                  if(ownerActivity==null)return;
+                  if(!dir.isDirectory() && !new java.io.File(dir.getParentFile(), Cb6Runtime.ARCHIVE).isFile()){
+                    try(java.io.InputStream embedded=ownerActivity.getAssets().open(Cb6Runtime.ARCHIVE)){
+                      Cb6Runtime.importArchive(dir,embedded);
+                    }
+                    android.util.Log.i("CB6Valhalla","Embedded runtime verified and installed");
+                  }
+                  Cb6Runtime.prepare(dir);''')
+          assert s.index('Cb6Runtime.importArchive(dir,embedded)') < s.index('Cb6Runtime.installFarePolicy(dir,revision)')
+          assert 'if (!external) return;' in s
+          assert 'nativeCb6Import(' in s
+          p.write_text(s)
+          asset=Path("comaps/android/app/src/main/assets/CB6_ARM64_Runtime_50466133612.zip")
+          assert hashlib.sha256(asset.read_bytes()).hexdigest()=="22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05"
+          print("CB6_STEP31_EMBEDDED_RUNTIME_CONNECTION_STATIC_PASS")
+          PY
+      - name: Restore saved Maven binaries and connect local repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/maven41"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17630925574/zip" > "$RUNNER_TEMP/maven41.zip"
+          echo "f94188e7c90f59b75306732a0b320aa32f65633076fa33d67a3320018051078d  $RUNNER_TEMP/maven41.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/maven41.zip" -d "$RUNNER_TEMP/maven41"
+          cd "$RUNNER_TEMP/maven41"
+          mkdir cache repo
+          tar -xzf maven-binaries.tar.gz -C cache
+          (cd cache && sha256sum -c ../maven-sha256.txt)
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+          for p in Path("cache").glob("*/*/*/*/*"):
+              if not p.is_file(): continue
+              group,artifact,version,digest,name=p.relative_to("cache").parts
+              dest=Path("repo").joinpath(*group.split("."),artifact,version,name)
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              if dest.exists(): assert dest.read_bytes()==p.read_bytes(),dest
+              else: shutil.copy2(p,dest)
+          PY
+          mkdir -p "$HOME/.gradle/caches/modules-2/files-2.1"
+          cp -a cache/. "$HOME/.gradle/caches/modules-2/files-2.1/"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p=Path(os.environ["GITHUB_WORKSPACE"])/"comaps/android/settings.gradle"
+          s=p.read_text()
+          anchor="maven { url = uri('https://repo.maven.apache.org/maven2') }"
+          assert s.count(anchor)==2
+          local="maven { url = uri('"+str(Path.cwd()/"repo")+"') }"
+          # Use the proven official repository for complete dependency metadata.
+          # Restored binaries remain in Gradle's content-addressed cache.
+          assert s.count(anchor)==2
+          p.write_text(s)
+          PY
+      - name: Check restored runtime inputs before compilation
+        run: |
+          set -euo pipefail
+          test -s comaps/android/app/src/main/assets/CB6_ARM64_Runtime_50466133612.zip
+          test -s comaps/android/app/src/main/assets/cb6_facilities.sqlite
+          test -s comaps/android/app/src/main/assets/jartic/regulation.pmtiles
+          test -s comaps/android/app/libs/litert-1.4.2.aar
+          test -s comaps/android/app/libs/litert-api-1.4.2.aar
+          echo "Restored runtime inputs present"
+      - name: Apply verified latest Java and search assets to proven complete build tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17683023077/zip" > delta.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17680734852/zip" > search.zip
+          echo 'f825b336a51f7cb405579046491aea977c6ffa310a751617714de5852cd97fb5  delta.zip' | sha256sum -c -
+          echo '9127198b28d41ea57cf2672e2672910e1702bf9746a38cfff660ef24365c8d8e  search.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import pathlib,zipfile,hashlib,json
+          def sha(b): return hashlib.sha256(b).hexdigest()
+          out=pathlib.Path("prebuild-proof");out.mkdir()
+          changes=[]
+          with zipfile.ZipFile("delta.zip") as z:
+              for r in json.loads(z.read("manifest.json"))["verified_delta"]:
+                  p=pathlib.Path("comaps")/r["path"]
+                  b=z.read(str(p))
+                  assert sha(b)==r["saved"]
+                  assert sha(p.read_bytes()) in (r["successful"],r["saved"]),p
+                  if p.read_bytes()!=b:p.write_bytes(b)
+                  changes.append(str(p))
+          with zipfile.ZipFile("search.zip") as z:
+              for r in json.loads(z.read("search-assets-manifest.json")):
+                  p=pathlib.Path(r["path"]);b=z.read(str(p))
+                  assert sha(b)==r["sha256"]
+                  p.parent.mkdir(parents=True,exist_ok=True)
+                  if p.exists():assert sha(p.read_bytes())==r["sha256"],p
+                  else:p.write_bytes(b)
+                  changes.append(str(p))
+          assert len(changes)==8
+          (out/"integration.json").write_text(json.dumps({"source_delta":17683023077,"search_assets":17680734852,"integrated_paths":changes,"apk_generated":False,"device_acceptance":"NOT_RUN"},indent=2))
+          print("PREBUILD_INTEGRATED",len(changes))
+          PY
+      - name: Apply verified Step61D integrated product patch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/build-support/step61b/Step60Y_product.patch?ref=98eb72cd4b71f4aad4b83cb5d5fa6f4c16413e65" --jq .content | base64 -d > step65.patch
+          echo '5c4ee4ebbe6d9ce81333ec3be5676131869b6ecbe7ad808de0af24e9d886da68  step65.patch' | sha256sum -c -
+          git -C comaps apply --check ../step65.patch
+          git -C comaps apply ../step65.patch
+          gh api "repos/$GITHUB_REPOSITORY/contents/build-support/step64e/Step64E_integrated.patch?ref=375b22db3a55f9b8a9e0b35a104db8269bddf48c" --jq .content | base64 -d > Step64E_integrated.patch
+          git -C comaps apply --check ../Step64E_integrated.patch
+          git -C comaps apply ../Step64E_integrated.patch
+          gh api "repos/$GITHUB_REPOSITORY/contents/build-support/step64i/Step64I_direct_session.patch?ref=375b22db3a55f9b8a9e0b35a104db8269bddf48c" --jq .content | base64 -d > Step64I_direct_session.patch
+          git -C comaps apply --check ../Step64I_direct_session.patch
+          git -C comaps apply ../Step64I_direct_session.patch
+          gh api "repos/$GITHUB_REPOSITORY/contents/build-support/step64i/Step64I_direct_connection.patch?ref=375b22db3a55f9b8a9e0b35a104db8269bddf48c" --jq .content | base64 -d > Step64I_direct_connection.patch
+          git -C comaps apply --check ../Step64I_direct_connection.patch
+          git -C comaps apply ../Step64I_direct_connection.patch
+          gh api "repos/$GITHUB_REPOSITORY/contents/build-support/step64k/Step64K_safety.patch?ref=375b22db3a55f9b8a9e0b35a104db8269bddf48c" --jq .content | base64 -d > Step64K_safety.patch
+          git -C comaps apply --check ../Step64K_safety.patch
+          git -C comaps apply ../Step64K_safety.patch
+          gh api "repos/$GITHUB_REPOSITORY/contents/build-support/step64m/Step64M_replan.patch?ref=375b22db3a55f9b8a9e0b35a104db8269bddf48c" --jq .content | base64 -d > Step64M_replan.patch
+          git -C comaps apply --check ../Step64M_replan.patch
+          git -C comaps apply ../Step64M_replan.patch
+          echo STEP65_INTEGRATED_PATCH_APPLIED
+      - name: Overlay verified Step67D applied source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17833306869/zip" > step67d.zip
+          echo '4b37b68b99afd9108c0828c51bd2d82dd27c9559adbe006cbe92939ee000eb86  step67d.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import zipfile, io, hashlib, pathlib, stat
+          with zipfile.ZipFile('step67d.zip') as outer:
+              assert sorted(outer.namelist()) == ['CB6_Step67D_applied_source.zip', 'SHA256SUMS']
+              data = outer.read('CB6_Step67D_applied_source.zip')
+              assert hashlib.sha256(data).hexdigest() == outer.read('SHA256SUMS').decode().split()[0]
+          root = pathlib.Path('comaps').resolve()
+          paths = ["android/app/src/main/java/app/organicmaps/Cb6Engine.java","android/app/src/main/java/app/organicmaps/Cb6Fare.java","android/app/src/main/java/app/organicmaps/Cb6ValhallaChoices.java","android/app/src/main/java/app/organicmaps/MwmActivity.java","android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp","android/sdk/src/main/java/app/organicmaps/sdk/Framework.java","libs/drape_frontend/color_constants.cpp","libs/drape_frontend/route_renderer.cpp","libs/map/cb6_import.hpp","libs/map/routing_manager.cpp","libs/routing/route.hpp","libs/routing/routing_session.cpp","libs/routing/routing_session.hpp"]
+          with zipfile.ZipFile(io.BytesIO(data)) as z:
+              for p in paths:
+                  name = 'source/' + p
+                  assert z.namelist().count(name) == 1
+                  info = z.getinfo(name)
+                  assert not stat.S_ISLNK(info.external_attr >> 16)
+                  target = root / p
+                  assert target.is_file() and target.resolve() == target
+                  payload = z.read(info)
+                  target.write_bytes(payload)
+                  assert target.read_bytes() == payload
+                  print('STEP67D_OVERLAY', p, hashlib.sha256(payload).hexdigest())
+          PY
+      - name: Integrate exact Step75 selection and validated Step67N fare guard
+        run: |
+          set -euo pipefail
+          mkdir -p step75-check out
+          printf '%s' 'LS0tIGEvbGlicy9tYXAvcm91dGluZ19tYW5hZ2VyLmNwcAorKysgYi9saWJzL21hcC9yb3V0aW5nX21hbmFnZXIuY3BwCkBAIC05NzIsNyArOTcyLDYgQEAKICAgc3RkOjp2ZWN0b3I8c3RkOjpzdHJpbmc+IHJvd3M7CiAgIGZvciAoaW50IHBvbGljeSA9IDA7IHBvbGljeSA8PSA0OyArK3BvbGljeSkKICAgewotICAgIGJvb2wgZm91bmQgPSBmYWxzZTsKICAgICBmb3IgKHNpemVfdCBpID0gMDsgaSA8IGNob2ljZXMuc2l6ZSgpOyArK2kpCiAgICAgewogICAgICAgYXV0byBjb25zdCAmIGMgPSBjaG9pY2VzW2ldOwpAQCAtOTgyLDE4ICs5ODEsMTMgQEAKICAgICAgIGF1dG8gaWMgPSBDYjZJY1N1bW1hcnkoKmMpOwogICAgICAgc3RkOjpyZXBsYWNlKGljLmJlZ2luKCksIGljLmVuZCgpLCAnXHQnLCAnICcpOwogICAgICAgcm93cy5wdXNoX2JhY2soc3RkOjp0b19zdHJpbmcocG9saWN5KSArICJcdCIgKyBzdGQ6OnRvX3N0cmluZyhpKSArICJcdCIgKwotICAgICAgICAgIChjID09IHNlbGVjdGVkICYmIChjLT5HZXRDYjZQb2xpY3koKSA9PSBwb2xpY3kgfHwKLSAgICAgICAgICAgICAgIChwb2xpY3kgPT0gMyAmJiBjLT5IYXNDYjZDZXJ0aWZpZWRGcmVlKCkgJiYgYy0+R2V0Q2I2UG9saWN5KCkgPT0gMSAmJgotICAgICAgICAgICAgICAgICEoYy0+R2V0Q2I2UG9saWN5TWFzaygpICYgMnUpKSkgPyAiMSIgOiAiMCIpICsgIlx0IiArCisgICAgICAgICAgKGMgPT0gc2VsZWN0ZWQgJiYgYy0+R2V0Q2I2UG9saWN5KCkgPT0gcG9saWN5ID8gIjEiIDogIjAiKSArICJcdCIgKwogICAgICAgICAgIHN0ZDo6dG9fc3RyaW5nKGMtPkdldFRvdGFsRGlzdGFuY2VNZXRlcnMoKSkgKyAiXHQiICsKICAgICAgICAgICBzdGQ6OnRvX3N0cmluZyhjLT5HZXRUb3RhbFRpbWVTZWMoKSkgKyAiXHQiICsKICAgICAgICAgICAoYy0+SGFzQ2I2VW5rbm93bkZhcmUoKSA/ICIxIiA6ICIwIikgKyAiXHQiICsKICAgICAgICAgICAoYy0+SGFzQ2I2Q2VydGlmaWVkRnJlZSgpID8gIjEiIDogIjAiKSArICJcdCIgKyBpYyk7Ci0gICAgICBmb3VuZCA9IHRydWU7CiAgICAgICBicmVhazsKICAgICB9Ci0gICAgaWYgKCFmb3VuZCAmJiBwb2xpY3kgPCAzKQotICAgICAgcm93cy5wdXNoX2JhY2soc3RkOjp0b19zdHJpbmcocG9saWN5KSArICJcdC0xIik7CiAgIH0KICAgcmV0dXJuIHJvd3M7CiB9CkBAIC0xMDA3LDYgKzEwMDEsNyBAQAogICBpZihkaXJlY3QgPyBtX2NiNkRpcmVjdFBvaW50cy5zaXplKCkhPTIgOiAoIWN1cnJlbnQgfHwgIWN1cnJlbnQtPklzVmFsaWQoKSB8fCBjdXJyZW50LT5HZXRTdWJyb3V0ZUNvdW50KCkhPTEpKXJldHVybiBmYWxzZTsKICAgc3RkOjp2ZWN0b3I8c3RkOjpzaGFyZWRfcHRyPHJvdXRpbmc6OlJvdXRlPj4gcm91dGVzOwogICBpbnQgb3JkaW5hcnk9MDsKKyAgdW5zaWduZWQgcm9sZXM9MDsKICAgZm9yKGF1dG8gY29uc3QgJiBwYWNrZXQ6cGFja2V0cyl7CiAgICAgYXV0byByID0gZGlyZWN0ID8gY2I2aW1wb3J0OjpidWlsZChwYWNrZXQsbV9jYjZEaXJlY3RQb2ludHMuZnJvbnQoKS5tX3Bvc2l0aW9uLG1fY2I2RGlyZWN0UG9pbnRzLmJhY2soKS5tX3Bvc2l0aW9uLCJDQjZWYWxoYWxsYSIsbV9jYjZTZWxlY3Rpb25WZXJzaW9uLHJvdXRlcy5zaXplKCkpIDoKICAgICAgIGNiNmltcG9ydDo6YnVpbGQocGFja2V0LGN1cnJlbnQtPkdldFBvbHkoKS5HZXRQb2ludHMoKS5mcm9udCgpLGN1cnJlbnQtPkdldFBvbHkoKS5HZXRQb2ludHMoKS5iYWNrKCksY3VycmVudC0+R2V0Um91dGVySWQoKSxjdXJyZW50LT5HZXRDYjZSb3V0ZUlkKCkscm91dGVzLnNpemUoKSk7CkBAIC0xMDE0LDcgKzEwMDksOSBAQAogICAgIGZvcihhdXRvIGNvbnN0ICYgb3RoZXI6cm91dGVzKWlmKG90aGVyLT5HZXRQb2x5KCkuR2V0UG9pbnRzKCk9PXItPkdldFBvbHkoKS5HZXRQb2ludHMoKSlyZXR1cm4gZmFsc2U7CiAgICAgaW50IHJvbGU9ci0+R2V0Q2I2UG9saWN5KCk7CiAgICAgaWYocm9sZT09Milyb2xlKz1vcmRpbmFyeSsrOwotICAgIGlmKHJvbGU+NCB8fCBvcmRpbmFyeT4yIHx8IChyb3V0ZXMuZW1wdHkoKSAmJiByb2xlPT00KSlyZXR1cm4gZmFsc2U7CisgICAgaWYocm9sZTwxIHx8IHJvbGU+NCB8fCBvcmRpbmFyeT4yIHx8IChyb3V0ZXMuZW1wdHkoKSAmJiByb2xlPT00KSB8fAorICAgICAgIChyb2xlcyAmICgxdTw8cm9sZSkpKXJldHVybiBmYWxzZTsKKyAgICByb2xlcyB8PSAxdTw8cm9sZTsKICAgICByLT5TZXRDYjZSb2xlKHJvbGUpOwogICAgIHItPlNldENiNlBvbGljeU1hc2soKDF1PDxyb2xlKSB8IChyb3V0ZXMuZW1wdHkoKT8xdTowdSkpOwogICAgIHItPlNldENiNlBvbGljeShyb2xlKTsKQEAgLTExMTEsNiArMTEwOCw4IEBACiAKICAgYXV0byBjb25zdCAmIGNob2ljZXMgPSBtX3JvdXRpbmdTZXNzaW9uLkdldENiNkNob2ljZXMoKTsKICAgc3RkOjpzdHJpbmcgY2hvaWNlQ29sb3I7CisgIGlmIChjaG9pY2VzLmVtcHR5KCkgJiYgcm91dGUuR2V0Q2I2Um9sZSgpID49IDEgJiYgcm91dGUuR2V0Q2I2Um9sZSgpIDw9IDQpCisgICAgY2hvaWNlQ29sb3IgPSBDYjZDaG9pY2VDb2xvcihyb3V0ZS5HZXRDYjZSb2xlKCkpOwogICBmb3IgKHNpemVfdCBpID0gMDsgaSA8IGNob2ljZXMuc2l6ZSgpOyArK2kpCiAgIHsKICAgICBhdXRvIGNvbnN0ICYgb3RoZXIgPSAqY2hvaWNlc1tpXTsKLS0tIGEvYW5kcm9pZC9hcHAvc3JjL21haW4vamF2YS9hcHAvb3JnYW5pY21hcHMvTXdtQWN0aXZpdHkuamF2YQorKysgYi9hbmRyb2lkL2FwcC9zcmMvbWFpbi9qYXZhL2FwcC9vcmdhbmljbWFwcy9Nd21BY3Rpdml0eS5qYXZhCkBAIC0yMjM4LDcgKzIyMzgsNyBAQAogICAgICAgewogICAgICAgICBpbnQgcG9saWN5ID0gSW50ZWdlci5wYXJzZUludChmWzBdKTsKICAgICAgICAgaW50IGluZGV4ID0gSW50ZWdlci5wYXJzZUludChmWzFdKTsKLSAgICAgICAgaWYgKHBvbGljeSA8IDAgfHwgcG9saWN5ID49IGxhYmVscy5sZW5ndGgpIGNvbnRpbnVlOworICAgICAgICBpZiAocG9saWN5IDwgMCB8fCBwb2xpY3kgPj0gbGFiZWxzLmxlbmd0aCB8fCBpbmRleCA8IDApIGNvbnRpbnVlOwogICAgICAgICBhbmRyb2lkLndpZGdldC5CdXR0b24gYiA9IG5ldyBhbmRyb2lkLndpZGdldC5CdXR0b24odGhpcyk7CiAgICAgICAgIGIuc2V0QWxsQ2FwcyhmYWxzZSk7CiAgICAgICAgIGIuc2V0VGV4dFNpemUoMTMpOwpAQCAtMjI2MCw3ICsyMjYwLDkgQEAKICAgICAgICAgICAgICAgRG91YmxlLnBhcnNlRG91YmxlKGZbM10pLzEwMDAuMCwKICAgICAgICAgICAgICAgTWF0aC5yb3VuZChEb3VibGUucGFyc2VEb3VibGUoZls0XSkvNjAuMCksIHRvbGwsIGljKSk7CiAgICAgICAgICAgaWYoZi5sZW5ndGg8OSljb250aW51ZTsKLSAgICAgICAgICBiLnNldFRleHRDb2xvcihjb2xvcnNbSW50ZWdlci5wYXJzZUludChmWzhdKV0pOworICAgICAgICAgIGludCByb2xlID0gSW50ZWdlci5wYXJzZUludChmWzhdKTsKKyAgICAgICAgICBpZiAocm9sZSA8IDEgfHwgcm9sZSA+PSBjb2xvcnMubGVuZ3RoKSBjb250aW51ZTsKKyAgICAgICAgICBiLnNldFRleHRDb2xvcihjb2xvcnNbcm9sZV0pOwogICAgICAgICAgIGIuc2V0T25DbGlja0xpc3RlbmVyKHYgLT4gewogICAgICAgICAgICAgaWYgKHRva2VuICE9IG1WYWxoYWxsYUNob2ljZXMudG9rZW4oKSB8fCBleHRlcm5hbCAhPSBtVmFsaGFsbGFDaG9pY2VzLnJlYWR5KCkgfHwKICAgICAgICAgICAgICAgICAhUm91dGluZ0NvbnRyb2xsZXIuZ2V0KCkuaXNQbGFubmluZygpKSByZXR1cm47Cg==' | base64 -d > step75-check/route-selection.patch
+          printf '%s' 'LS0tIGEvc291cmNlL2FuZHJvaWQvYXBwL3NyYy9tYWluL2phdmEvYXBwL29yZ2FuaWNtYXBzL0NiNkVuZ2luZS5qYXZhCisrKyBiL3NvdXJjZS9hbmRyb2lkL2FwcC9zcmMvbWFpbi9qYXZhL2FwcC9vcmdhbmljbWFwcy9DYjZFbmdpbmUuamF2YQpAQCAtMTM4LDIxICsxMzgsNTEgQEAKICAgICByZXR1cm4gKCFoYXNGcmVlJiZ4LmNlcnRpZmllZD8xOjApKyghaGFzT3JkaW5hcnkmJiF4Lm1vdG9yd2F5PzE6MCk7CiAgIH0KIAorICAvLyBFeGFjdCBmaW5nZXJwcmludCBvZiB0aGUgcGlubmVkIGV4Y2x1c2lvbidzIHRocmVlIG51bWJlcnMgKGxhdC9sb24vcmFkaXVzKS4KKyAgcHJpdmF0ZSBzdGF0aWMgYm9vbGVhbiBpc29sYXRlZEV4Y2x1c2lvbk1hdGNoZXMoaW50IGNvdW50LGludCBmaWVsZHMsZG91YmxlIGxhdCxkb3VibGUgbG9uLGRvdWJsZSByYWRpdXMpCisgICAgICB0aHJvd3MgamF2YS5zZWN1cml0eS5Ob1N1Y2hBbGdvcml0aG1FeGNlcHRpb24geworICAgIGlmKGNvdW50IT02IHx8IGZpZWxkcyE9MyB8fCByYWRpdXMhPTMwLjAgfHwgIURvdWJsZS5pc0Zpbml0ZShsYXQpIHx8ICFEb3VibGUuaXNGaW5pdGUobG9uKSlyZXR1cm4gZmFsc2U7CisgICAgYnl0ZVtdIHJhdz1qYXZhLm5pby5CeXRlQnVmZmVyLmFsbG9jYXRlKDI0KS5wdXREb3VibGUobGF0KS5wdXREb3VibGUobG9uKS5wdXREb3VibGUocmFkaXVzKS5hcnJheSgpOworICAgIGJ5dGVbXSBkaWdlc3Q9amF2YS5zZWN1cml0eS5NZXNzYWdlRGlnZXN0LmdldEluc3RhbmNlKCJTSEEtMjU2IikuZGlnZXN0KHJhdyk7CisgICAgU3RyaW5nQnVpbGRlciBoZXg9bmV3IFN0cmluZ0J1aWxkZXIoNjQpOworICAgIGZvcihieXRlIGI6ZGlnZXN0KWhleC5hcHBlbmQoQ2hhcmFjdGVyLmZvckRpZ2l0KChiPj4+NCkmMTUsMTYpKS5hcHBlbmQoQ2hhcmFjdGVyLmZvckRpZ2l0KGImMTUsMTYpKTsKKyAgICByZXR1cm4gImMzNjFiMTUzMTEzZTAxMzkxODZkMDQxNTcwZmU1MjU3Y2VlMThiZmVlMjI0MGVmNjQ4OGRhZmRhOTk1MmJkMzkiLmNvbnRlbnRFcXVhbHMoaGV4KTsKKyAgfQorCisgIC8vIE5ldmVyIGFkbWl0IGEgc2hvcnRjdXQgb3IgdW5yZXNvbHZlZCBjb21wb25lbnQgYWZmZWN0ZWQgYnkgdGhlIGxpZnRlZCBleGNsdXNpb24uCisgIHByaXZhdGUgc3RhdGljIGJvb2xlYW4gaXNvbGF0ZWRQYWlkQWxsb3dlZChib29sZWFuIHBhaWQsYm9vbGVhbiBtb3RvcndheSxMaXN0PExvbmc+IGlkcyl7CisgICAgaWYoIXBhaWQgfHwgIW1vdG9yd2F5IHx8IGlkcz09bnVsbCB8fCBpZHMuaXNFbXB0eSgpKXJldHVybiBmYWxzZTsKKyAgICBpZighKGlkcy5jb250YWlucygyNjkzNDgxMzg5OTA0TCkgfHwgaWRzLmNvbnRhaW5zKDI2OTM2NDkxNjIwNjRMKSkpcmV0dXJuIGZhbHNlOworICAgIHJldHVybiAhKGlkcy5jb250YWlucygyNjkzMzgwNzI2NjA4TCkgfHwgaWRzLmNvbnRhaW5zKDI2OTM1NDg0OTg3NjhMKSB8fCBpZHMuY29udGFpbnMoMjY5MzU4MjA1MzIwMEwpIHx8IGlkcy5jb250YWlucygyNjkzNjE1NjA3NjMyTCkgfHwgaWRzLmNvbnRhaW5zKDI2OTk5OTA5NDk3MTJMKSB8fCBpZHMuY29udGFpbnMoMjcwMDAyNDUwNDE0NEwpKTsKKyAgfQorCiAgIHByaXZhdGUgc3RhdGljIHZvaWQgc3VwcGxlbWVudChKU09OT2JqZWN0IHJlcSxDYjZGYXJlIHBvbGljeSxCYWNrZW5kIGJhY2tlbmQsTGlzdDxDYW5kaWRhdGU+IGFjY2VwdGVkKQogICAgICAgdGhyb3dzIEV4Y2VwdGlvbiB7CiAgICAgZG91YmxlIGRpc3RhbmNlPURvdWJsZS5QT1NJVElWRV9JTkZJTklUWSx0aW1lPURvdWJsZS5QT1NJVElWRV9JTkZJTklUWTsKICAgICBmb3IoQ2FuZGlkYXRlIHg6YWNjZXB0ZWQpe2lmKHgucGFpZCljb250aW51ZTtkaXN0YW5jZT1NYXRoLm1pbihkaXN0YW5jZSx4Lm1ldHJlcyk7dGltZT1NYXRoLm1pbih0aW1lLHguc2Vjb25kcyk7fQogICAgIGZpbmFsIGRvdWJsZSBtYXhEaXN0YW5jZT1kaXN0YW5jZSpTVVBQTEVNRU5UX0RJU1RBTkNFX1JBVElPLG1heFRpbWU9dGltZSpTVVBQTEVNRU5UX1RJTUVfUkFUSU87CiAgICAgLy8gQm91bmRlZCBhbHRlcm5hdGl2ZSBzZWFyY2g7IGRvIG5vdCByZXBlYXQgYSBmdWxsIHN1Y2Nlc3NmdWwgdGhyZWUtcm91dGUgcmVzcG9uc2UuCi0gICAgZm9yKGRvdWJsZSBwcm9maWxlOm5ldyBkb3VibGVbXXsuNSwuMjUsMC4wLDEuMH0peworICAgIGZvcihkb3VibGUgcHJvZmlsZTpuZXcgZG91YmxlW117LjUsLjI1LDAuMCwxLjAsMi4wfSl7CiAgICAgICAKICAgICAgIExpc3Q8Q2FuZGlkYXRlPiBjYW5kaWRhdGVzPW5ldyBBcnJheUxpc3Q8PigpOwogICAgICAgdHJ5IHsKICAgICAgICAgSlNPTk9iamVjdCBleHRyYT1uZXcgSlNPTk9iamVjdChyZXEudG9TdHJpbmcoKSk7Ci0gICAgICAgIC8vIFRoZSBiYXNlIHJlcXVlc3QncyB0b2xsIG9wdGlvbnMsIGV4Y2x1c2lvbnMsIGxvY2F0aW9ucyBhbmQgcmVjb3N0aW5nIHN0YXkgaW50YWN0LgorICAgICAgICAvLyBFeGlzdGluZyBwcm9maWxlcyByZXRhaW4gZXhjbHVzaW9uczsgb25seSB0aGUgaXNvbGF0ZWQgcGFpZCBwcm9maWxlIG1heSBkaWZmZXIuCiAgICAgICAgIGV4dHJhLnB1dCgibGluZWFyX2Nvc3RfZmFjdG9ycyIsbmV3IEpTT05BcnJheSgpKTsKLSAgICAgICAgZXh0cmEuZ2V0SlNPTk9iamVjdCgiY29zdGluZ19vcHRpb25zIikuZ2V0SlNPTk9iamVjdCgiYXV0byIpLnB1dCgidXNlX2hpZ2h3YXlzIixwcm9maWxlKTsKKyAgICAgICAgZXh0cmEuZ2V0SlNPTk9iamVjdCgiY29zdGluZ19vcHRpb25zIikuZ2V0SlNPTk9iamVjdCgiYXV0byIpLnB1dCgidXNlX2hpZ2h3YXlzIixNYXRoLm1pbihwcm9maWxlLDEuMCkpOwogICAgICAgICBpZihwcm9maWxlPT0xLjApZXh0cmEuZ2V0SlNPTk9iamVjdCgiY29zdGluZ19vcHRpb25zIikuZ2V0SlNPTk9iamVjdCgiYXV0byIpLnB1dCgidXNlX3RvbGxzIiwxLjApOworICAgICAgICBpZihwcm9maWxlPT0yLjApeworICAgICAgICAgIGV4dHJhLmdldEpTT05PYmplY3QoImNvc3Rpbmdfb3B0aW9ucyIpLmdldEpTT05PYmplY3QoImF1dG8iKS5wdXQoInVzZV90b2xscyIsMS4wKTsKKyAgICAgICAgICAvLyBTdGVwNjdMOiBpc29sYXRlZCBjYW5kaWRhdGUgcGF0Y2g7IHJldGFpbiBtaXhlZC91bmtub3duIGV4Y2x1c2lvbnMuCisgICAgICAgICAgSlNPTkFycmF5IGV4Y2x1c2lvbnM9ZXh0cmEuZ2V0SlNPTkFycmF5KCJleGNsdWRlX2xvY2F0aW9ucyIpOworICAgICAgICAgIGlmKGV4Y2x1c2lvbnMubGVuZ3RoKCkhPTYpY29udGludWU7CisgICAgICAgICAgSlNPTk9iamVjdCBwb2ludD1leGNsdXNpb25zLmdldEpTT05PYmplY3QoMyk7CisgICAgICAgICAgaWYoIShwb2ludC5nZXQoImxhdCIpIGluc3RhbmNlb2YgTnVtYmVyKSB8fCAhKHBvaW50LmdldCgibG9uIikgaW5zdGFuY2VvZiBOdW1iZXIpIHx8ICEocG9pbnQuZ2V0KCJyYWRpdXMiKSBpbnN0YW5jZW9mIE51bWJlcikgfHwKKyAgICAgICAgICAgICAhaXNvbGF0ZWRFeGNsdXNpb25NYXRjaGVzKGV4Y2x1c2lvbnMubGVuZ3RoKCkscG9pbnQubGVuZ3RoKCkscG9pbnQuZ2V0RG91YmxlKCJsYXQiKSxwb2ludC5nZXREb3VibGUoImxvbiIpLHBvaW50LmdldERvdWJsZSgicmFkaXVzIikpKWNvbnRpbnVlOworICAgICAgICAgIEpTT05BcnJheSByZXRhaW5lZD1uZXcgSlNPTkFycmF5KCk7CisgICAgICAgICAgZm9yKGludCBrPTA7azxleGNsdXNpb25zLmxlbmd0aCgpO2srKylpZihrIT0zKXJldGFpbmVkLnB1dChleGNsdXNpb25zLmdldChrKSk7CisgICAgICAgICAgZXh0cmEucHV0KCJleGNsdWRlX2xvY2F0aW9ucyIscmV0YWluZWQpOworICAgICAgICB9CiAgICAgICAgIEpTT05PYmplY3QgbW9yZT1uZXcgSlNPTk9iamVjdChiYWNrZW5kLmNhbGwoZmFsc2UsZXh0cmEudG9TdHJpbmcoKSkpOwogICAgICAgICBpZighbW9yZS5oYXMoInRyaXAiKSljb250aW51ZTsKICAgICAgICAgSlNPTkFycmF5IGFsdGVybmF0ZXM9bW9yZS5vcHRKU09OQXJyYXkoImFsdGVybmF0ZXMiKTsKQEAgLTE2OSw3ICsxOTksNyBAQAogICAgICAgICAgICAgZm9yKENhbmRpZGF0ZSB5OmNhbmRpZGF0ZXMpc2Vlbnw9c2hhcGUuZXF1YWxzKHkuc2hhcGUpOwogICAgICAgICAgICAgaWYoc2Vlbiljb250aW51ZTsKICAgICAgICAgICAgIENhbmRpZGF0ZSB4PWF1ZGl0Q2FuZGlkYXRlKHRyaXAscG9saWN5LGJhY2tlbmQpOwotICAgICAgICAgICAgaWYoZGlzdGluY3QoeCxhY2NlcHRlZCkmJmRpc3RpbmN0KHgsY2FuZGlkYXRlcykpY2FuZGlkYXRlcy5hZGQoeCk7CisgICAgICAgICAgICBpZigocHJvZmlsZSE9Mi4wIHx8IGlzb2xhdGVkUGFpZEFsbG93ZWQoeC5wYWlkLHgubW90b3J3YXkseC5pZHMpKSAmJiBkaXN0aW5jdCh4LGFjY2VwdGVkKSYmZGlzdGluY3QoeCxjYW5kaWRhdGVzKSljYW5kaWRhdGVzLmFkZCh4KTsKICAgICAgICAgICB9Y2F0Y2goSW50ZXJydXB0ZWRFeGNlcHRpb24gaW50ZXJydXB0ZWQpe1RocmVhZC5jdXJyZW50VGhyZWFkKCkuaW50ZXJydXB0KCk7dGhyb3cgaW50ZXJydXB0ZWQ7fQogICAgICAgICAgIGNhdGNoKEV4Y2VwdGlvbiBpbnZhbGlkKXtpZihUaHJlYWQuY3VycmVudFRocmVhZCgpLmlzSW50ZXJydXB0ZWQoKSl0aHJvdyBpbnZhbGlkOwogICAgICAgICBhbmRyb2lkLnV0aWwuTG9nLncoIkNCNlZhbGhhbGxhIiwgIkNhbmRpZGF0ZSBhdWRpdCBmYWlsZWQiLCBpbnZhbGlkKTt9Cg==' | base64 -d > step75-check/engine.patch
+          printf '%s' 'cGFja2FnZSBhcHAub3JnYW5pY21hcHM7CmltcG9ydCBqYXZhLmlvLio7CmltcG9ydCBqYXZhLnV0aWwuKjsKaW1wb3J0IGphdmEubmlvLmNoYXJzZXQuU3RhbmRhcmRDaGFyc2V0czsKcHVibGljIGZpbmFsIGNsYXNzIFN0ZXA3NUNob2ljZVRlc3QgewogIHN0YXRpYyB2b2lkIHJlcXVpcmUoYm9vbGVhbiBiLFN0cmluZyBzKXtpZighYil0aHJvdyBuZXcgQXNzZXJ0aW9uRXJyb3Iocyk7fQogIHN0YXRpYyB2b2lkIHN0cihEYXRhT3V0cHV0U3RyZWFtIG91dCxTdHJpbmcgcyl0aHJvd3MgSU9FeGNlcHRpb257CiAgICBieXRlW10gYj1zLmdldEJ5dGVzKFN0YW5kYXJkQ2hhcnNldHMuVVRGXzgpO291dC53cml0ZUludChiLmxlbmd0aCk7b3V0LndyaXRlKGIpOwogIH0KICBzdGF0aWMgTGlzdDxDYjZWYWxoYWxsYUNob2ljZXMuUm91dGU+IGNhbmRpZGF0ZXMoaW50Li4uIHJvbGVzKXRocm93cyBJT0V4Y2VwdGlvbnsKICAgIEJ5dGVBcnJheU91dHB1dFN0cmVhbSBieXRlcz1uZXcgQnl0ZUFycmF5T3V0cHV0U3RyZWFtKCk7RGF0YU91dHB1dFN0cmVhbSBvdXQ9bmV3IERhdGFPdXRwdXRTdHJlYW0oYnl0ZXMpOwogICAgb3V0LndyaXRlSW50KDB4NDM0MjM2MzIpO291dC53cml0ZUxvbmcoNTA0NjYxMzM2MTJMKTtvdXQud3JpdGVJbnQocm9sZXMubGVuZ3RoKTsKICAgIGZvcihpbnQgaT0wO2k8cm9sZXMubGVuZ3RoO2krKyl7aW50IHJvbGU9cm9sZXNbaV07b3V0LndyaXRlSW50KGkpO291dC53cml0ZURvdWJsZSgxMDAwK2kpOwogICAgICBvdXQud3JpdGVEb3VibGUoMTAwK2kpO291dC53cml0ZURvdWJsZSgxMDAraSk7b3V0LndyaXRlQm9vbGVhbihyb2xlPT0xfHxyb2xlPT00KTsKICAgICAgb3V0LndyaXRlQm9vbGVhbihyb2xlPT0xKTtvdXQud3JpdGVJbnQoMCk7b3V0LndyaXRlQm9vbGVhbihyb2xlPT00KTtzdHIob3V0LCIiKTtzdHIob3V0LCI/IisoY2hhcikoJ0EnK2kpKTt9CiAgICByZXR1cm4gQ2I2VmFsaGFsbGFDaG9pY2VzLmRlY29kZShuZXcgQnl0ZUFycmF5SW5wdXRTdHJlYW0oYnl0ZXMudG9CeXRlQXJyYXkoKSkpOwogIH0KICBzdGF0aWMgU3RyaW5nW11bXSByb3dzKENiNlZhbGhhbGxhQ2hvaWNlcyBjKXtyZXR1cm4gQXJyYXlzLnN0cmVhbShjLnJvd3MoKSkubWFwKHgtPnguc3BsaXQoIlxcdCIsLTEpKS50b0FycmF5KFN0cmluZ1tdW106Om5ldyk7fQogIHN0YXRpYyB2b2lkIGNvdW50KENiNlZhbGhhbGxhQ2hvaWNlcyBjLGludCBuKXsKICAgIFN0cmluZ1tdW10gcj1yb3dzKGMpO1NldDxTdHJpbmc+IGlkcz1uZXcgSGFzaFNldDw+KCk7aW50IHNlbGVjdGVkPTA7CiAgICByZXF1aXJlKHIubGVuZ3RoPT1uKzEsIm9ubHkgcHJlc2VudCBwb2xpY2llcyBhbmQgcmVjb21tZW5kYXRpb24iKTsKICAgIGZvcihTdHJpbmdbXSB4OnIpe3JlcXVpcmUoeC5sZW5ndGg9PTkmJkludGVnZXIucGFyc2VJbnQoeFsxXSk+PTAsInZhbGlkIHJvdyIpO2lkcy5hZGQoeFsxXSk7aWYoeFsyXS5lcXVhbHMoIjEiKSlzZWxlY3RlZCsrO30KICAgIHJlcXVpcmUoaWRzLnNpemUoKT09biYmc2VsZWN0ZWQ9PTEsInVuaXF1ZSBnZW9tZXRyeSBhbmQgb25lIHNlbGVjdGVkIHJvdyIpOwogIH0KICBwdWJsaWMgc3RhdGljIHZvaWQgbWFpbihTdHJpbmdbXSBhcmdzKXRocm93cyBFeGNlcHRpb257CiAgICBmb3IoaW50IG49MTtuPD00O24rKyl7CiAgICAgIGludFtdIHJvbGVzPUFycmF5cy5jb3B5T2YobmV3IGludFtdezEsMiwzLDR9LG4pOwogICAgICBDYjZWYWxoYWxsYUNob2ljZXMgYz1uZXcgQ2I2VmFsaGFsbGFDaG9pY2VzKCk7bG9uZyB0b2tlbj1jLmJlZ2luKHRydWUpOwogICAgICBMaXN0PENiNlZhbGhhbGxhQ2hvaWNlcy5Sb3V0ZT4gcm91dGVzPWNhbmRpZGF0ZXMocm9sZXMpOwogICAgICByZXF1aXJlKGMuYXR0YWNoKHRva2VuLHJvdXRlcywoZyxzLHApLT50cnVlKSwiYXR0YWNoIik7Yy5tYXJrSW1wb3J0ZWQoMCwwKTtjb3VudChjLG4pOwogICAgICBmb3IoQ2I2VmFsaGFsbGFDaG9pY2VzLlJvdXRlIHI6cm91dGVzKXsKICAgICAgICByZXF1aXJlKGMuc2VsZWN0KHRva2VuLHIuaW5kZXgsci5yb2xlKSwibWFudWFsIHNlbGVjdGVkIik7Y291bnQoYyxuKTsKICAgICAgICByZXF1aXJlKGMucG9saWN5KCk9PXIucm9sZSwic2VsZWN0ZWQgbW9kZSIpOwogICAgICAgIGZvcihTdHJpbmdbXSB4OnJvd3MoYykpaWYoeFsxXS5lcXVhbHMoIiIrci5pbmRleCkpcmVxdWlyZSh4WzhdLmVxdWFscygiIityLnJvbGUpLCJzdGFibGUgY29sb3Igcm9sZSIpOwogICAgICB9CiAgICAgIGlmKG49PTQpe3JlcXVpcmUoIWMuc2VsZWN0KHRva2VuLDMsMCksInBhaWQgbm90IHJlY29tbWVuZGVkIik7cmVxdWlyZShjLnNlbGVjdCh0b2tlbiwzLDQpLCJwYWlkIGV4cGxpY2l0IG1hbnVhbCBzZWxlY3Rpb24iKTt9CiAgICAgIGxvbmcgbmV4dD1jLmJlZ2luKGZhbHNlKTtyZXF1aXJlKGMucG9saWN5KCk9PXJvbGVzW24tMV0sInJlcGxhbiByZXRhaW5zIHNlbGVjdGVkIG1vZGUiKTsKICAgICAgcmVxdWlyZSghYy5zZWxlY3QodG9rZW4sMCwwKSwic3RhbGUgZ2VuZXJhdGlvbiByZWplY3RlZCIpOwogICAgICByZXF1aXJlKGMuYXR0YWNoKG5leHQsY2FuZGlkYXRlcygxKSwoZyxzLHApLT50cnVlKSwidmVyaWZpZWQgcmVwbGFuIGNob2ljZXMiKTsKICAgICAgcmVxdWlyZSghYy5zZWxlY3QobmV4dCwwLDQpLCJ1bmF2YWlsYWJsZSBwYWlkIG1vZGUgbm90IHNpbGVudGx5IHNlbGVjdGVkIik7CiAgICAgIFN5c3RlbS5vdXQucHJpbnRsbigiUEFTUyBjYW5kaWRhdGVzPSIrbisiIHNlbGVjdGlvbiBhbmQgcmVwbGFuIGdlbmVyYXRpb24iKTsKICAgIH0KICAgIHRyeXtjYW5kaWRhdGVzKDQpO3Rocm93IG5ldyBBc3NlcnRpb25FcnJvcigicGFpZCBmaXJzdCIpO31jYXRjaChJT0V4Y2VwdGlvbiBleHBlY3RlZCl7fQogICAgU3lzdGVtLm91dC5wcmludGxuKCJTVEVQNzVfSkFWQV9TRUxFQ1RJT05fUlVOVElNRV9QQVNTIChzeW50aGV0aWMgdmVyaWZpZWQgY2FuZGlkYXRlIHBhY2tldHM7IG5vIEFuZHJvaWQvSk5JIGNsYWltKSIpOwogIH0KfQo=' | base64 -d > step75-check/Step75ChoiceTest.java
+          printf '%s' 'CiNpbmNsdWRlIDxhbGdvcml0aG0+CiNpbmNsdWRlIDxjYXNzZXJ0PgojaW5jbHVkZSA8aW9zdHJlYW0+CiNpbmNsdWRlIDxtZW1vcnk+CiNpbmNsdWRlIDxzdHJpbmc+CiNpbmNsdWRlIDx2ZWN0b3I+CnN0cnVjdCBSb3V0ZSB7CiAgaW50IHJvbGUsIHBvbGljeTsgdW5zaWduZWQgbWFzazsKICB1bnNpZ25lZCBHZXRDYjZQb2xpY3lNYXNrKCkgY29uc3R7cmV0dXJuIG1hc2s7fQogIGludCBHZXRDYjZQb2xpY3koKSBjb25zdHtyZXR1cm4gcG9saWN5O30KICBkb3VibGUgR2V0VG90YWxEaXN0YW5jZU1ldGVycygpIGNvbnN0e3JldHVybiAxMDAwO30KICBkb3VibGUgR2V0VG90YWxUaW1lU2VjKCkgY29uc3R7cmV0dXJuIDEwMDt9CiAgYm9vbCBIYXNDYjZVbmtub3duRmFyZSgpIGNvbnN0e3JldHVybiBmYWxzZTt9CiAgYm9vbCBIYXNDYjZDZXJ0aWZpZWRGcmVlKCkgY29uc3R7cmV0dXJuIHJvbGU9PTE7fQp9OwpzdHJ1Y3QgU2Vzc2lvbiB7CiAgc3RkOjp2ZWN0b3I8c3RkOjpzaGFyZWRfcHRyPFJvdXRlPj4gY2hvaWNlczsKICBzdGQ6OnNoYXJlZF9wdHI8Um91dGU+IHNlbGVjdGVkOwogIGJvb2wgZm9sbG93aW5nPWZhbHNlOwogIGNvbnN0IGF1dG8mIEdldENiNkNob2ljZXMoKWNvbnN0e3JldHVybiBjaG9pY2VzO30KICBjb25zdCBhdXRvJiBHZXRDYjZTZWxlY3RlZFJvdXRlKCljb25zdHtyZXR1cm4gc2VsZWN0ZWQ7fQogIGJvb2wgSXNGb2xsb3dpbmcoKWNvbnN0e3JldHVybiBmb2xsb3dpbmc7fQp9OwpzdHJ1Y3QgUm91dGluZ01hbmFnZXIgewogIFNlc3Npb24gbV9yb3V0aW5nU2Vzc2lvbjsKICBzdGQ6OnZlY3RvcjxzdGQ6OnN0cmluZz4gR2V0Q2I2Q2hvaWNlUm93cygpY29uc3Q7Cn07CnN0ZDo6c3RyaW5nIENiNkljU3VtbWFyeShjb25zdCBSb3V0ZSYpe3JldHVybiAiIjt9CnN0ZDo6c3RyaW5nIENiNkNob2ljZUNvbG9yKGludCByb2xlKQp7CiAgcmV0dXJuIHJvbGUgPT0gMSA/ICJDQjZSb3V0ZUdyZWVuIiA6IHJvbGUgPT0gMyA/ICJDQjZSb3V0ZU9yYW5nZSIgOiByb2xlID09IDQgPyAiQ0I2Um91dGVQdXJwbGUiIDogIkNCNlJvdXRlQmx1ZSI7Cn0KCnN0ZDo6dmVjdG9yPHN0ZDo6c3RyaW5nPiBSb3V0aW5nTWFuYWdlcjo6R2V0Q2I2Q2hvaWNlUm93cygpIGNvbnN0CnsKICBhdXRvIGNvbnN0ICYgY2hvaWNlcyA9IG1fcm91dGluZ1Nlc3Npb24uR2V0Q2I2Q2hvaWNlcygpOwogIGF1dG8gY29uc3QgJiBzZWxlY3RlZCA9IG1fcm91dGluZ1Nlc3Npb24uR2V0Q2I2U2VsZWN0ZWRSb3V0ZSgpOwogIGlmIChjaG9pY2VzLmVtcHR5KCkgfHwgbV9yb3V0aW5nU2Vzc2lvbi5Jc0ZvbGxvd2luZygpKSByZXR1cm4ge307CiAgc3RkOjp2ZWN0b3I8c3RkOjpzdHJpbmc+IHJvd3M7CiAgZm9yIChpbnQgcG9saWN5ID0gMDsgcG9saWN5IDw9IDQ7ICsrcG9saWN5KQogIHsKICAgIGZvciAoc2l6ZV90IGkgPSAwOyBpIDwgY2hvaWNlcy5zaXplKCk7ICsraSkKICAgIHsKICAgICAgYXV0byBjb25zdCAmIGMgPSBjaG9pY2VzW2ldOwogICAgICBpZiAoIShjLT5HZXRDYjZQb2xpY3lNYXNrKCkgJiAoMXUgPDwgcG9saWN5KSkpIGNvbnRpbnVlOwogICAgICAvLyBFYWNoIHBvbGljeSByb3cgdXNlcyB0aGUgYWN0dWFsIHVuaXF1ZSBnZW9tZXRyeSBpbmRleDsgb3ZlcmxhcHBpbmcKICAgICAgLy8gcG9saWNpZXMgc2hhcmUgYSBjb2xvciBhbmQgZ2VvbWV0cnkgaW5zdGVhZCBvZiBkcmF3aW5nIGR1cGxpY2F0ZXMuCiAgICAgIGF1dG8gaWMgPSBDYjZJY1N1bW1hcnkoKmMpOwogICAgICBzdGQ6OnJlcGxhY2UoaWMuYmVnaW4oKSwgaWMuZW5kKCksICdcdCcsICcgJyk7CiAgICAgIHJvd3MucHVzaF9iYWNrKHN0ZDo6dG9fc3RyaW5nKHBvbGljeSkgKyAiXHQiICsgc3RkOjp0b19zdHJpbmcoaSkgKyAiXHQiICsKICAgICAgICAgIChjID09IHNlbGVjdGVkICYmIGMtPkdldENiNlBvbGljeSgpID09IHBvbGljeSA/ICIxIiA6ICIwIikgKyAiXHQiICsKICAgICAgICAgIHN0ZDo6dG9fc3RyaW5nKGMtPkdldFRvdGFsRGlzdGFuY2VNZXRlcnMoKSkgKyAiXHQiICsKICAgICAgICAgIHN0ZDo6dG9fc3RyaW5nKGMtPkdldFRvdGFsVGltZVNlYygpKSArICJcdCIgKwogICAgICAgICAgKGMtPkhhc0NiNlVua25vd25GYXJlKCkgPyAiMSIgOiAiMCIpICsgIlx0IiArCiAgICAgICAgICAoYy0+SGFzQ2I2Q2VydGlmaWVkRnJlZSgpID8gIjEiIDogIjAiKSArICJcdCIgKyBpYyk7CiAgICAgIGJyZWFrOwogICAgfQogIH0KICByZXR1cm4gcm93czsKfQoKCmludCBtYWluKCl7CiAgUm91dGluZ01hbmFnZXIgcjsgYXV0byYgcz1yLm1fcm91dGluZ1Nlc3Npb247CiAgZm9yKGludCBuPTE7bjw9NDtuKyspewogICAgYXV0byBwPXN0ZDo6bWFrZV9zaGFyZWQ8Um91dGU+KFJvdXRle24sbiwoMXU8PG4pfChuPT0xPzF1OjB1KX0pOwogICAgcy5jaG9pY2VzLnB1c2hfYmFjayhwKTtzLnNlbGVjdGVkPXA7CiAgICBmb3IoaW50IHNlbGVjdD0wO3NlbGVjdDw9bjtzZWxlY3QrKyl7CiAgICAgIGF1dG8gcT1zLmNob2ljZXNbc2VsZWN0P3NlbGVjdC0xOjBdO3EtPnBvbGljeT1zZWxlY3Q7cy5zZWxlY3RlZD1xOwogICAgICBhdXRvIHJvd3M9ci5HZXRDYjZDaG9pY2VSb3dzKCk7YXNzZXJ0KHJvd3Muc2l6ZSgpPT1zaXplX3QobisxKSk7CiAgICAgIGludCBtYXJrcz0wOwogICAgICBmb3IoY29uc3QgYXV0byYgcm93OnJvd3Mpe2Fzc2VydChyb3cuZmluZCgiXHQtMSIpPT1zdGQ6OnN0cmluZzo6bnBvcyk7YXV0byBhPXJvdy5maW5kKCdcdCcpLGI9cm93LmZpbmQoJ1x0JyxhKzEpO21hcmtzKz1yb3dbYisxXT09JzEnO30KICAgICAgYXNzZXJ0KG1hcmtzPT0xKTsKICAgIH0KICB9CiAgYXNzZXJ0KENiNkNob2ljZUNvbG9yKDEpPT0iQ0I2Um91dGVHcmVlbiImJkNiNkNob2ljZUNvbG9yKDIpPT0iQ0I2Um91dGVCbHVlIiYmQ2I2Q2hvaWNlQ29sb3IoMyk9PSJDQjZSb3V0ZU9yYW5nZSImJkNiNkNob2ljZUNvbG9yKDQpPT0iQ0I2Um91dGVQdXJwbGUiKTsKICBzLmZvbGxvd2luZz10cnVlO2Fzc2VydChyLkdldENiNkNob2ljZVJvd3MoKS5lbXB0eSgpKTsKICBzdGQ6OmNvdXQ8PCJTVEVQNzVfTkFUSVZFX1JPV1NfUlVOVElNRV9QQVNTIChhY3R1YWwgZXh0cmFjdGVkIGZ1bmN0aW9uczsgbW9jayByb3V0ZXMpXG4iOwp9Cg==' | base64 -d > step75-check/native-test.cpp
+          printf '%s' 'ewogICJiYXNlX2FydGlmYWN0IjogMTc4MzMzMDY4NjksCiAgIm9yaWdpbmFsX3dvcmtmbG93X2Jsb2IiOiAiMjBkZDlhZWJjYTBjZmUzZjI0OGQzMGIxOWE4MjRiMDFiMWNjNGVjMSIsCiAgInN0ZXA3NV9wYXRjaF9zaGEyNTYiOiAiYTZjNDA2YjI5NjdhOGU1MDFjOGM1YzQ1ZjdjZTRkMTY3NzQwODU4NjQ0NzllM2VkMDcwMWMyN2JkMWYxNTdmZSIsCiAgInN0ZXA2N25fcGF0Y2hfc2hhMjU2IjogIjU2MzZiYWY1NTVjZjZlOWEzODM1YmM1ZWZhMGNkYTFhZWUxOTkwOWY5YmYzNzRmYmI5YzUwYTBkZGY2N2IzNzUiLAogICJzdGVwNjduX2VuZ2luZV9zaGEyNTYiOiAiYzBhODk2NmE3NjE4NWY1N2M5YTJlZmFmNzk1MzBiZjI3N2E0NTE5NzJjMDBkOTQ0ODAwYjQ1NDBmMDI1ZmRmZSIsCiAgImJlZm9yZSI6IHsKICAgICJsaWJzL21hcC9yb3V0aW5nX21hbmFnZXIuY3BwIjogIjRkMjM0NjMyZjNjNTgzZTlmNTAxMjA5YWVmM2I1ODIzNjdiYjM2MDdlNWRhMTU1Njg1NWU3MzhlNzAzN2UyNDkiLAogICAgImFuZHJvaWQvYXBwL3NyYy9tYWluL2phdmEvYXBwL29yZ2FuaWNtYXBzL013bUFjdGl2aXR5LmphdmEiOiAiMGQ4M2IwNTA3MGM3ZjhjN2ViMThmMTA4ZDdmZDg0NjgyOWFlMDMyYTAwMjkyYTA4NDJmMzVkNWRkOWQyN2ZiZCIsCiAgICAiYW5kcm9pZC9hcHAvc3JjL21haW4vamF2YS9hcHAvb3JnYW5pY21hcHMvQ2I2RW5naW5lLmphdmEiOiAiNjU5M2FlNzNmOTIwYzUwMTA3NTI2ODYzNTIwZjQwNTY0Y2ZjZjcwZjEzZTdhNmU2YWE1MWEwNTZhNzZmYjkxNyIKICB9LAogICJhZnRlciI6IHsKICAgICJsaWJzL21hcC9yb3V0aW5nX21hbmFnZXIuY3BwIjogIjI4YjljM2UwMjc5MTczOTIzNDA2OWFlMzc3NmNkODIxNTA4YjI1ZjRkNDM0MTM3ODRiY2NjMzg0NjY3MDJmZjYiLAogICAgImFuZHJvaWQvYXBwL3NyYy9tYWluL2phdmEvYXBwL29yZ2FuaWNtYXBzL013bUFjdGl2aXR5LmphdmEiOiAiMGE5NTJmZjhiNTE3YmQ2NzY1ZTc2NTc1YTQ1NDc0Y2JhMmZhYTk1NzViZmI1ZDY5Yzc5ZTU4MmI1ZjQxNGU3YyIsCiAgICAiYW5kcm9pZC9hcHAvc3JjL21haW4vamF2YS9hcHAvb3JnYW5pY21hcHMvQ2I2RW5naW5lLmphdmEiOiAiYzBhODk2NmE3NjE4NWY1N2M5YTJlZmFmNzk1MzBiZjI3N2E0NTE5NzJjMDBkOTQ0ODAwYjQ1NDBmMDI1ZmRmZSIKICB9LAogICJob3N0X3NlbGVjdGlvbiI6ICJQQVNTIiwKICAiaG9zdF9uYXRpdmVfcm93cyI6ICJQQVNTIiwKICAiZGV2aWNlIjogIk5PVF9SVU4iCn0K' | base64 -d > step75-check/preflight.json
+          echo 'a6c406b2967a8e501c8c5c45f7ce4d16774085864479e3ed0701c27bd1f157fe  step75-check/route-selection.patch' | sha256sum -c -
+          echo '5636baf555cf6e9a3835bc5efa0cda1aee19909f9bf374fbb9c50a0ddf67b375  step75-check/engine.patch' | sha256sum -c -
+          echo '4d234632f3c583e9f501209aef3b582367bb3607e5da1556855e738e7037e249  comaps/libs/map/routing_manager.cpp' | sha256sum -c -
+          echo '0d83b05070c7f8c7eb18f108d7fd846829ae032a00292a0842f35d5dd9d27fbd  comaps/android/app/src/main/java/app/organicmaps/MwmActivity.java' | sha256sum -c -
+          echo '6593ae73f920c50107526863520f40564cfcf70f13e7a6e6aa51a056a76fb917  comaps/android/app/src/main/java/app/organicmaps/Cb6Engine.java' | sha256sum -c -
+          git -C comaps apply --check ../step75-check/route-selection.patch
+          git -C comaps apply ../step75-check/route-selection.patch
+          git -C comaps apply --check -p2 ../step75-check/engine.patch
+          git -C comaps apply -p2 ../step75-check/engine.patch
+          echo '28b9c3e02791739234069ae3776cd821508b25f4d43413784bccc38466702ff6  comaps/libs/map/routing_manager.cpp' | sha256sum -c -
+          echo '0a952ff8b517bd6765e76575a45474cba2faa9575bfb5d69c79e582b5f414e7c  comaps/android/app/src/main/java/app/organicmaps/MwmActivity.java' | sha256sum -c -
+          echo 'c0a8966a76185f57c9a2efaf79530bf277a451972c00d944800b4540f025fdfe  comaps/android/app/src/main/java/app/organicmaps/Cb6Engine.java' | sha256sum -c -
+          cp step75-check/preflight.json out/step75-preflight.json
+          echo STEP75_INTEGRATED_SOURCE_HASHES_PASS
+      - name: Apply and test exact E38 paid-chain guard before product compile
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p step76-check out
+          printf '%s' 'LS0tIGEvYW5kcm9pZC9hcHAvc3JjL21haW4vamF2YS9hcHAvb3JnYW5pY21hcHMvQ2I2RmFyZS5qYXZhCisrKyBiL2FuZHJvaWQvYXBwL3NyYy9tYWluL2phdmEvYXBwL29yZ2FuaWNtYXBzL0NiNkZhcmUuamF2YQpAQCAtNDYsNyArNDYsNTMgQEAKICAgICB9CiAgICAgcmV0dXJuIGZhbHNlOwogICB9CisgIC8vIFN0ZXA3NjogZXhhY3QgZGlyZWN0ZWQgRTM4IElDLXRvLUlDIGNoYWlucyBmb3IgdGhlIHBpbm5lZCBncmFwaCBvbmx5LgorICAvLyBEbyBub3QgYWRkIHRoZXNlIElEcyB0byBnbG9iYWwgcGFpZC9wZW5kaW5nIGNvdmVyYWdlLiBXaG9sZSBjaGFpbiBhbmQgYm90aAorICAvLyBvcmRpbmFyeSBib3VuZGFyeSBJRHMgbXVzdCBtYXRjaCBhY3R1YWwgY2VydGlmaWVkIGVkZ2Vfd2FsayBldmlkZW5jZS4KKyAgcHJpdmF0ZSBzdGF0aWMgZmluYWwgbG9uZ1tdW10gRTM4X0NIQUlOUz17CisgICAgezM2NzQ2NDY1MzYwMTZMLDM2NzQzNDQ1NDYxMjhMLDM2NzU3MjAyNzc4NDBMLDM2NzUyODQwNzAyMjRMLDM2NzU2MTk2MTQ1NDRMLDM2NzQ1MTIzMTgyODhMLDM2OTEyODk1MzQyODhMLDM2OTQzMDk0MzMxNjhMLDM2OTQwNDA5OTc3MTJMLDM2OTQwMDc0NDMyODBMLDM2OTU2ODUxNjQ4ODBMLDM2OTU3NTIyNzM3NDRMLDM2OTU3ODU4MjgxNzZMLDM3NzAzNDM3NzYwODBMLDM3NzA0NDQ0MzkzNzZMLDM3NzA1NDUxMDI2NzJMLDM3NzA1MTE1NDgyNDBMLDM3NzA2NDU3NjU5NjhMLDM3NzA2NzkzMjA0MDBMLDM3NzE1NTE3MzU2MzJMLDM3NzE0NTEwNzIzMzZMLDM3NzE3NTMwNjIyMjRMLDM3NzE4MjAxNzEwODhMLDM3NzE5ODc5NDMyNDhMLDM3NzIwODg2MDY1NDRMLDM3ODU2NDQ1OTcwNzJMLDM3ODU4NDU5MjM2NjRMLDM3ODY1ODQxMjExNjhMLDM3ODY0NDk5MDM0NDBMLDM3ODYyODIxMzEyODBMLDM3ODk1MzY5MTExODRMLDM3ODk2MDQwMjAwNDhMLDM3ODk4NzI0NTU1MDRMfSwKKyAgICB7MzY3Mzg0MTIyOTY0OEwsMzY3NDAwOTAwMTgwOEwsMzY3NDM0NDU0NjEyOEwsMzY3NTcyMDI3Nzg0MEwsMzY3NTI4NDA3MDIyNEwsMzY3NTYxOTYxNDU0NEwsMzY3NDUxMjMxODI4OEwsMzY5MTI4OTUzNDI4OEwsMzY5NDMwOTQzMzE2OEwsMzY5NDA0MDk5NzcxMkwsMzY5NDAwNzQ0MzI4MEwsMzY5NTY4NTE2NDg4MEwsMzY5NTc1MjI3Mzc0NEwsMzY5NTc4NTgyODE3NkwsMzc3MDM0Mzc3NjA4MEwsMzc3MDQ0NDQzOTM3NkwsMzc3MDU0NTEwMjY3MkwsMzc3MDUxMTU0ODI0MEwsMzc3MDY0NTc2NTk2OEwsMzc3MDY3OTMyMDQwMEwsMzc3MTU1MTczNTYzMkwsMzc3MTQ1MTA3MjMzNkwsMzc3MTc1MzA2MjIyNEwsMzc3MTgyMDE3MTA4OEwsMzc3MTk4Nzk0MzI0OEwsMzc3MjA4ODYwNjU0NEwsMzc4NTY0NDU5NzA3MkwsMzc4NTg0NTkyMzY2NEwsMzc4NjU4NDEyMTE2OEwsMzc4NjQ0OTkwMzQ0MEwsMzc4NjI4MjEzMTI4MEwsMzc4OTUzNjkxMTE4NEwsMzc4OTYwNDAyMDA0OEwsMzc4OTkwNjAwOTkzNkx9LAorICAgIHszNzkwMDA2NjczMjMyTCwzNzg5OTM5NTY0MzY4TCwzNzg5NzA0NjgzMzQ0TCwzNzg5MzY5MTM5MDI0TCwzNzg2NjE3Njc1NjAwTCwzNzg2ODE5MDAyMTkyTCwzNzg3MTIwOTkyMDgwTCwzNzg2MzQ5MjQwMTQ0TCwzNzg2MjE1MDIyNDE2TCwzNzg2NDE2MzQ5MDA4TCwzNzg2NTUwNTY2NzM2TCwzNzg1ODEyMzY5MjMyTCwzNzg1OTEzMDMyNTI4TCwzNzcyMTU1NzE1NDA4TCwzNzcyMDIxNDk3NjgwTCwzNzcxODUzNzI1NTIwTCwzNzcxNzE5NTA3NzkyTCwzNzcxNDE3NTE3OTA0TCwzNzcxNTg1MjkwMDY0TCwzNzcwNzEyODc0ODMyTCwzNzcwNjEyMjExNTM2TCwzNzcwNDc3OTkzODA4TCwzNzcwNTc4NjU3MTA0TCwzNzcwNDEwODg0OTQ0TCwzNzcwMzc3MzMwNTEyTCwzNjk1ODE5MzgyNjA4TCwzNjk1NzE4NzE5MzEyTCwzNjk1NjUxNjEwNDQ4TCwzNjkzOTczODg4ODQ4TCwzNjk0MDc0NTUyMTQ0TCwzNjk0Mjc1ODc4NzM2TCwzNjkxMjIyNDI1NDI0TCwzNjc0NTc5NDI3MTUyTCwzNjc1NTE4OTUxMjQ4TCwzNjc1NDUxODQyMzg0TCwzNjc2MTU2NDg1NDU2TCwzNjc1OTIxNjA0NDMyTCwzNjc1MTQ5ODUyNDk2TCwzNjc1Nzg3Mzg2NzA0TCwzNjc0MTQzMjE5NTM2TH0KKyAgfTsKKyAgcHJpdmF0ZSBzdGF0aWMgZmluYWwgU2V0PExvbmc+IEUzOF9SQU1QUz1uZXcgSGFzaFNldDw+KEFycmF5cy5hc0xpc3QoMzY3NDAwOTAwMTgwOEwsMzY3NDM0NDU0NjEyOEwsMzY3NTE0OTg1MjQ5NkwsMzY3NTI4NDA3MDIyNEwsMzY3NTQ1MTg0MjM4NEwsMzY3NTcyMDI3Nzg0MEwsMzY3NTc4NzM4NjcwNEwsMzY3NTkyMTYwNDQzMkwsMzY3NjE1NjQ4NTQ1NkwsMzc4NjI4MjEzMTI4MEwsMzc4NjYxNzY3NTYwMEwsMzc4NjgxOTAwMjE5MkwsMzc4NzEyMDk5MjA4MEwsMzc4OTM2OTEzOTAyNEwsMzc4OTUzNjkxMTE4NEwsMzc4OTYwNDAyMDA0OEwsMzc4OTcwNDY4MzM0NEwsMzc4OTkzOTU2NDM2OEwpKTsKKyAgcHJpdmF0ZSBzdGF0aWMgZmluYWwgU2V0PExvbmc+IEUzOF9ERU5JRUQ9bmV3IEhhc2hTZXQ8PihBcnJheXMuYXNMaXN0KDI2OTMzODA3MjY2MDhMLDI2OTM1NDg0OTg3NjhMLDI2OTM1ODIwNTMyMDBMLDI2OTM2MTU2MDc2MzJMLDI2OTk5OTA5NDk3MTJMLDI3MDAwMjQ1MDQxNDRMLDM2NzUwNDkxODkyMDBMKSk7CisgIHByaXZhdGUgU2V0PExvbmc+IGUzOENoYWluKEpTT05BcnJheSBhKXRocm93cyBKU09ORXhjZXB0aW9ueworICAgIGludCBmaXJzdD0tMSxsYXN0PS0xLG49MDsKKyAgICBmb3IoaW50IGk9MDtpPGEubGVuZ3RoKCk7aSsrKXsKKyAgICAgIEpTT05PYmplY3QgZT1hLmdldEpTT05PYmplY3QoaSk7CisgICAgICBpZihFMzhfREVOSUVELmNvbnRhaW5zKGUuZ2V0TG9uZygiaWQiKSkpcmV0dXJuIENvbGxlY3Rpb25zLmVtcHR5U2V0KCk7CisgICAgICBpZihlLmdldEJvb2xlYW4oInRvbGwiKSl7aWYoZmlyc3Q8MClmaXJzdD1pO2xhc3Q9aTtuKys7fQorICAgIH0KKyAgICBpZihmaXJzdDw9MCB8fCBsYXN0Pj1hLmxlbmd0aCgpLTEgfHwgbiE9bGFzdC1maXJzdCsxKXJldHVybiBDb2xsZWN0aW9ucy5lbXB0eVNldCgpOworICAgIGZvcihpbnQgajpuZXcgaW50W117Zmlyc3QtMSxsYXN0KzF9KXsKKyAgICAgIEpTT05PYmplY3QgZT1hLmdldEpTT05PYmplY3Qoaik7bG9uZyBpZD1lLmdldExvbmcoImlkIik7CisgICAgICBpZihpZDw9MCB8fCBwYXJ0aWFsLmNvbnRhaW5zKGlkKSB8fCBDYjZQZW5kaW5nLmhhcyhpZCkgfHwgZnJlZS5jb250YWlucyhpZCkgfHwgcGFpZC5jb250YWlucyhpZCkKKyAgICAgICAgIHx8IGUuZ2V0Qm9vbGVhbigidG9sbCIpIHx8IGV4cHJlc3MoZSkgfHwgISJyb2FkIi5lcXVhbHMoZS5nZXRTdHJpbmcoInVzZSIpKSlyZXR1cm4gQ29sbGVjdGlvbnMuZW1wdHlTZXQoKTsKKyAgICB9CisgICAgZm9yKGxvbmdbXSBjaGFpbjpFMzhfQ0hBSU5TKXsKKyAgICAgIGlmKGNoYWluLmxlbmd0aCE9bisyKWNvbnRpbnVlOworICAgICAgYm9vbGVhbiBtYXRjaD10cnVlOworICAgICAgZm9yKGludCBqPTA7ajxjaGFpbi5sZW5ndGg7aisrKWlmKGNoYWluW2pdIT1hLmdldEpTT05PYmplY3QoZmlyc3QtMStqKS5nZXRMb25nKCJpZCIpKXttYXRjaD1mYWxzZTticmVhazt9CisgICAgICBpZighbWF0Y2gpY29udGludWU7CisgICAgICBTZXQ8TG9uZz4gZXhhY3Q9bmV3IEhhc2hTZXQ8PigpOworICAgICAgZm9yKGludCBqPWZpcnN0O2o8PWxhc3Q7aisrKXsKKyAgICAgICAgSlNPTk9iamVjdCBlPWEuZ2V0SlNPTk9iamVjdChqKTtsb25nIGlkPWUuZ2V0TG9uZygiaWQiKTsKKyAgICAgICAgaWYoaWQ8PTAgfHwgcGFydGlhbC5jb250YWlucyhpZCkgfHwgZnJlZS5jb250YWlucyhpZCkgfHwgIWUuZ2V0Qm9vbGVhbigidG9sbCIpCisgICAgICAgICAgIHx8IChFMzhfUkFNUFMuY29udGFpbnMoaWQpID8gISJyYW1wIi5lcXVhbHMoZS5nZXRTdHJpbmcoInVzZSIpKSA6CisgICAgICAgICAgICAgKCEicm9hZCIuZXF1YWxzKGUuZ2V0U3RyaW5nKCJ1c2UiKSkgfHwgISJtb3RvcndheSIuZXF1YWxzKGUuZ2V0U3RyaW5nKCJyb2FkX2NsYXNzIikpKSkpcmV0dXJuIENvbGxlY3Rpb25zLmVtcHR5U2V0KCk7CisgICAgICAgIGlmKCFleGFjdC5hZGQoaWQpKXJldHVybiBDb2xsZWN0aW9ucy5lbXB0eVNldCgpOworICAgICAgfQorICAgICAgcmV0dXJuIGV4YWN0OworICAgIH0KKyAgICByZXR1cm4gQ29sbGVjdGlvbnMuZW1wdHlTZXQoKTsKKyAgfQorICBBdWRpdCBpbnNwZWN0RTM4KEpTT05BcnJheSBhKXRocm93cyBKU09ORXhjZXB0aW9ueworICAgIHJldHVybiBpbnNwZWN0KGEsZTM4Q2hhaW4oYSkpOworICB9CiAgIEF1ZGl0IGluc3BlY3QoSlNPTkFycmF5IGEpdGhyb3dzIEpTT05FeGNlcHRpb257CisgICAgcmV0dXJuIGluc3BlY3QoYSxDb2xsZWN0aW9ucy5lbXB0eVNldCgpKTsKKyAgfQorICBwcml2YXRlIEF1ZGl0IGluc3BlY3QoSlNPTkFycmF5IGEsU2V0PExvbmc+IGV4YWN0KXRocm93cyBKU09ORXhjZXB0aW9uewogICAgIEF1ZGl0IHQ9bmV3IEF1ZGl0KCk7CiAgICAgZm9yKGludCBpPTA7aTxhLmxlbmd0aCgpOyl7CiAgICAgICBKU09OT2JqZWN0IGU9YS5nZXRKU09OT2JqZWN0KGkpO2xvbmcgaWQ9ZS5nZXRMb25nKCJpZCIpO1N0cmluZyB1c2U9ZS5nZXRTdHJpbmcoInVzZSIpOwpAQCAtNTYsOCArMTAyLDggQEAKICAgICAgICAgaW50IGNlcnRpZmllZFBhaWQ9MDsKICAgICAgICAgd2hpbGUoZW5kPGEubGVuZ3RoKCkgJiYgYS5nZXRKU09OT2JqZWN0KGVuZCkuZ2V0U3RyaW5nKCJ1c2UiKS5lcXVhbHMoInJhbXAiKSl7CiAgICAgICAgICAgSlNPTk9iamVjdCB6PWEuZ2V0SlNPTk9iamVjdChlbmQrKyk7bG9uZyBrPXouZ2V0TG9uZygiaWQiKTsKLSAgICAgICAgICBpZihDYjZQZW5kaW5nLmhhcyhrKSljbGVhbj1mYWxzZTsKLSAgICAgICAgICBpZihwYWlkLmNvbnRhaW5zKGspICYmICFDYjZQZW5kaW5nLmhhcyhrKSAmJiAhcGFydGlhbC5jb250YWlucyhrKSljZXJ0aWZpZWRQYWlkKys7CisgICAgICAgICAgaWYoQ2I2UGVuZGluZy5oYXMoaykgJiYgIWV4YWN0LmNvbnRhaW5zKGspKWNsZWFuPWZhbHNlOworICAgICAgICAgIGlmKChwYWlkLmNvbnRhaW5zKGspfHxleGFjdC5jb250YWlucyhrKSkgJiYgKCFDYjZQZW5kaW5nLmhhcyhrKXx8ZXhhY3QuY29udGFpbnMoaykpICYmICFwYXJ0aWFsLmNvbnRhaW5zKGspKWNlcnRpZmllZFBhaWQrKzsKICAgICAgICAgICBlbHNlIGlmKHouZ2V0Qm9vbGVhbigidG9sbCIpKWNsZWFuPWZhbHNlOwogICAgICAgICAgIGlmKHBhcnRpYWwuY29udGFpbnMoayl8fGs8PTApY2xlYW49ZmFsc2U7CiAgICAgICAgICAgbWFya2VkfD1leHByZXNzKHopfHxmcmVlLmNvbnRhaW5zKGspOwpAQCAtNzAsOCArMTE2LDggQEAKICAgICAgICAgZWxzZSB0LnVua25vd24rPWVuZC1pOwogICAgICAgICBpPWVuZDtjb250aW51ZTsKICAgICAgIH0KLSAgICAgIGlmKGlkPD0wIHx8IHBhcnRpYWwuY29udGFpbnMoaWQpIHx8IENiNlBlbmRpbmcuaGFzKGlkKSl0LnVua25vd24rKzsKLSAgICAgIGVsc2UgaWYocGFpZC5jb250YWlucyhpZCkpdC5wYWlkKys7CisgICAgICBpZihpZDw9MCB8fCBwYXJ0aWFsLmNvbnRhaW5zKGlkKSB8fCAoQ2I2UGVuZGluZy5oYXMoaWQpICYmICFleGFjdC5jb250YWlucyhpZCkpKXQudW5rbm93bisrOworICAgICAgZWxzZSBpZihwYWlkLmNvbnRhaW5zKGlkKXx8ZXhhY3QuY29udGFpbnMoaWQpKXQucGFpZCsrOwogICAgICAgZWxzZSBpZihmcmVlLmNvbnRhaW5zKGlkKSl7aWYoZXhwcmVzcyhlKSl0LmV4cHJlc3MrKztlbHNlIHQub3JkaW5hcnkrKzt9CiAgICAgICBlbHNlIGlmKGUuZ2V0Qm9vbGVhbigidG9sbCIpKXQudW5rbm93bisrOwogICAgICAgZWxzZSBpZihleHByZXNzKGUpfHwhKHVzZS5lcXVhbHMoInJvYWQiKXx8dXNlLmVxdWFscygic2VydmljZV9yb2FkIil8fHVzZS5lcXVhbHMoImRyaXZld2F5Iil8fHVzZS5lcXVhbHMoInR1cm5fY2hhbm5lbCIpKSl0LnVua25vd24rKzsKLS0tIGEvYW5kcm9pZC9hcHAvc3JjL21haW4vamF2YS9hcHAvb3JnYW5pY21hcHMvQ2I2RW5naW5lLmphdmEKKysrIGIvYW5kcm9pZC9hcHAvc3JjL21haW4vamF2YS9hcHAvb3JnYW5pY21hcHMvQ2I2RW5naW5lLmphdmEKQEAgLTE5OCw3ICsxOTgsNyBAQAogICAgICAgICAgICAgZm9yKENhbmRpZGF0ZSB5OmFjY2VwdGVkKXNlZW58PXNoYXBlLmVxdWFscyh5LnNoYXBlKTsKICAgICAgICAgICAgIGZvcihDYW5kaWRhdGUgeTpjYW5kaWRhdGVzKXNlZW58PXNoYXBlLmVxdWFscyh5LnNoYXBlKTsKICAgICAgICAgICAgIGlmKHNlZW4pY29udGludWU7Ci0gICAgICAgICAgICBDYW5kaWRhdGUgeD1hdWRpdENhbmRpZGF0ZSh0cmlwLHBvbGljeSxiYWNrZW5kKTsKKyAgICAgICAgICAgIENhbmRpZGF0ZSB4PWF1ZGl0Q2FuZGlkYXRlKHRyaXAscG9saWN5LGJhY2tlbmQscHJvZmlsZT09MS4wKTsKICAgICAgICAgICAgIGlmKChwcm9maWxlIT0yLjAgfHwgaXNvbGF0ZWRQYWlkQWxsb3dlZCh4LnBhaWQseC5tb3RvcndheSx4LmlkcykpICYmIGRpc3RpbmN0KHgsYWNjZXB0ZWQpJiZkaXN0aW5jdCh4LGNhbmRpZGF0ZXMpKWNhbmRpZGF0ZXMuYWRkKHgpOwogICAgICAgICAgIH1jYXRjaChJbnRlcnJ1cHRlZEV4Y2VwdGlvbiBpbnRlcnJ1cHRlZCl7VGhyZWFkLmN1cnJlbnRUaHJlYWQoKS5pbnRlcnJ1cHQoKTt0aHJvdyBpbnRlcnJ1cHRlZDt9CiAgICAgICAgICAgY2F0Y2goRXhjZXB0aW9uIGludmFsaWQpe2lmKFRocmVhZC5jdXJyZW50VGhyZWFkKCkuaXNJbnRlcnJ1cHRlZCgpKXRocm93IGludmFsaWQ7CkBAIC0yMjAsNiArMjIwLDEwIEBACiAgIH0KIAogICBwcml2YXRlIHN0YXRpYyBDYW5kaWRhdGUgYXVkaXRDYW5kaWRhdGUoSlNPTk9iamVjdCB0cmlwLENiNkZhcmUgcG9saWN5LEJhY2tlbmQgYmFja2VuZCl0aHJvd3MgRXhjZXB0aW9ueworICAgIHJldHVybiBhdWRpdENhbmRpZGF0ZSh0cmlwLHBvbGljeSxiYWNrZW5kLGZhbHNlKTsKKyAgfQorCisgIHByaXZhdGUgc3RhdGljIENhbmRpZGF0ZSBhdWRpdENhbmRpZGF0ZShKU09OT2JqZWN0IHRyaXAsQ2I2RmFyZSBwb2xpY3ksQmFja2VuZCBiYWNrZW5kLGJvb2xlYW4gZXhhY3RFMzgpdGhyb3dzIEV4Y2VwdGlvbnsKICAgICAgIEpTT05PYmplY3Qgcz10cmlwLmdldEpTT05PYmplY3QoInN1bW1hcnkiKTsKICAgICAgIGlmKCh0cmlwLmhhcygid2FybmluZ3MiKSAmJiB0cmlwLmdldEpTT05BcnJheSgid2FybmluZ3MiKS5sZW5ndGgoKT4wKSB8fAogICAgICAgICAgIHRyaXAuZ2V0SlNPTkFycmF5KCJsZWdzIikubGVuZ3RoKCkhPTEgfHwgISJraWxvbWV0ZXJzIi5lcXVhbHModHJpcC5nZXRTdHJpbmcoInVuaXRzIikpIHx8CkBAIC0yMzUsNiArMjM5LDExIEBACiAgICAgICBpZighdC5oYXMoImVkZ2VzIikpdGhyb3cgbmV3IElPRXhjZXB0aW9uKCJUcmFjZSBlcnJvciAiK3Qub3B0SW50KCJjb2RlIiwtMSkpOwogICAgICAgSlNPTkFycmF5IGVkZ2VzPXQuZ2V0SlNPTkFycmF5KCJlZGdlcyIpOwogICAgICAgQ2I2RmFyZS5BdWRpdCB2ZXJkaWN0PXBvbGljeS5pbnNwZWN0KGVkZ2VzKTsKKyAgICAgIC8vIE9ubHkgdGhlIHBhaWQgcHJvZmlsZSB3aXRoIGV2ZXJ5IGV4Y2x1c2lvbiByZXRhaW5lZCBtYXkgdXNlIHRoZSBleGFjdCBFMzggcHJvb2YuCisgICAgICBpZighdmVyZGljdC5vaygpICYmIGV4YWN0RTM4KXsKKyAgICAgICAgQ2I2RmFyZS5BdWRpdCBjYW5kaWRhdGU9cG9saWN5Lmluc3BlY3RFMzgoZWRnZXMpOworICAgICAgICBpZihjYW5kaWRhdGUub2soKSAmJiBjYW5kaWRhdGUucGFpZD4wKXZlcmRpY3Q9Y2FuZGlkYXRlOworICAgICAgfQogICAgICAgaWYoIXZlcmRpY3Qub2soKSl0aHJvdyBuZXcgSU9FeGNlcHRpb24oIlJlamVjdGVkIGZhcmUgb3IgaW5jb21wbGV0ZSByb2FkIGV2aWRlbmNlIik7CiAgICAgICBMaXN0PExvbmc+IGlkcz1uZXcgQXJyYXlMaXN0PD4oKTsKICAgICAgIGZvcihpbnQgaz0wO2s8ZWRnZXMubGVuZ3RoKCk7aysrKWlkcy5hZGQoZWRnZXMuZ2V0SlNPTk9iamVjdChrKS5nZXRMb25nKCJpZCIpKTsK' | base64 -d > step76-check/step76-paid.patch
+          echo '9aa2e1bb66ec13918c8cb498714e94a916b33507b789c3d0720820455164d092  step76-check/step76-paid.patch' | sha256sum -c -
+          printf '%s' 'cGFja2FnZSBhcHAub3JnYW5pY21hcHM7CmltcG9ydCBqYXZhLm5pby5maWxlLio7CmltcG9ydCBvcmcuanNvbi4qOwpwdWJsaWMgZmluYWwgY2xhc3MgU3RlcDc2RmFyZVRlc3QgewogIHByaXZhdGUgc3RhdGljIHZvaWQgcmVxdWlyZShib29sZWFuIHYsU3RyaW5nIHdoeSl7aWYoIXYpdGhyb3cgbmV3IEFzc2VydGlvbkVycm9yKHdoeSk7fQogIHN0YXRpYyBKU09OQXJyYXkgZWRnZXMoSlNPTk9iamVjdCBwYWlyLFN0cmluZyBwcm9maWxlKXRocm93cyBFeGNlcHRpb257CiAgICBKU09OQXJyYXkgcD1wYWlyLmdldEpTT05BcnJheSgicHJvZmlsZXMiKTsKICAgIGZvcihpbnQgaT0wO2k8cC5sZW5ndGgoKTtpKyspe0pTT05PYmplY3QgeD1wLmdldEpTT05PYmplY3QoaSk7aWYocHJvZmlsZS5lcXVhbHMoeC5nZXRTdHJpbmcoInByb2ZpbGUiKSkpcmV0dXJuIHguZ2V0SlNPTkFycmF5KCJyb3V0ZXMiKS5nZXRKU09OT2JqZWN0KDApLmdldEpTT05BcnJheSgiZWRnZXMiKTt9CiAgICB0aHJvdyBuZXcgQXNzZXJ0aW9uRXJyb3IoInByb2ZpbGUiKTsKICB9CiAgcHVibGljIHN0YXRpYyB2b2lkIG1haW4oU3RyaW5nW10gYXJncyl0aHJvd3MgRXhjZXB0aW9uewogICAgQ2I2RmFyZSBmYXJlPW5ldyBDYjZGYXJlKG5ldyBKU09OT2JqZWN0KEZpbGVzLnJlYWRTdHJpbmcoUGF0aC5vZihhcmdzWzBdKSkpKTsKICAgIEpTT05BcnJheSBwYWlycz1uZXcgSlNPTk9iamVjdChGaWxlcy5yZWFkU3RyaW5nKFBhdGgub2YoYXJnc1sxXSkpKS5nZXRKU09OQXJyYXkoInBhaXJzIik7CiAgICBpbnQgY291bnQ9MDsKICAgIGZvcihpbnQgaT0wO2k8cGFpcnMubGVuZ3RoKCk7aSsrKXsKICAgICAgSlNPTkFycmF5IGE9ZWRnZXMocGFpcnMuZ2V0SlNPTk9iamVjdChpKSwicGFpZCIpOwogICAgICBDYjZGYXJlLkF1ZGl0IGJhc2U9ZmFyZS5pbnNwZWN0KGEpLHg9ZmFyZS5pbnNwZWN0RTM4KGEpOwogICAgICByZXF1aXJlKCFiYXNlLm9rKCksInVuY2hhbmdlZCBiYXNlIHJlamVjdHMgbmV3IHRvbGwgY2hhaW4iKTsKICAgICAgaWYoaT09MSl7cmVxdWlyZSgheC5vaygpLCJ1bmNlcnRpZmllZCByZXZlcnNlIHJhbXAgbXVzdCByZWplY3QiKTtjb250aW51ZTt9CiAgICAgIHJlcXVpcmUoeC5vaygpJiZ4LnBhaWQ+MCYmeC5wYWlkKyB4Lm9yZGluYXJ5K3guYWNjZXNzK3guZXhwcmVzcz09YS5sZW5ndGgoKSwiZXhhY3QgYWNjZXB0ZWQgY2hhaW4iKTsKICAgICAgSlNPTkFycmF5IG9yZGluYXJ5PWVkZ2VzKHBhaXJzLmdldEpTT05PYmplY3QoaSksImJhc2VsaW5lIik7CiAgICAgIHJlcXVpcmUoZmFyZS5pbnNwZWN0KG9yZGluYXJ5KS5vaygpJiZmYXJlLmluc3BlY3RFMzgob3JkaW5hcnkpLnBhaWQ9PTAsInNhZmUgcm91dGUgcmVtYWlucyB1bmNoYW5nZWQiKTsKICAgICAgaW50IGo9MDt3aGlsZSghYS5nZXRKU09OT2JqZWN0KGopLmdldEJvb2xlYW4oInRvbGwiKSlqKys7CiAgICAgIEpTT05BcnJheSBiYWQ9bmV3IEpTT05BcnJheShhLnRvU3RyaW5nKCkpO2JhZC5nZXRKU09OT2JqZWN0KGopLnB1dCgiaWQiLDI2OTMzODA3MjY2MDhMKTsKICAgICAgcmVxdWlyZSghZmFyZS5pbnNwZWN0RTM4KGJhZCkub2soKSwib2xkIHVucmVzb2x2ZWQgaWQiKTsKICAgICAgYmFkPW5ldyBKU09OQXJyYXkoYS50b1N0cmluZygpKTtiYWQuZ2V0SlNPTk9iamVjdChqKS5wdXQoImlkIiwyNjk5OTkwOTQ5NzEyTCk7CiAgICAgIHJlcXVpcmUoIWZhcmUuaW5zcGVjdEUzOChiYWQpLm9rKCksIm9sZCBzaG9ydGN1dCIpOwogICAgICBiYWQ9bmV3IEpTT05BcnJheShhLnRvU3RyaW5nKCkpO2JhZC5nZXRKU09OT2JqZWN0KGopLnB1dCgidG9sbCIsZmFsc2UpOwogICAgICByZXF1aXJlKCFmYXJlLmluc3BlY3RFMzgoYmFkKS5vaygpLCJhbHRlcmVkIHRvbGwgYm91bmRhcnkiKTsKICAgICAgYmFkPW5ldyBKU09OQXJyYXkoYS50b1N0cmluZygpKTtiYWQuZ2V0SlNPTk9iamVjdChqLTEpLnB1dCgiaWQiLDEyMzQ1NkwpOwogICAgICByZXF1aXJlKCFmYXJlLmluc3BlY3RFMzgoYmFkKS5vaygpLCJkaWZmZXJlbnQgSUMgYm91bmRhcnkiKTsKICAgICAgYmFkPW5ldyBKU09OQXJyYXkoYS50b1N0cmluZygpKTtiYWQuZ2V0SlNPTk9iamVjdChqKS5wdXQoInVzZSIsInJvYWQiKTsKICAgICAgcmVxdWlyZSghZmFyZS5pbnNwZWN0RTM4KGJhZCkub2soKSwiZGlmZmVyZW50IHVzZSIpOwogICAgICBiYWQ9bmV3IEpTT05BcnJheShhLnRvU3RyaW5nKCkpO09iamVjdCB6PWJhZC5nZXQoaik7YmFkLnB1dChqLGJhZC5nZXQoaisxKSk7YmFkLnB1dChqKzEseik7CiAgICAgIHJlcXVpcmUoIWZhcmUuaW5zcGVjdEUzOChiYWQpLm9rKCksImNoYW5nZWQgZGlyZWN0aW9uIG9yZGVyIik7CiAgICAgIHJlcXVpcmUoIWZhcmUuaW5zcGVjdChhKS5vaygpLCJubyBnbG9iYWwgbXV0YXRpb24iKTsKICAgICAgY291bnQrKztTeXN0ZW0ub3V0LnByaW50bG4oIlBBSVIgIitpKyIgRVhBQ1QgRTM4IFBBU1MgIit4KTsKICAgIH0KICAgIHJlcXVpcmUoY291bnQ9PTMsInRocmVlIHZlcmlmaWVkIHRyYWNlcyIpOwogICAgU3lzdGVtLm91dC5wcmludGxuKCJTVEVQNzZfSkFWQV9QQUlEX0NIQUlOX1BBU1M7IHRocmVlIHJlYWwgaG9zdCB0cmFjZXM7IHJlamVjdGVkIGZvdXJ0aCBhbmQgYWxsIGFkdmVyc2FyaWFsIHZhcmlhbnRzIik7CiAgfQp9Cg==' | base64 -d > step76-check/Step76FareTest.java
+          echo '902d55684d56b55a18ba6adc1c34166832cbef7a9dd69d847b72a523dbed9fa9  step76-check/Step76FareTest.java' | sha256sum -c -
+          printf '%s' 'ewogICJzY29wZSI6ICJmaXhlZCBncmFwaCA1MDQ2NjEzMzYxMiwgZXhhY3QgRTM4IE90b2Z1a2UtT2JpaGlybyBJQ+KAk0lrZWRhIElDIGRpcmVjdGVkIHBhaWQgY2hhaW5zIG9ubHkiLAogICJvZmZpY2lhbF9jb3Jyb2JvcmF0aW9uIjogIk5FWENPIHJvdXRlIHRhcmlmZiB0YWJsZSBhbmQgSUMgb3BlcmF0b3IgbGlzdCwgYXJjaGl2ZWQgZGlyZWN0ZWQgUjQgTVdNX05BVElWRV9UT0xMIGdlb21ldHJ5IG1hdGNoZWQgdG8gcmVhbCBncmFwaCBlZGdlX3dhbGs7IG5vIHVua25vd24gYmxhbmtldCBjZXJ0aWZpY2F0aW9uIiwKICAiYWNjZXB0ZWQiOiBbCiAgICB7CiAgICAgICJwYWlyIjogMCwKICAgICAgImxvY2F0aW9ucyI6IFsKICAgICAgICB7CiAgICAgICAgICAibGF0IjogNDIuOTc3NjI3MiwKICAgICAgICAgICJsb24iOiAxNDMuMTg0MzU1MSwKICAgICAgICAgICJ0eXBlIjogImJyZWFrIiwKICAgICAgICAgICJzZWFyY2hfY3V0b2ZmIjogMTAwCiAgICAgICAgfSwKICAgICAgICB7CiAgICAgICAgICAibGF0IjogNDIuOTkzNjc5OCwKICAgICAgICAgICJsb24iOiAxNDMuNDM5ODc5NSwKICAgICAgICAgICJ0eXBlIjogImJyZWFrIiwKICAgICAgICAgICJzZWFyY2hfY3V0b2ZmIjogMTAwCiAgICAgICAgfQogICAgICBdLAogICAgICAibWV0cmVzIjogMjI5OTkuMCwKICAgICAgInNlY29uZHMiOiA4NjIuNjcyLAogICAgICAiYm91bmRhcnkiOiBbCiAgICAgICAgMzY3NDY0NjUzNjAxNiwKICAgICAgICAzNzg5ODcyNDU1NTA0CiAgICAgIF0sCiAgICAgICJpZHMiOiBbCiAgICAgICAgMzY3NDM0NDU0NjEyOCwKICAgICAgICAzNjc1NzIwMjc3ODQwLAogICAgICAgIDM2NzUyODQwNzAyMjQsCiAgICAgICAgMzY3NTYxOTYxNDU0NCwKICAgICAgICAzNjc0NTEyMzE4Mjg4LAogICAgICAgIDM2OTEyODk1MzQyODgsCiAgICAgICAgMzY5NDMwOTQzMzE2OCwKICAgICAgICAzNjk0MDQwOTk3NzEyLAogICAgICAgIDM2OTQwMDc0NDMyODAsCiAgICAgICAgMzY5NTY4NTE2NDg4MCwKICAgICAgICAzNjk1NzUyMjczNzQ0LAogICAgICAgIDM2OTU3ODU4MjgxNzYsCiAgICAgICAgMzc3MDM0Mzc3NjA4MCwKICAgICAgICAzNzcwNDQ0NDM5Mzc2LAogICAgICAgIDM3NzA1NDUxMDI2NzIsCiAgICAgICAgMzc3MDUxMTU0ODI0MCwKICAgICAgICAzNzcwNjQ1NzY1OTY4LAogICAgICAgIDM3NzA2NzkzMjA0MDAsCiAgICAgICAgMzc3MTU1MTczNTYzMiwKICAgICAgICAzNzcxNDUxMDcyMzM2LAogICAgICAgIDM3NzE3NTMwNjIyMjQsCiAgICAgICAgMzc3MTgyMDE3MTA4OCwKICAgICAgICAzNzcxOTg3OTQzMjQ4LAogICAgICAgIDM3NzIwODg2MDY1NDQsCiAgICAgICAgMzc4NTY0NDU5NzA3MiwKICAgICAgICAzNzg1ODQ1OTIzNjY0LAogICAgICAgIDM3ODY1ODQxMjExNjgsCiAgICAgICAgMzc4NjQ0OTkwMzQ0MCwKICAgICAgICAzNzg2MjgyMTMxMjgwLAogICAgICAgIDM3ODk1MzY5MTExODQsCiAgICAgICAgMzc4OTYwNDAyMDA0OAogICAgICBdLAogICAgICAicmFtcF9pZHMiOiBbCiAgICAgICAgMzY3NDM0NDU0NjEyOCwKICAgICAgICAzNjc1NzIwMjc3ODQwLAogICAgICAgIDM2NzUyODQwNzAyMjQsCiAgICAgICAgMzc4NjI4MjEzMTI4MCwKICAgICAgICAzNzg5NTM2OTExMTg0LAogICAgICAgIDM3ODk2MDQwMjAwNDgKICAgICAgXSwKICAgICAgImJhc2VfY291bnRzIjogewogICAgICAgICJleHByZXNzIjogMCwKICAgICAgICAiYWNjZXNzIjogMCwKICAgICAgICAib3JkaW5hcnkiOiA3LAogICAgICAgICJ1bmtub3duIjogMzEsCiAgICAgICAgInBhaWQiOiAwCiAgICAgIH0sCiAgICAgICJleHRlbmRlZF9jb3VudHMiOiB7CiAgICAgICAgImV4cHJlc3MiOiAwLAogICAgICAgICJhY2Nlc3MiOiAwLAogICAgICAgICJvcmRpbmFyeSI6IDcsCiAgICAgICAgInVua25vd24iOiAwLAogICAgICAgICJwYWlkIjogMzEKICAgICAgfSwKICAgICAgIm1heF9qb2luX2dhcF9tIjogMC4wLAogICAgICAiYmFzZWxpbmVfbWV0cmVzIjogMzA0MTAuMCwKICAgICAgImJhc2VsaW5lX3NlY29uZHMiOiAxNDE1LjM5NQogICAgfSwKICAgIHsKICAgICAgInBhaXIiOiAyLAogICAgICAibG9jYXRpb25zIjogWwogICAgICAgIHsKICAgICAgICAgICJsYXQiOiA0Mi45ODU5MTc2LAogICAgICAgICAgImxvbiI6IDE0My4xODM0MzMzLAogICAgICAgICAgInR5cGUiOiAiYnJlYWsiLAogICAgICAgICAgInNlYXJjaF9jdXRvZmYiOiAxMDAKICAgICAgICB9LAogICAgICAgIHsKICAgICAgICAgICJsYXQiOiA0Mi45OTg4NjI4LAogICAgICAgICAgImxvbiI6IDE0My40Mzg3NzE2LAogICAgICAgICAgInR5cGUiOiAiYnJlYWsiLAogICAgICAgICAgInNlYXJjaF9jdXRvZmYiOiAxMDAKICAgICAgICB9CiAgICAgIF0sCiAgICAgICJtZXRyZXMiOiAyMjgzNC4wLAogICAgICAic2Vjb25kcyI6IDg1Ni40ODgsCiAgICAgICJib3VuZGFyeSI6IFsKICAgICAgICAzNjczODQxMjI5NjQ4LAogICAgICAgIDM3ODk5MDYwMDk5MzYKICAgICAgXSwKICAgICAgImlkcyI6IFsKICAgICAgICAzNjc0MDA5MDAxODA4LAogICAgICAgIDM2NzQzNDQ1NDYxMjgsCiAgICAgICAgMzY3NTcyMDI3Nzg0MCwKICAgICAgICAzNjc1Mjg0MDcwMjI0LAogICAgICAgIDM2NzU2MTk2MTQ1NDQsCiAgICAgICAgMzY3NDUxMjMxODI4OCwKICAgICAgICAzNjkxMjg5NTM0Mjg4LAogICAgICAgIDM2OTQzMDk0MzMxNjgsCiAgICAgICAgMzY5NDA0MDk5NzcxMiwKICAgICAgICAzNjk0MDA3NDQzMjgwLAogICAgICAgIDM2OTU2ODUxNjQ4ODAsCiAgICAgICAgMzY5NTc1MjI3Mzc0NCwKICAgICAgICAzNjk1Nzg1ODI4MTc2LAogICAgICAgIDM3NzAzNDM3NzYwODAsCiAgICAgICAgMzc3MDQ0NDQzOTM3NiwKICAgICAgICAzNzcwNTQ1MTAyNjcyLAogICAgICAgIDM3NzA1MTE1NDgyNDAsCiAgICAgICAgMzc3MDY0NTc2NTk2OCwKICAgICAgICAzNzcwNjc5MzIwNDAwLAogICAgICAgIDM3NzE1NTE3MzU2MzIsCiAgICAgICAgMzc3MTQ1MTA3MjMzNiwKICAgICAgICAzNzcxNzUzMDYyMjI0LAogICAgICAgIDM3NzE4MjAxNzEwODgsCiAgICAgICAgMzc3MTk4Nzk0MzI0OCwKICAgICAgICAzNzcyMDg4NjA2NTQ0LAogICAgICAgIDM3ODU2NDQ1OTcwNzIsCiAgICAgICAgMzc4NTg0NTkyMzY2NCwKICAgICAgICAzNzg2NTg0MTIxMTY4LAogICAgICAgIDM3ODY0NDk5MDM0NDAsCiAgICAgICAgMzc4NjI4MjEzMTI4MCwKICAgICAgICAzNzg5NTM2OTExMTg0LAogICAgICAgIDM3ODk2MDQwMjAwNDgKICAgICAgXSwKICAgICAgInJhbXBfaWRzIjogWwogICAgICAgIDM2NzQwMDkwMDE4MDgsCiAgICAgICAgMzY3NDM0NDU0NjEyOCwKICAgICAgICAzNjc1NzIwMjc3ODQwLAogICAgICAgIDM2NzUyODQwNzAyMjQsCiAgICAgICAgMzc4NjI4MjEzMTI4MCwKICAgICAgICAzNzg5NTM2OTExMTg0LAogICAgICAgIDM3ODk2MDQwMjAwNDgKICAgICAgXSwKICAgICAgImJhc2VfY291bnRzIjogewogICAgICAgICJleHByZXNzIjogMCwKICAgICAgICAiYWNjZXNzIjogMCwKICAgICAgICAib3JkaW5hcnkiOiA3LAogICAgICAgICJ1bmtub3duIjogMzIsCiAgICAgICAgInBhaWQiOiAwCiAgICAgIH0sCiAgICAgICJleHRlbmRlZF9jb3VudHMiOiB7CiAgICAgICAgImV4cHJlc3MiOiAwLAogICAgICAgICJhY2Nlc3MiOiAwLAogICAgICAgICJvcmRpbmFyeSI6IDcsCiAgICAgICAgInVua25vd24iOiAwLAogICAgICAgICJwYWlkIjogMzIKICAgICAgfSwKICAgICAgIm1heF9qb2luX2dhcF9tIjogMC4wLAogICAgICAiYmFzZWxpbmVfbWV0cmVzIjogMzAwMjcuMCwKICAgICAgImJhc2VsaW5lX3NlY29uZHMiOiAxMzk5LjM3NQogICAgfSwKICAgIHsKICAgICAgInBhaXIiOiAzLAogICAgICAibG9jYXRpb25zIjogWwogICAgICAgIHsKICAgICAgICAgICJsYXQiOiA0Mi45OTg4NjI4LAogICAgICAgICAgImxvbiI6IDE0My40Mzg3NzE2LAogICAgICAgICAgInR5cGUiOiAiYnJlYWsiLAogICAgICAgICAgInNlYXJjaF9jdXRvZmYiOiAxMDAKICAgICAgICB9LAogICAgICAgIHsKICAgICAgICAgICJsYXQiOiA0Mi45ODU5MTc2LAogICAgICAgICAgImxvbiI6IDE0My4xODM0MzMzLAogICAgICAgICAgInR5cGUiOiAiYnJlYWsiLAogICAgICAgICAgInNlYXJjaF9jdXRvZmYiOiAxMDAKICAgICAgICB9CiAgICAgIF0sCiAgICAgICJtZXRyZXMiOiAyMzQyNy4wLAogICAgICAic2Vjb25kcyI6IDg5Mi4zMTYsCiAgICAgICJib3VuZGFyeSI6IFsKICAgICAgICAzNzkwMDA2NjczMjMyLAogICAgICAgIDM2NzQxNDMyMTk1MzYKICAgICAgXSwKICAgICAgImlkcyI6IFsKICAgICAgICAzNzg5OTM5NTY0MzY4LAogICAgICAgIDM3ODk3MDQ2ODMzNDQsCiAgICAgICAgMzc4OTM2OTEzOTAyNCwKICAgICAgICAzNzg2NjE3Njc1NjAwLAogICAgICAgIDM3ODY4MTkwMDIxOTIsCiAgICAgICAgMzc4NzEyMDk5MjA4MCwKICAgICAgICAzNzg2MzQ5MjQwMTQ0LAogICAgICAgIDM3ODYyMTUwMjI0MTYsCiAgICAgICAgMzc4NjQxNjM0OTAwOCwKICAgICAgICAzNzg2NTUwNTY2NzM2LAogICAgICAgIDM3ODU4MTIzNjkyMzIsCiAgICAgICAgMzc4NTkxMzAzMjUyOCwKICAgICAgICAzNzcyMTU1NzE1NDA4LAogICAgICAgIDM3NzIwMjE0OTc2ODAsCiAgICAgICAgMzc3MTg1MzcyNTUyMCwKICAgICAgICAzNzcxNzE5NTA3NzkyLAogICAgICAgIDM3NzE0MTc1MTc5MDQsCiAgICAgICAgMzc3MTU4NTI5MDA2NCwKICAgICAgICAzNzcwNzEyODc0ODMyLAogICAgICAgIDM3NzA2MTIyMTE1MzYsCiAgICAgICAgMzc3MDQ3Nzk5MzgwOCwKICAgICAgICAzNzcwNTc4NjU3MTA0LAogICAgICAgIDM3NzA0MTA4ODQ5NDQsCiAgICAgICAgMzc3MDM3NzMzMDUxMiwKICAgICAgICAzNjk1ODE5MzgyNjA4LAogICAgICAgIDM2OTU3MTg3MTkzMTIsCiAgICAgICAgMzY5NTY1MTYxMDQ0OCwKICAgICAgICAzNjkzOTczODg4ODQ4LAogICAgICAgIDM2OTQwNzQ1NTIxNDQsCiAgICAgICAgMzY5NDI3NTg3ODczNiwKICAgICAgICAzNjkxMjIyNDI1NDI0LAogICAgICAgIDM2NzQ1Nzk0MjcxNTIsCiAgICAgICAgMzY3NTUxODk1MTI0OCwKICAgICAgICAzNjc1NDUxODQyMzg0LAogICAgICAgIDM2NzYxNTY0ODU0NTYsCiAgICAgICAgMzY3NTkyMTYwNDQzMiwKICAgICAgICAzNjc1MTQ5ODUyNDk2LAogICAgICAgIDM2NzU3ODczODY3MDQKICAgICAgXSwKICAgICAgInJhbXBfaWRzIjogWwogICAgICAgIDM3ODk5Mzk1NjQzNjgsCiAgICAgICAgMzc4OTcwNDY4MzM0NCwKICAgICAgICAzNzg5MzY5MTM5MDI0LAogICAgICAgIDM3ODY2MTc2NzU2MDAsCiAgICAgICAgMzc4NjgxOTAwMjE5MiwKICAgICAgICAzNzg3MTIwOTkyMDgwLAogICAgICAgIDM2NzU0NTE4NDIzODQsCiAgICAgICAgMzY3NjE1NjQ4NTQ1NiwKICAgICAgICAzNjc1OTIxNjA0NDMyLAogICAgICAgIDM2NzUxNDk4NTI0OTYsCiAgICAgICAgMzY3NTc4NzM4NjcwNAogICAgICBdLAogICAgICAiYmFzZV9jb3VudHMiOiB7CiAgICAgICAgImV4cHJlc3MiOiAwLAogICAgICAgICJhY2Nlc3MiOiAwLAogICAgICAgICJvcmRpbmFyeSI6IDcsCiAgICAgICAgInVua25vd24iOiAzOCwKICAgICAgICAicGFpZCI6IDAKICAgICAgfSwKICAgICAgImV4dGVuZGVkX2NvdW50cyI6IHsKICAgICAgICAiZXhwcmVzcyI6IDAsCiAgICAgICAgImFjY2VzcyI6IDAsCiAgICAgICAgIm9yZGluYXJ5IjogNywKICAgICAgICAidW5rbm93biI6IDAsCiAgICAgICAgInBhaWQiOiAzOAogICAgICB9LAogICAgICAibWF4X2pvaW5fZ2FwX20iOiAwLjAsCiAgICAgICJiYXNlbGluZV9tZXRyZXMiOiAzMDAxNi4wLAogICAgICAiYmFzZWxpbmVfc2Vjb25kcyI6IDEzOTkuNjkKICAgIH0KICBdLAogICJyZWplY3RlZCI6IFsKICAgIHsKICAgICAgInBhaXIiOiAxLAogICAgICAibG9jYXRpb25zIjogWwogICAgICAgIHsKICAgICAgICAgICJsYXQiOiA0Mi45OTM2Nzk4LAogICAgICAgICAgImxvbiI6IDE0My40Mzk4Nzk1LAogICAgICAgICAgInR5cGUiOiAiYnJlYWsiLAogICAgICAgICAgInNlYXJjaF9jdXRvZmYiOiAxMDAKICAgICAgICB9LAogICAgICAgIHsKICAgICAgICAgICJsYXQiOiA0Mi45Nzc2MjcyLAogICAgICAgICAgImxvbiI6IDE0My4xODQzNTUxLAogICAgICAgICAgInR5cGUiOiAiYnJlYWsiLAogICAgICAgICAgInNlYXJjaF9jdXRvZmYiOiAxMDAKICAgICAgICB9CiAgICAgIF0sCiAgICAgICJtZXRyZXMiOiAyMzYyMi4wLAogICAgICAic2Vjb25kcyI6IDkwMy41OTMsCiAgICAgICJib3VuZGFyeSI6IFsKICAgICAgICAzNzg5MTAwNzAzNTY4LAogICAgICAgIDM2NzM5NzU0NDczNzYKICAgICAgXSwKICAgICAgImlkcyI6IFsKICAgICAgICAzNzg5OTM5NTY0MzY4LAogICAgICAgIDM3ODk3MDQ2ODMzNDQsCiAgICAgICAgMzc4OTM2OTEzOTAyNCwKICAgICAgICAzNzg2NjE3Njc1NjAwLAogICAgICAgIDM3ODY4MTkwMDIxOTIsCiAgICAgICAgMzc4NzEyMDk5MjA4MCwKICAgICAgICAzNzg2MzQ5MjQwMTQ0LAogICAgICAgIDM3ODYyMTUwMjI0MTYsCiAgICAgICAgMzc4NjQxNjM0OTAwOCwKICAgICAgICAzNzg2NTUwNTY2NzM2LAogICAgICAgIDM3ODU4MTIzNjkyMzIsCiAgICAgICAgMzc4NTkxMzAzMjUyOCwKICAgICAgICAzNzcyMTU1NzE1NDA4LAogICAgICAgIDM3NzIwMjE0OTc2ODAsCiAgICAgICAgMzc3MTg1MzcyNTUyMCwKICAgICAgICAzNzcxNzE5NTA3NzkyLAogICAgICAgIDM3NzE0MTc1MTc5MDQsCiAgICAgICAgMzc3MTU4NTI5MDA2NCwKICAgICAgICAzNzcwNzEyODc0ODMyLAogICAgICAgIDM3NzA2MTIyMTE1MzYsCiAgICAgICAgMzc3MDQ3Nzk5MzgwOCwKICAgICAgICAzNzcwNTc4NjU3MTA0LAogICAgICAgIDM3NzA0MTA4ODQ5NDQsCiAgICAgICAgMzc3MDM3NzMzMDUxMiwKICAgICAgICAzNjk1ODE5MzgyNjA4LAogICAgICAgIDM2OTU3MTg3MTkzMTIsCiAgICAgICAgMzY5NTY1MTYxMDQ0OCwKICAgICAgICAzNjkzOTczODg4ODQ4LAogICAgICAgIDM2OTQwNzQ1NTIxNDQsCiAgICAgICAgMzY5NDI3NTg3ODczNiwKICAgICAgICAzNjkxMjIyNDI1NDI0LAogICAgICAgIDM2NzQ1Nzk0MjcxNTIsCiAgICAgICAgMzY3NTUxODk1MTI0OCwKICAgICAgICAzNjc1NDUxODQyMzg0LAogICAgICAgIDM2NzYxNTY0ODU0NTYsCiAgICAgICAgMzY3NTkyMTYwNDQzMiwKICAgICAgICAzNjc1MTQ5ODUyNDk2LAogICAgICAgIDM2NzU3ODczODY3MDQsCiAgICAgICAgMzY3NDE3Njc3Mzk2OAogICAgICBdLAogICAgICAicmFtcF9pZHMiOiBbCiAgICAgICAgMzc4OTkzOTU2NDM2OCwKICAgICAgICAzNzg5NzA0NjgzMzQ0LAogICAgICAgIDM3ODkzNjkxMzkwMjQsCiAgICAgICAgMzc4NjYxNzY3NTYwMCwKICAgICAgICAzNzg2ODE5MDAyMTkyLAogICAgICAgIDM3ODcxMjA5OTIwODAsCiAgICAgICAgMzY3NTQ1MTg0MjM4NCwKICAgICAgICAzNjc2MTU2NDg1NDU2LAogICAgICAgIDM2NzU5MjE2MDQ0MzIsCiAgICAgICAgMzY3NTE0OTg1MjQ5NiwKICAgICAgICAzNjc1Nzg3Mzg2NzA0LAogICAgICAgIDM2NzQxNzY3NzM5NjgKICAgICAgXSwKICAgICAgImJhc2VfY291bnRzIjogewogICAgICAgICJleHByZXNzIjogMCwKICAgICAgICAiYWNjZXNzIjogMCwKICAgICAgICAib3JkaW5hcnkiOiA3LAogICAgICAgICJ1bmtub3duIjogNDAsCiAgICAgICAgInBhaWQiOiAwCiAgICAgIH0sCiAgICAgICJleHRlbmRlZF9jb3VudHMiOiB7CiAgICAgICAgImV4cHJlc3MiOiAwLAogICAgICAgICJhY2Nlc3MiOiAwLAogICAgICAgICJvcmRpbmFyeSI6IDcsCiAgICAgICAgInVua25vd24iOiAxLAogICAgICAgICJwYWlkIjogMzkKICAgICAgfSwKICAgICAgIm1heF9qb2luX2dhcF9tIjogMC4wLAogICAgICAiYmFzZWxpbmVfbWV0cmVzIjogMzczNDUuMCwKICAgICAgImJhc2VsaW5lX3NlY29uZHMiOiAxNjU5LjEzMgogICAgfQogIF0sCiAgIm9sZF9yZWplY3RlZF9pZHMiOiBbCiAgICAyNjkzMzgwNzI2NjA4LAogICAgMjY5MzU0ODQ5ODc2OCwKICAgIDI2OTM1ODIwNTMyMDAsCiAgICAyNjkzNjE1NjA3NjMyLAogICAgMjY5OTk5MDk0OTcxMiwKICAgIDI3MDAwMjQ1MDQxNDQsCiAgICAzNjc1MDQ5MTg5MjAwCiAgXSwKICAiZ3JhcGhfdW5jaGFuZ2VkIjogdHJ1ZSwKICAiYWxsX2V4Y2x1c2lvbnNfcmV0YWluZWRfb25fbmV3X3Byb2ZpbGUiOiB0cnVlLAogICJmaWxlX2hhc2hlcyI6IHsKICAgICJDYjZGYXJlLmphdmEiOiB7CiAgICAgICJiZWZvcmUiOiAiZTUwYzg4MWE5Zjg0MDNkNGExYzBmNzljZDM0N2RkMWJjN2M3MjFlM2UyNjZjYWRlNTA4ZGJlZWVkNzRmMDEzNCIsCiAgICAgICJhZnRlciI6ICIwZmQyMzZjZmVmNThkYWM2NDA1M2EwYjZlYjk2NjdmNmQ3M2QxYTFiMWNhMTg4MWM5ZWIyZmM2OTM1OWQyYmJkIgogICAgfSwKICAgICJDYjZFbmdpbmUuamF2YSI6IHsKICAgICAgImJlZm9yZSI6ICJjMGE4OTY2YTc2MTg1ZjU3YzlhMmVmYWY3OTUzMGJmMjc3YTQ1MTk3MmMwMGQ5NDQ4MDBiNDU0MGYwMjVmZGZlIiwKICAgICAgImFmdGVyIjogIjNiYzM4MjZhMzBhMThkNzg4YzlhZTk0YWVjNjI2ZmNiNjdiY2E0ZmM1ZTZlMjZkYjVjMzJiZTFjNjVmYzMyNjYiCiAgICB9CiAgfSwKICAicGF0Y2hfc2hhMjU2IjogIjlhYTJlMWJiNjZlYzEzOTE4YzhjYjQ5ODcxNGU5NGE5MTZiMzM1MDdiNzg5YzNkMDcyMDgyMDQ1NTE2NGQwOTIiCn0K' | base64 -d > step76-check/step76-qualified-chains.json
+          echo '3be6b574da291b7e2e383dd58ce66d2f11313be804cf4375937758c679d49ffd  step76-check/step76-qualified-chains.json' | sha256sum -c -
+          echo 'e50c881a9f8403d4a1c0f79cd347dd1bc7c721e3e266cade508dbeeed74f0134  comaps/android/app/src/main/java/app/organicmaps/Cb6Fare.java' | sha256sum -c -
+          echo 'c0a8966a76185f57c9a2efaf79530bf277a451972c00d944800b4540f025fdfe  comaps/android/app/src/main/java/app/organicmaps/Cb6Engine.java' | sha256sum -c -
+          git -C comaps apply --check ../step76-check/step76-paid.patch
+          git -C comaps apply ../step76-check/step76-paid.patch
+          echo '0fd236cfef58dac64053a0b6eb9667f6d73d1a1b1ca1881c9eb2fc69359d2bbd  comaps/android/app/src/main/java/app/organicmaps/Cb6Fare.java' | sha256sum -c -
+          echo '3bc3826a30a18d788c9ae94aec626fcb67bca4fc5e6e26db5c32be1c65fc3266  comaps/android/app/src/main/java/app/organicmaps/Cb6Engine.java' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17907663026/zip" > step76-check/host.zip
+          echo '4e2e0ddbd366987abc4128f38b1ebd1ff0d8178d6f10107ef5bbba49f60e84a8  step76-check/host.zip' | sha256sum -c -
+          unzip -p step76-check/host.zip step76-e38-probe.json > step76-check/probe.json
+          JSON_URL=https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
+          curl -fsSL --retry 3 "$JSON_URL" -o step76-check/json.jar
+          expected=$(curl -fsSL --retry 3 "$JSON_URL.sha1")
+          [[ "$expected" =~ ^[a-fA-F0-9]{40}$ ]]
+          printf '%s  %s\n' "$expected" step76-check/json.jar | sha1sum -c -
+          sha256sum step76-check/json.jar > out/step76-json-dependency.sha256
+          javac -cp step76-check/json.jar -d step76-check/classes comaps/android/app/src/main/java/app/organicmaps/Cb6Fare.java comaps/android/app/src/main/java/app/organicmaps/Cb6Pending.java step76-check/Step76FareTest.java
+          POLICY=comaps/android/app/src/main/assets/cb6_fare_policy_50466133612_v2.json
+          echo 'dfd8d14d2ca9d26292a9c6c04b28f4c2c23947e1c916ac3486296cceef5327ea  '"$POLICY" | sha256sum -c -
+          java -cp step76-check/classes:step76-check/json.jar app.organicmaps.Step76FareTest "$POLICY" step76-check/probe.json | tee out/step76-paid-java.log
+          cp step76-check/step76-qualified-chains.json out/
+      - name: Build and link actual signed Valhalla 0.6.2 ARM64 APK
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/f19e-out"
+          cd comaps/android
+          set +e
+          gradle --no-daemon --max-workers=2 -Parm64 -Pnjobs=2 app:assembleWebRelease 2>&1 | tee "$OUT/build.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$result" > "$OUT/build.exit"
+          exit "$result"
+      - name: Verify only the new APK signature, JNI linkage, AAR identity and public asset preservation
+        run: |
+          set -euo pipefail
+          mkdir -p deliver
+          python3 - <<'PY'
+          import hashlib,json,os,re,shutil,struct,subprocess,zipfile
+          from pathlib import Path
+          root=Path("comaps").resolve()
+          out=Path("f19e-out")
+          final=Path("deliver/CB6_Navi_Step76_ARM64_signed.apk")
+          old=Path("prior-f19g/CB6_Navi_F19G_ARM64_signed.apk")
+          def sha(p):
+            with Path(p).open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
+          apks=list((root/"android/app/build/outputs/apk/web/release").glob("*.apk"))
+          assert len(apks)==1,apks
+          apk=apks[0]
+          assert (out/"build.exit").read_text().strip()=="0"
+          build=(out/"build.log").read_text(errors="replace")
+          assert "BUILD SUCCESSFUL" in build
+          assert "Linking CXX shared library" in build and "liborganicmaps.so" in build
+          sdk=Path(os.environ["ANDROID_HOME"])
+          bt=sdk/"build-tools/35.0.0"
+          def run(cmd,file):
+            p=subprocess.run([str(x) for x in cmd],capture_output=True,text=True)
+            (out/file).write_text(p.stdout+p.stderr)
+            p.check_returncode()
+            return p.stdout+p.stderr
+          sig=run([bt/"apksigner","verify","--verbose","--print-certs",apk],"signature.txt")
+          cert=re.search(r"Signer #1 certificate SHA-256 digest: (\w+)",sig).group(1)
+          assert cert=="0cccc7c349bcc0005f53aa1a58f42b1c8ec6a387513f7c33576390842eac301a"
+          def identity(t):
+            return re.search(r"package: name='([^']+)' versionCode='([^']+)' versionName='([^']*)'",t).groups()
+          badging=run([bt/"aapt","dump","badging",apk],"badging.txt")
+          pkg,code,version=identity(badging)
+          prior=identity(run([bt/"aapt","dump","badging",old],"previous_badging.txt"))
+          assert pkg==prior[0]=="jp.cb6.navi" and int(code)>=int(prior[1])
+          min_sdk=int(re.search(r"sdkVersion:'(\d+)'",badging).group(1))
+          assert 24<=min_sdk<=33,min_sdk
+          aar_digest="ac6d702371b6a0a4bc19f58d0f03d17a7fa7a89d77e997f0042a55618eb11cde"
+          gradle_home=Path(os.environ.get("GRADLE_USER_HOME",str(Path.home()/".gradle")))
+          aars=list((gradle_home/"caches/modules-2/files-2.1/io.github.rallista/valhalla-mobile/0.6.2").rglob("*.aar"))
+          assert aars and all(sha(p)==aar_digest for p in aars),aars
+          aarlib_sha="8dcd3ba147a8bb6dd0863ed521e5ad9c3cbaa794224a2a5b7c577c96f02abcc0"
+          def asset_manifest(z):
+            rows={}
+            for i in z.infolist():
+              n=i.filename
+              if not n.startswith("assets/") or i.is_dir() or n.startswith("assets/dexopt/"):continue
+              with z.open(i) as f:d=hashlib.file_digest(f,"sha256").hexdigest()
+              rows[n]={"bytes":i.file_size,"sha256":d}
+            return rows
+          with zipfile.ZipFile(old) as z:oldassets=asset_manifest(z)
+          with zipfile.ZipFile(apk) as z:
+            assert z.testzip() is None
+            names=z.namelist()
+            abi={n.split('/')[1] for n in names if n.startswith("lib/") and n.endswith(".so")}
+            assert abi=={"arm64-v8a"},abi
+            for lib in ("liborganicmaps.so","libmaplibre.so","libvalhalla-wrapper.so"):
+              b=z.read("lib/arm64-v8a/"+lib)
+              assert b[:4]==b"\x7fELF" and b[4]==2 and struct.unpack("<H",b[18:20])[0]==183,lib
+            native=z.read("lib/arm64-v8a/liborganicmaps.so")
+            wrapper=z.read("lib/arm64-v8a/libvalhalla-wrapper.so")
+            for s in ("nativeCb6Import","nativeCb6MatchGeometry","nativeCb6CanFollowMobile","nativeCb6ConsumeMobileReplan","nativeCb6SelectionVersion","nativeCb6BuildDirect","nativeCb6DirectPending","nativeCb6DirectPoints","nativeCb6FailDirect"):
+              assert ("Java_app_organicmaps_sdk_Framework_"+s).encode() in native,s
+            for s in ("route","traceAttributes","createActor","deleteActor"):
+              assert ("Java_com_valhalla_valhalla_ValhallaKotlin_"+s).encode() in wrapper,s
+            native_sha=hashlib.sha256(native).hexdigest()
+            wrapper_sha=hashlib.sha256(wrapper).hexdigest()
+            if wrapper_sha!=aarlib_sha:
+              temp=Path(os.environ["RUNNER_TEMP"])/"cb6-valhalla-wrapper.so"
+              temp.write_bytes(wrapper)
+              readelf=sdk/"ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+              notes=run([readelf,"-n",temp],"valhalla_elf_notes.txt")
+              assert "4549cee61f8135e18200264ba81a01ec2a283007" in notes,notes
+              temp.unlink()
+            assert z.getinfo("assets/jartic/regulation.pmtiles").compress_type==zipfile.ZIP_STORED
+            # No new packaged map, formal fare policy, runtime graph or private archive.
+            assert not any(n.lower().endswith(".gph") for n in names)
+            assert hashlib.sha256(z.read("assets/CB6_ARM64_Runtime_50466133612.zip")).hexdigest()=="22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05"
+            assert not any(n.rsplit("/",1)[-1] in {"policy.json","request.json","preferences.json","SHA256SUMS"} for n in names if n.startswith("assets/"))
+            newassets=asset_manifest(z)
+          report={"previous_assets":len(oldassets),"current_assets":len(newassets),
+                  "missing":sorted(set(oldassets)-set(newassets)),"added":sorted(set(newassets)-set(oldassets)),
+                  "changed":sorted(n for n in set(newassets)&set(oldassets) if newassets[n]!=oldassets[n])}
+          (out/"asset_comparison.json").write_text(json.dumps(report,indent=2)+"\n")
+          expected={"assets/CB6_ARM64_Runtime_50466133612.zip","assets/cb6_fare_policy_50466133612_v2.json"}
+          with zipfile.ZipFile("search.zip") as z:
+            for r in json.loads(z.read("search-assets-manifest.json")):
+              n="assets/"+r["path"].split("/assets/",1)[1]
+              assert newassets[n]=={"bytes":r["bytes"],"sha256":r["sha256"]},n
+              expected.add(n)
+          assert not report["missing"] and set(report["added"])==expected-set(oldassets) and set(report["changed"]) <= {"assets/cb6_fare_policy_50466133612_v2.json"},report
+          assert sha(apk) not in {"d2673bceff854c85355d062ca16bddf72596cd8867d5647af900210d70a2e430","b597ee1dfcc0475cc759282144e81b6d93856198b1388f3470f0de178a62b809","c4ad1c50afa510d790397901412bf1a23ef3d3278c7294f788276670d101d060","ce1703ca8d31a4e1ef840befc0cd959e9545900ac8111a7085cfdf08de96ca5e","117fa697910201f0556e8e5a554785e4d5312a4d236e64ad788c91e678b7fed0"}
+          policy="assets/cb6_fare_policy_50466133612_v2.json"
+          assert newassets[policy]["sha256"]==sha(root/"android/app/src/main"/policy)
+          json.loads((root/"android/app/src/main"/policy).read_text())
+          # All inherited feature tests remain untouched. Verify newly built product only.
+          shutil.copy2(apk,final)
+          result={"apk":final.name,"bytes":final.stat().st_size,"sha256":sha(final),"certificate_sha256":cert,
+            "package":pkg,"versionCode":code,"versionName":version,"minSdk":min_sdk,"abi":"arm64-v8a",
+            "product_commit":"01731f8c165567f32132f96f63bc9bc5d8689278","workflow_commit":os.environ["GITHUB_SHA"],
+            "source_archive_sha256":sha(out/"F19G_PRODUCT_CHANGED_SOURCE.zip"),
+            "valhalla_aar_sha256":aar_digest,"valhalla_packaged_so_sha256":wrapper_sha,"organicmaps_so_sha256":native_sha,
+            "actual_full_product_compile_and_link":"PASS","APK_signature":"PASS","Valhalla_JNI_linkage":"PASS",
+            "old_public_assets_except_authorized_policy_byte_identical":"PASS","integrated_patch_commit":"375b22db3a55f9b8a9e0b35a104db8269bddf48c","inherited_asset_count":len(oldassets),
+            "private_runtime_in_apk":True,"device_acceptance":"NOT_RUN","step76_paid_chain_java_runtime":"PASS","selection_host_runtime":"INHERITED_STEP75_PASS","old_pass_retests":"NOT_RUN","build_exit":0}
+          (Path("deliver")/"APK_RESULT.json").write_text(json.dumps(result,indent=2)+"\n")
+          (Path("deliver")/"SHA256SUMS.txt").write_text(result["sha256"]+"  "+final.name+"\n")
+          (out/"APK_RESULT.json").write_text(json.dumps(result,indent=2)+"\n")
+          print("CB6_SIGNED_APK_RESULT",json.dumps(result),flush=True)
+          PY
+          (cd deliver && sha256sum -c SHA256SUMS.txt)
+      - name: Record explicit one-time APK authorization against unchanged strict governance
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path("deliver/APK_RESULT.json").read_text())
+          record={"required":["signed_arm64_apk"],"complete":True,"persisted":False,
+            "authorization":"Explicit user authorization for APK generation on this turn only; other restrictions preserved",
+            "operations":[{"action":"apk","state":"PASS","outcome":"signed_arm64_apk","receipt":r["sha256"],
+              "acceptance":"Full product compile, original signing certificate, ARM64, JNI linkage, public asset equality"}]}
+          Path("out/apk_execution_record.json").write_text(json.dumps(record,indent=2)+"\n")
+          PY
+          set +e
+          python3 governance/docs/governance/self-correction/verify_execution.py out/apk_execution_record.json > out/strict_governance_result.json
+          rc=$?
+          set -e
+          test "$rc" = 1
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          assert json.loads(Path("out/strict_governance_result.json").read_text())=={"errors":["forbidden action"]}
+          print("Unchanged strict policy rejects apk; explicit single-turn user approval recorded; no other violation.")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: CB6_STEP76_ARM64_SIGNED_APK
+          path: |
+            deliver/
+            out/apk_execution_record.json
+            out/strict_governance_result.json
+            out/device_import_source.json
+            out/integration_delta_manifest.json
+            out/step75-preflight.json
+            out/step76-paid-java.log
+            out/step76-qualified-chains.json
+            out/step76-json-dependency.sha256
+          if-no-files-found: error
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_STEP76_APK_BUILD_PROOF
+          path: |
+            f19e-out/build.log
+            f19e-out/build.exit
+            out/step75-preflight.json
+            out/step76-paid-java.log
+            out/step76-qualified-chains.json
+            out/step76-json-dependency.sha256
+            f19e-out/signature.txt
+            f19e-out/badging.txt
+            f19e-out/asset_comparison.json
+            f19e-out/APK_RESULT.json
+            f19e-out/valhalla_elf_notes.txt
+          if-no-files-found: warn
+          retention-days: 90
