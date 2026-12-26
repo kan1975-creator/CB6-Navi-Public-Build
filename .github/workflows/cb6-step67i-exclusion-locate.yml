@@ -1,0 +1,89 @@
+name: CB6 Step67I exclusion correlation evidence
+on:
+  push:
+    branches:
+      - cb6-step67i-manual-isolated-20261226
+    paths:
+      - '.github/workflows/cb6-step67i-exclusion-locate.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  locate:
+    if: github.ref == 'refs/heads/cb6-step67i-manual-isolated-20261226'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Read fixed runtime without changing exclusions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence graph
+          gh api /repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/17473443461/zip > runtime-artifact.zip
+          python3 - <<'PY'
+          import hashlib,json,zipfile,pathlib
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          with zipfile.ZipFile('runtime-artifact.zip') as z: raw=z.read('runtime.zip')
+          assert sha(raw)=='22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05'
+          pathlib.Path('runtime.zip').write_bytes(raw)
+          with zipfile.ZipFile('runtime.zip') as z:z.extractall('graph')
+          p=pathlib.Path('graph/cb6-vh-50466133612')
+          assert (p/'graph.id').read_text().strip()=='50466133612'
+          assert len(list(p.rglob('*.gph')))==414
+          assert sha((p/'request.json').read_bytes())=='dc6fe0bb60e2cf7cb48077145220f8abfa644ed44ce19d6002580ef4a6967eae'
+          assert sha((p/'policy.json').read_bytes())=='fcf72b3635eac936f75ed4b94b02a508a53a1446ba9df26e6cbdae4fa08d8adc'
+          cfg=json.loads((p/'config.template.json').read_text().replace('__CB6_PRIVATE__','/graph'))
+          cfg['mjolnir']['tile_dir']='/graph/tiles'
+          cfg['mjolnir'].pop('tile_extract',None)
+          cfg['mjolnir']['concurrency']=1
+          pathlib.Path('config.json').write_text(json.dumps(cfg))
+          PY
+      - name: Correlate the six original exclusion locations
+        run: |
+          set -euo pipefail
+          image='ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43'
+          docker pull "$image"
+          cid=$(docker run -d --cpus=1 -p 127.0.0.1:8002:8002 -v "$PWD/graph/cb6-vh-50466133612:/graph:ro" -v "$PWD/config.json:/config.json:ro" --entrypoint valhalla_service "$image" /config.json 1)
+          cleanup() { docker logs "$cid" > evidence/locate-service.log 2>&1 || true; docker rm -f "$cid" >/dev/null || true; }
+          trap cleanup EXIT
+          ready=0
+          for i in $(seq 1 60); do
+            if curl -fsS --max-time 2 http://127.0.0.1:8002/status > evidence/status.json; then ready=1; break; fi
+            sleep 1
+          done
+          test "$ready" = 1
+          python3 - <<'PY'
+          import copy,json,pathlib,urllib.request
+          p=pathlib.Path('graph/cb6-vh-50466133612')
+          request=json.loads((p/'request.json').read_text())
+          policy=json.loads((p/'policy.json').read_text())
+          paid=set(policy['paid'])
+          assert len(paid)==7 and len(request['exclude_locations'])==6
+          result={'scope':'Independent host Loki locate correlation; exact Android binary equivalence and historical provenance unproven','profiles':[]}
+          for name,tolls in [('base',0),('paid',1)]:
+            costing=copy.deepcopy(request['costing_options'])
+            costing['auto']['use_tolls']=tolls
+            data={'locations':copy.deepcopy(request['exclude_locations']),'costing':'auto','costing_options':costing,'verbose':True}
+            req=urllib.request.Request('http://127.0.0.1:8002/locate',data=json.dumps(data).encode(),headers={'Content-Type':'application/json'})
+            with urllib.request.urlopen(req,timeout=60) as r: raw=r.read()
+            pathlib.Path(f'evidence/locate-{name}.json').write_bytes(raw)
+            rows=json.loads(raw); assert isinstance(rows,list) and len(rows)==6
+            combined=set(); matches=[]
+            for i,row in enumerate(rows):
+              ids={e['edge_id']['value'] for e in row.get('edges') or [] if 'edge_id' in e}
+              assert all(type(x) is int for x in ids)
+              combined.update(ids)
+              matches.append({'exclusion_index':i,'correlated_ids':sorted(ids),'paid_overlap':sorted(ids&paid)})
+            result['profiles'].append({'name':name,'matches':matches,'paid_overlap':sorted(combined&paid),'paid_not_correlated':sorted(paid-combined)})
+          pathlib.Path('evidence/exclusion-correlation.json').write_text(json.dumps(result,indent=2))
+          print(json.dumps(result))
+          PY
+      - name: Save correlation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP67I_EXCLUSION_CORRELATION
+          path: evidence
+          retention-days: 14
+          if-no-files-found: error
