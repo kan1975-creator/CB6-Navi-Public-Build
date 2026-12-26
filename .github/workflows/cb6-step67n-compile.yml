@@ -1,0 +1,212 @@
+name: CB6 Step67N isolated Java compile only
+on:
+  push:
+    branches:
+      - cb6-step67i-manual-isolated-20261226
+    paths:
+      - '.github/workflows/cb6-step67n-compile.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: cb6-step67n-compile
+  cancel-in-progress: false
+jobs:
+  compile:
+    if: github.repository == 'kan1975-creator/CB6-Navi-Public-Build' && github.event.repository.private == false && github.ref == 'refs/heads/cb6-step67i-manual-isolated-20261226'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Initialize isolated evidence
+        run: |
+          set -euo pipefail
+          mkdir -p evidence dependencies classes
+          printf '%s\n' 'COMPILE_ONLY; not a route, JNI, shortcut or deployment PASS' > evidence/scope.txt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Connect fixed Android API 36
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:?ANDROID_HOME missing}"
+          if [ ! -s "$sdk/platforms/android-36/android.jar" ]; then
+            sdkmanager 'platforms;android-36' 2>&1 | tee evidence/sdk-install.log
+          fi
+          ad="$sdk/platforms/android-36/android.jar"
+          test -s "$ad"
+          sha256sum "$ad" > evidence/android-jar.sha256
+          java -version 2>&1 | tee evidence/java-version.log
+          javac -version 2>&1 | tee evidence/javac-version.log
+          grep -Eq '^javac 21([.]|$)' evidence/javac-version.log
+      - name: Acquire exact existing source and Maven artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17833306869/zip" > dependencies/source.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17630925574/zip" > dependencies/maven.zip
+          printf '%s\n' '4b37b68b99afd9108c0828c51bd2d82dd27c9559adbe006cbe92939ee000eb86  dependencies/source.zip' 'f94188e7c90f59b75306732a0b320aa32f65633076fa33d67a3320018051078d  dependencies/maven.zip' | sha256sum -c - | tee evidence/archive-sha256.log
+      - name: Restore pinned Java sources and Valhalla classes
+        run: |
+          set -euo pipefail
+          python3 - <<'CB6_PREPARE'
+          import hashlib,io,json,pathlib,tarfile,zipfile
+          P=pathlib.Path
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          expected_source={'source/android/app/src/main/java/app/organicmaps/Cb6Engine.java': '6593ae73f920c50107526863520f40564cfcf70f13e7a6e6aa51a056a76fb917', 'source/android/app/src/main/java/app/organicmaps/Cb6Fare.java': 'e50c881a9f8403d4a1c0f79cd347dd1bc7c721e3e266cade508dbeeed74f0134', 'source/android/app/src/main/java/app/organicmaps/Cb6Runtime.java': '6e0ef4ce9c67416a77be9631fe8a4e58b57164d1d2c2b7f5cb95f569849246fb', 'source/android/app/src/main/java/app/organicmaps/Cb6ValhallaChoices.java': 'b8cc58f139c5440603ad3dea38e5fa51b10abc518bd0a9dd7e36a2b5fa253467', 'source/android/app/src/main/java/app/organicmaps/Cb6Pending.java': 'aec578ab81a0e8f0ad316bc74a022aed9b4808e6688161f6eb068a3ed80b1fd1'}
+          with zipfile.ZipFile("dependencies/source.zip") as z:raw=z.read("CB6_Step67D_applied_source.zip")
+          assert sha(raw)=='270d817957c3ac543f6944b00c43ca8d2206e3a6439961db19292ef47b08c862'
+          with zipfile.ZipFile(io.BytesIO(raw)) as z:
+           for n,h in expected_source.items():
+            b=z.read(n);assert sha(b)==h,n
+            p=P(n);p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b)
+          with zipfile.ZipFile("dependencies/maven.zip") as z:
+           manifest=z.read("maven-sha256.txt").decode()
+           hashes={}
+           for line in manifest.splitlines():
+            h,n=line.split(None,1);n=n.lstrip("*").removeprefix("./")
+            assert n not in hashes;hashes[n]=h
+           with z.open("maven-binaries.tar.gz") as stream,tarfile.open(fileobj=stream,mode="r|gz") as tar:
+            selected={}
+            required={
+             "valhalla-mobile-0.6.2.aar":"io.github.rallista/valhalla-mobile/0.6.2/",
+             "valhalla-models-0.5.2.jar":"io.github.rallista/valhalla-models/0.5.2/",
+             "valhalla-models-config-0.5.2.jar":"io.github.rallista/valhalla-models-config/0.5.2/"
+            }
+            for entry in tar:
+             n=entry.name.removeprefix("./");base=P(n).name
+             if not entry.isfile() or base not in required or not n.startswith(required[base]):continue
+             assert base not in selected and n in hashes,n
+             b=tar.extractfile(entry).read()
+             assert sha(b)==hashes[n],n
+             p=P("dependencies")/base;p.write_bytes(b);selected[base]=sha(b)
+            assert set(selected)==set(required),selected
+          assert selected["valhalla-mobile-0.6.2.aar"]=="ac6d702371b6a0a4bc19f58d0f03d17a7fa7a89d77e997f0042a55618eb11cde"
+          with zipfile.ZipFile("dependencies/valhalla-mobile-0.6.2.aar") as z:
+           b=z.read("classes.jar");P("dependencies/valhalla-classes.jar").write_bytes(b)
+           with zipfile.ZipFile(io.BytesIO(b)) as cls:assert "com/valhalla/valhalla/Valhalla.class" in cls.namelist()
+          P("evidence/dependency-receipt.json").write_text(json.dumps({"source_sha256":'270d817957c3ac543f6944b00c43ca8d2206e3a6439961db19292ef47b08c862',"java_files":expected_source,"maven_selected_sha256":selected,"valhalla_classes_sha256":sha(b)},indent=2)+"\n")
+          print("PINNED_INPUTS_PASS")
+          CB6_PREPARE
+      - name: Apply Step67N fail-closed experimental delta
+        run: |
+          set -euo pipefail
+          base64 -d > dependencies/step67n.patch <<'CB6_PATCH'
+          LS0tIGEvc291cmNlL2FuZHJvaWQvYXBwL3NyYy9tYWluL2phdmEvYXBwL29yZ2FuaWNtYXBzL0Ni
+          NkVuZ2luZS5qYXZhCisrKyBiL3NvdXJjZS9hbmRyb2lkL2FwcC9zcmMvbWFpbi9qYXZhL2FwcC9v
+          cmdhbmljbWFwcy9DYjZFbmdpbmUuamF2YQpAQCAtMTM4LDIxICsxMzgsNTEgQEAKICAgICByZXR1
+          cm4gKCFoYXNGcmVlJiZ4LmNlcnRpZmllZD8xOjApKyghaGFzT3JkaW5hcnkmJiF4Lm1vdG9yd2F5
+          PzE6MCk7CiAgIH0KIAorICAvLyBFeGFjdCBmaW5nZXJwcmludCBvZiB0aGUgcGlubmVkIGV4Y2x1
+          c2lvbidzIHRocmVlIG51bWJlcnMgKGxhdC9sb24vcmFkaXVzKS4KKyAgcHJpdmF0ZSBzdGF0aWMg
+          Ym9vbGVhbiBpc29sYXRlZEV4Y2x1c2lvbk1hdGNoZXMoaW50IGNvdW50LGludCBmaWVsZHMsZG91
+          YmxlIGxhdCxkb3VibGUgbG9uLGRvdWJsZSByYWRpdXMpCisgICAgICB0aHJvd3MgamF2YS5zZWN1
+          cml0eS5Ob1N1Y2hBbGdvcml0aG1FeGNlcHRpb24geworICAgIGlmKGNvdW50IT02IHx8IGZpZWxk
+          cyE9MyB8fCByYWRpdXMhPTMwLjAgfHwgIURvdWJsZS5pc0Zpbml0ZShsYXQpIHx8ICFEb3VibGUu
+          aXNGaW5pdGUobG9uKSlyZXR1cm4gZmFsc2U7CisgICAgYnl0ZVtdIHJhdz1qYXZhLm5pby5CeXRl
+          QnVmZmVyLmFsbG9jYXRlKDI0KS5wdXREb3VibGUobGF0KS5wdXREb3VibGUobG9uKS5wdXREb3Vi
+          bGUocmFkaXVzKS5hcnJheSgpOworICAgIGJ5dGVbXSBkaWdlc3Q9amF2YS5zZWN1cml0eS5NZXNz
+          YWdlRGlnZXN0LmdldEluc3RhbmNlKCJTSEEtMjU2IikuZGlnZXN0KHJhdyk7CisgICAgU3RyaW5n
+          QnVpbGRlciBoZXg9bmV3IFN0cmluZ0J1aWxkZXIoNjQpOworICAgIGZvcihieXRlIGI6ZGlnZXN0
+          KWhleC5hcHBlbmQoQ2hhcmFjdGVyLmZvckRpZ2l0KChiPj4+NCkmMTUsMTYpKS5hcHBlbmQoQ2hh
+          cmFjdGVyLmZvckRpZ2l0KGImMTUsMTYpKTsKKyAgICByZXR1cm4gImMzNjFiMTUzMTEzZTAxMzkx
+          ODZkMDQxNTcwZmU1MjU3Y2VlMThiZmVlMjI0MGVmNjQ4OGRhZmRhOTk1MmJkMzkiLmNvbnRlbnRF
+          cXVhbHMoaGV4KTsKKyAgfQorCisgIC8vIE5ldmVyIGFkbWl0IGEgc2hvcnRjdXQgb3IgdW5yZXNv
+          bHZlZCBjb21wb25lbnQgYWZmZWN0ZWQgYnkgdGhlIGxpZnRlZCBleGNsdXNpb24uCisgIHByaXZh
+          dGUgc3RhdGljIGJvb2xlYW4gaXNvbGF0ZWRQYWlkQWxsb3dlZChib29sZWFuIHBhaWQsYm9vbGVh
+          biBtb3RvcndheSxMaXN0PExvbmc+IGlkcyl7CisgICAgaWYoIXBhaWQgfHwgIW1vdG9yd2F5IHx8
+          IGlkcz09bnVsbCB8fCBpZHMuaXNFbXB0eSgpKXJldHVybiBmYWxzZTsKKyAgICBpZighKGlkcy5j
+          b250YWlucygyNjkzNDgxMzg5OTA0TCkgfHwgaWRzLmNvbnRhaW5zKDI2OTM2NDkxNjIwNjRMKSkp
+          cmV0dXJuIGZhbHNlOworICAgIHJldHVybiAhKGlkcy5jb250YWlucygyNjkzMzgwNzI2NjA4TCkg
+          fHwgaWRzLmNvbnRhaW5zKDI2OTM1NDg0OTg3NjhMKSB8fCBpZHMuY29udGFpbnMoMjY5MzU4MjA1
+          MzIwMEwpIHx8IGlkcy5jb250YWlucygyNjkzNjE1NjA3NjMyTCkgfHwgaWRzLmNvbnRhaW5zKDI2
+          OTk5OTA5NDk3MTJMKSB8fCBpZHMuY29udGFpbnMoMjcwMDAyNDUwNDE0NEwpKTsKKyAgfQorCiAg
+          IHByaXZhdGUgc3RhdGljIHZvaWQgc3VwcGxlbWVudChKU09OT2JqZWN0IHJlcSxDYjZGYXJlIHBv
+          bGljeSxCYWNrZW5kIGJhY2tlbmQsTGlzdDxDYW5kaWRhdGU+IGFjY2VwdGVkKQogICAgICAgdGhy
+          b3dzIEV4Y2VwdGlvbiB7CiAgICAgZG91YmxlIGRpc3RhbmNlPURvdWJsZS5QT1NJVElWRV9JTkZJ
+          TklUWSx0aW1lPURvdWJsZS5QT1NJVElWRV9JTkZJTklUWTsKICAgICBmb3IoQ2FuZGlkYXRlIHg6
+          YWNjZXB0ZWQpe2lmKHgucGFpZCljb250aW51ZTtkaXN0YW5jZT1NYXRoLm1pbihkaXN0YW5jZSx4
+          Lm1ldHJlcyk7dGltZT1NYXRoLm1pbih0aW1lLHguc2Vjb25kcyk7fQogICAgIGZpbmFsIGRvdWJs
+          ZSBtYXhEaXN0YW5jZT1kaXN0YW5jZSpTVVBQTEVNRU5UX0RJU1RBTkNFX1JBVElPLG1heFRpbWU9
+          dGltZSpTVVBQTEVNRU5UX1RJTUVfUkFUSU87CiAgICAgLy8gQm91bmRlZCBhbHRlcm5hdGl2ZSBz
+          ZWFyY2g7IGRvIG5vdCByZXBlYXQgYSBmdWxsIHN1Y2Nlc3NmdWwgdGhyZWUtcm91dGUgcmVzcG9u
+          c2UuCi0gICAgZm9yKGRvdWJsZSBwcm9maWxlOm5ldyBkb3VibGVbXXsuNSwuMjUsMC4wLDEuMH0p
+          eworICAgIGZvcihkb3VibGUgcHJvZmlsZTpuZXcgZG91YmxlW117LjUsLjI1LDAuMCwxLjAsMi4w
+          fSl7CiAgICAgICAKICAgICAgIExpc3Q8Q2FuZGlkYXRlPiBjYW5kaWRhdGVzPW5ldyBBcnJheUxp
+          c3Q8PigpOwogICAgICAgdHJ5IHsKICAgICAgICAgSlNPTk9iamVjdCBleHRyYT1uZXcgSlNPTk9i
+          amVjdChyZXEudG9TdHJpbmcoKSk7Ci0gICAgICAgIC8vIFRoZSBiYXNlIHJlcXVlc3QncyB0b2xs
+          IG9wdGlvbnMsIGV4Y2x1c2lvbnMsIGxvY2F0aW9ucyBhbmQgcmVjb3N0aW5nIHN0YXkgaW50YWN0
+          LgorICAgICAgICAvLyBFeGlzdGluZyBwcm9maWxlcyByZXRhaW4gZXhjbHVzaW9uczsgb25seSB0
+          aGUgaXNvbGF0ZWQgcGFpZCBwcm9maWxlIG1heSBkaWZmZXIuCiAgICAgICAgIGV4dHJhLnB1dCgi
+          bGluZWFyX2Nvc3RfZmFjdG9ycyIsbmV3IEpTT05BcnJheSgpKTsKLSAgICAgICAgZXh0cmEuZ2V0
+          SlNPTk9iamVjdCgiY29zdGluZ19vcHRpb25zIikuZ2V0SlNPTk9iamVjdCgiYXV0byIpLnB1dCgi
+          dXNlX2hpZ2h3YXlzIixwcm9maWxlKTsKKyAgICAgICAgZXh0cmEuZ2V0SlNPTk9iamVjdCgiY29z
+          dGluZ19vcHRpb25zIikuZ2V0SlNPTk9iamVjdCgiYXV0byIpLnB1dCgidXNlX2hpZ2h3YXlzIixN
+          YXRoLm1pbihwcm9maWxlLDEuMCkpOwogICAgICAgICBpZihwcm9maWxlPT0xLjApZXh0cmEuZ2V0
+          SlNPTk9iamVjdCgiY29zdGluZ19vcHRpb25zIikuZ2V0SlNPTk9iamVjdCgiYXV0byIpLnB1dCgi
+          dXNlX3RvbGxzIiwxLjApOworICAgICAgICBpZihwcm9maWxlPT0yLjApeworICAgICAgICAgIGV4
+          dHJhLmdldEpTT05PYmplY3QoImNvc3Rpbmdfb3B0aW9ucyIpLmdldEpTT05PYmplY3QoImF1dG8i
+          KS5wdXQoInVzZV90b2xscyIsMS4wKTsKKyAgICAgICAgICAvLyBTdGVwNjdMOiBpc29sYXRlZCBj
+          YW5kaWRhdGUgcGF0Y2g7IHJldGFpbiBtaXhlZC91bmtub3duIGV4Y2x1c2lvbnMuCisgICAgICAg
+          ICAgSlNPTkFycmF5IGV4Y2x1c2lvbnM9ZXh0cmEuZ2V0SlNPTkFycmF5KCJleGNsdWRlX2xvY2F0
+          aW9ucyIpOworICAgICAgICAgIGlmKGV4Y2x1c2lvbnMubGVuZ3RoKCkhPTYpY29udGludWU7Cisg
+          ICAgICAgICAgSlNPTk9iamVjdCBwb2ludD1leGNsdXNpb25zLmdldEpTT05PYmplY3QoMyk7Cisg
+          ICAgICAgICAgaWYoIShwb2ludC5nZXQoImxhdCIpIGluc3RhbmNlb2YgTnVtYmVyKSB8fCAhKHBv
+          aW50LmdldCgibG9uIikgaW5zdGFuY2VvZiBOdW1iZXIpIHx8ICEocG9pbnQuZ2V0KCJyYWRpdXMi
+          KSBpbnN0YW5jZW9mIE51bWJlcikgfHwKKyAgICAgICAgICAgICAhaXNvbGF0ZWRFeGNsdXNpb25N
+          YXRjaGVzKGV4Y2x1c2lvbnMubGVuZ3RoKCkscG9pbnQubGVuZ3RoKCkscG9pbnQuZ2V0RG91Ymxl
+          KCJsYXQiKSxwb2ludC5nZXREb3VibGUoImxvbiIpLHBvaW50LmdldERvdWJsZSgicmFkaXVzIikp
+          KWNvbnRpbnVlOworICAgICAgICAgIEpTT05BcnJheSByZXRhaW5lZD1uZXcgSlNPTkFycmF5KCk7
+          CisgICAgICAgICAgZm9yKGludCBrPTA7azxleGNsdXNpb25zLmxlbmd0aCgpO2srKylpZihrIT0z
+          KXJldGFpbmVkLnB1dChleGNsdXNpb25zLmdldChrKSk7CisgICAgICAgICAgZXh0cmEucHV0KCJl
+          eGNsdWRlX2xvY2F0aW9ucyIscmV0YWluZWQpOworICAgICAgICB9CiAgICAgICAgIEpTT05PYmpl
+          Y3QgbW9yZT1uZXcgSlNPTk9iamVjdChiYWNrZW5kLmNhbGwoZmFsc2UsZXh0cmEudG9TdHJpbmco
+          KSkpOwogICAgICAgICBpZighbW9yZS5oYXMoInRyaXAiKSljb250aW51ZTsKICAgICAgICAgSlNP
+          TkFycmF5IGFsdGVybmF0ZXM9bW9yZS5vcHRKU09OQXJyYXkoImFsdGVybmF0ZXMiKTsKQEAgLTE2
+          OSw3ICsxOTksNyBAQAogICAgICAgICAgICAgZm9yKENhbmRpZGF0ZSB5OmNhbmRpZGF0ZXMpc2Vl
+          bnw9c2hhcGUuZXF1YWxzKHkuc2hhcGUpOwogICAgICAgICAgICAgaWYoc2Vlbiljb250aW51ZTsK
+          ICAgICAgICAgICAgIENhbmRpZGF0ZSB4PWF1ZGl0Q2FuZGlkYXRlKHRyaXAscG9saWN5LGJhY2tl
+          bmQpOwotICAgICAgICAgICAgaWYoZGlzdGluY3QoeCxhY2NlcHRlZCkmJmRpc3RpbmN0KHgsY2Fu
+          ZGlkYXRlcykpY2FuZGlkYXRlcy5hZGQoeCk7CisgICAgICAgICAgICBpZigocHJvZmlsZSE9Mi4w
+          IHx8IGlzb2xhdGVkUGFpZEFsbG93ZWQoeC5wYWlkLHgubW90b3J3YXkseC5pZHMpKSAmJiBkaXN0
+          aW5jdCh4LGFjY2VwdGVkKSYmZGlzdGluY3QoeCxjYW5kaWRhdGVzKSljYW5kaWRhdGVzLmFkZCh4
+          KTsKICAgICAgICAgICB9Y2F0Y2goSW50ZXJydXB0ZWRFeGNlcHRpb24gaW50ZXJydXB0ZWQpe1Ro
+          cmVhZC5jdXJyZW50VGhyZWFkKCkuaW50ZXJydXB0KCk7dGhyb3cgaW50ZXJydXB0ZWQ7fQogICAg
+          ICAgICAgIGNhdGNoKEV4Y2VwdGlvbiBpbnZhbGlkKXtpZihUaHJlYWQuY3VycmVudFRocmVhZCgp
+          LmlzSW50ZXJydXB0ZWQoKSl0aHJvdyBpbnZhbGlkOwogICAgICAgICBhbmRyb2lkLnV0aWwuTG9n
+          LncoIkNCNlZhbGhhbGxhIiwgIkNhbmRpZGF0ZSBhdWRpdCBmYWlsZWQiLCBpbnZhbGlkKTt9Cg==
+          CB6_PATCH
+          echo '5636baf555cf6e9a3835bc5efa0cda1aee19909f9bf374fbb9c50a0ddf67b375  dependencies/step67n.patch' | sha256sum -c -
+          git apply --check dependencies/step67n.patch
+          git apply dependencies/step67n.patch
+          echo 'c0a8966a76185f57c9a2efaf79530bf277a451972c00d944800b4540f025fdfe  source/android/app/src/main/java/app/organicmaps/Cb6Engine.java' | sha256sum -c - | tee evidence/patch-result.log
+          printf '%s\n' 'Step67N exact exclusion fingerprint and explicit uncertain-edge rejection passed local helper tests. COMPILE ONLY; route eligibility and device/JNI acceptance unverified. Never deploy this result.' > evidence/known-limitation.txt
+      - name: Compile five Java files only
+        run: |
+          set -euo pipefail
+          ad="${ANDROID_HOME:?}/platforms/android-36/android.jar"
+          cp="$ad:dependencies/valhalla-classes.jar:dependencies/valhalla-models-0.5.2.jar:dependencies/valhalla-models-config-0.5.2.jar"
+          src="source/android/app/src/main/java/app/organicmaps/"
+          set +e
+          javac -proc:none -encoding UTF-8 -classpath "$cp" -d classes "$src/Cb6Engine.java" "$src/Cb6Fare.java" "$src/Cb6Runtime.java" "$src/Cb6ValhallaChoices.java" "$src/Cb6Pending.java" 2>&1 | tee evidence/javac.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$rc" > evidence/javac.exit
+          test "$rc" = 0
+          for f in Cb6Engine Cb6Fare Cb6Runtime Cb6ValhallaChoices Cb6Pending; do test -s "classes/app/organicmaps/$f.class"; done
+          find classes -name '*.class' -type f -print0 | sort -z | xargs -0 sha256sum > evidence/class-sha256.txt
+          printf '%s\n' 'JAVA_LIMITED_COMPILE_PASS; no APK, no device or shortcut result' > evidence/compile-result.txt
+      - name: Save only build proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP67N_JAVA_COMPILE_PROOF
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
