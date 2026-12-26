@@ -1,0 +1,524 @@
+name: CB6 Step75 new APK selection diagnostic
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - cb6-step67e-product-isolated-20261225
+    paths:
+      - '.github/workflows/cb6-step75-device.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnostic:
+    if: github.ref == 'refs/heads/cb6-step67e-product-isolated-20261225'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Download verified Step75 APK from fixed new build run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence dependencies
+          run=51932992612
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .conclusion)" = success
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.name=="CB6_STEP75_ARM64_SIGNED_APK" and .expired==false) | .id')
+          test -n "$id"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > product.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17833306869/zip" > dependencies/github-actions-artifact-17833306869.zip
+          python3 - <<'PY_APK'
+          import json,zipfile,hashlib,shutil,pathlib
+          with zipfile.ZipFile("product.zip") as z:
+              n=next(x for x in z.namelist() if x.endswith("CB6_Navi_Step75_ARM64_signed.apk"))
+              r=json.loads(z.read(next(x for x in z.namelist() if x.endswith("APK_RESULT.json"))))
+              assert r["workflow_commit"]=="5523d59f7614142cef57b6bd2e49dd44fbb78f56"
+              assert r["APK_signature"]=="PASS" and r["abi"]=="arm64-v8a"
+              assert r["certificate_sha256"]=="0cccc7c349bcc0005f53aa1a58f42b1c8ec6a387513f7c33576390842eac301a"
+              with z.open(n) as a,open("existing.apk","wb") as b:shutil.copyfileobj(a,b)
+          with open("existing.apk","rb") as f:h=hashlib.file_digest(f,"sha256").hexdigest()
+          assert h==r["sha256"] and h!="b597ee1dfcc0475cc759282144e81b6d93856198b1388f3470f0de178a62b809"
+          pathlib.Path("evidence/apk-sha256.txt").write_text(h+"\n")
+          pathlib.Path("evidence/product-receipt.json").write_text(json.dumps(r,indent=2))
+          PY_APK
+      - name: Initialize Android SDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          MANAGER=$(find "$SDK/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -1)
+          test -x "$MANAGER"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          dirname "$MANAGER" >> "$GITHUB_PATH"
+          "$MANAGER" --version
+      - name: Prepare diagnostic helper
+        run: |
+          set -euo pipefail
+          command -v sdkmanager
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          mkdir -p helper/classes helper/dex
+          printf %s 'package cb6.test; import android.app.Instrumentation; import android.os.Bundle; import android.view.accessibility.AccessibilityNodeInfo; import android.app.UiAutomation; public class Input extends Instrumentation {  String q;  public void onCreate(Bundle b){q=b.getString("query");start();}  AccessibilityNodeInfo find(AccessibilityNodeInfo n){if(n==null)return null;if("android.widget.EditText".contentEquals(n.getClassName()))return n;for(int i=0;i<n.getChildCount();i++){AccessibilityNodeInfo x=find(n.getChild(i));if(x!=null)return x;}return null;}  public void onStart(){Bundle out=new Bundle();try{UiAutomation u=getUiAutomation();AccessibilityNodeInfo n=find(u.getRootInActiveWindow());if(n==null)throw new Exception("field missing");Bundle b=new Bundle();b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,q);if(!n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,b))throw new Exception("set text failed");Thread.sleep(700);n=find(u.getRootInActiveWindow());if(n==null||!q.contentEquals(n.getText()))throw new Exception("text mismatch");out.putString("stream","UNICODE_INPUT_PASS");finish(-1,out);}catch(Exception e){out.putString("stream",e.toString());finish(0,out);}} }' > helper/Input.java
+          printf %s '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cb6.test"><uses-sdk android:minSdkVersion="23" android:targetSdkVersion="28"/><application android:debuggable="true"/><instrumentation android:name=".Input" android:targetPackage="cb6.test"/></manifest>' > helper/AndroidManifest.xml
+          SDK="$ANDROID_HOME"
+          JAR="$SDK/platforms/android-35/android.jar"
+          BT="$SDK/build-tools/35.0.0"
+          javac -source 8 -target 8 -cp "$JAR" -d helper/classes helper/Input.java
+          "$BT/d8" --lib "$JAR" --output helper/dex helper/classes/cb6/test/Input.class
+          "$BT/aapt" package -f -M helper/AndroidManifest.xml -I "$JAR" -F helper/unsigned.apk
+          (cd helper/dex && zip -q ../unsigned.apk classes.dex)
+          "$BT/zipalign" -f 4 helper/unsigned.apk helper/aligned.apk
+          keytool -genkeypair -keystore helper/test.jks -storepass android -keypass android -alias test -dname CN=Diagnostic -keyalg RSA -validity 30
+          "$BT/apksigner" sign --ks helper/test.jks --ks-pass pass:android --key-pass pass:android --out helper/input.apk helper/aligned.apk
+          cat > facility.py <<'PY'
+          import subprocess as s,time,re,xml.etree.ElementTree as E,shlex
+          def adb(*a): return s.check_output(["adb",*a],timeout=45)
+          def snap(name):
+              adb("shell","rm","-f","/sdcard/window.xml")
+              adb("shell","uiautomator","dump","/sdcard/window.xml")
+              adb("pull","/sdcard/window.xml","evidence/"+name+".xml")
+              return list(E.parse("evidence/"+name+".xml").iter("node"))
+          def tap(n):
+              b=list(map(int,re.findall(r"\d+",n.get("bounds",""))))
+              adb("shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2))
+          q="留萌ロータリークラブ"
+          deadline=time.monotonic()+120
+          attempt=0
+          out=""
+          while time.monotonic()<deadline:
+              attempt+=1
+              try:
+                  nodes=snap("search_ready_"+str(attempt))
+                  field=next((n for n in nodes if n.get("class")=="android.widget.EditText" and n.get("enabled")=="true" and n.get("package")=="jp.cb6.navi"),None)
+                  if field is None:
+                      time.sleep(3)
+                      continue
+                  out=adb("shell","am instrument -w -e query "+shlex.quote(q)+" cb6.test/.Input").decode()
+                  with open("evidence/unicode-attempts.txt","a") as f: f.write(str(attempt)+" "+out+"\n")
+                  if "UNICODE_INPUT_PASS" in out: break
+              except (s.SubprocessError,E.ParseError) as e:
+                  print("Search readiness retry",str(e),flush=True)
+              time.sleep(3)
+          assert "UNICODE_INPUT_PASS" in out,"Search input readiness timeout: "+out
+          print("UNICODE_INPUT_PASS",flush=True)
+          nodes=snap("input")
+          assert any(n.get("class")=="android.widget.EditText" and n.get("text")==q for n in nodes)
+          tap(next(n for n in nodes if "AI検索" in (n.get("text","")+" "+n.get("content-desc","")) and n.get("class")!="android.widget.EditText"))
+          deadline=time.monotonic()+180
+          i=0
+          while time.monotonic()<deadline:
+              time.sleep(5)
+              i+=1
+              try: nodes=snap("results_"+str(i))
+              except (s.SubprocessError, E.ParseError): continue
+              found=next((n for n in nodes if q in n.get("text","") and n.get("class")!="android.widget.EditText" and n.get("enabled")=="true"),None)
+              if found is not None:
+                  tap(found)
+                  break
+          else: raise AssertionError("No facility result after polling")
+          PY
+      - name: Prepare pinned diagnostic hook
+        run: |
+          set -euo pipefail
+          python3 -m venv hook-env
+          hook-env/bin/pip install frida==16.7.19
+          curl --fail --location --retry 3 https://github.com/frida/frida/releases/download/16.7.19/frida-server-16.7.19-android-x86_64.xz -o frida-server.xz
+          xz -d frida-server.xz
+          cat > capture.js <<'JS'
+          Java.perform(function () {
+            const F = Java.use('app.organicmaps.sdk.Framework');
+            const imp = F.nativeCb6Import.overload('java.lang.String','java.lang.String','java.lang.String','java.lang.String','int','int');
+            imp.implementation = function(a,b,c,d,pick,mode) {
+              const packets = [a,b,c,d].map(x => x === null ? null : String(x));
+              const accepted = imp.call(this,a,b,c,d,pick,mode);
+              send({kind:'cb6_import',accepted:!!accepted,pick:pick,mode:mode,packets:packets});
+              return accepted;
+            };
+            const match = F.nativeCb6MatchGeometry.overload('java.lang.String','int','int','boolean');
+            match.implementation = function(shape,policy,index,select) {
+              const accepted = match.call(this,shape,policy,index,select);
+              send({kind:'cb6_select',accepted:!!accepted,policy:policy,index:index,select:!!select});
+              return accepted;
+            };
+            const A = Java.use('app.organicmaps.MwmActivity');
+            const show = A.showCb6ChoicePanel.overload();
+            show.implementation = function() {
+              show.call(this);
+              const root = this.mCb6ChoicePanel.value;
+              if (root === null) return;
+              const rows=[];
+              const Group=Java.use('android.view.ViewGroup'); const Button=Java.use('android.widget.Button');
+              function visit(view) {
+                if (Button.class.isInstance(view)) {
+                  const b=Java.cast(view,Button);
+                  rows.push({text:String(b.getText()),color:(b.getCurrentTextColor()>>>0).toString(16),enabled:!!b.isEnabled()});
+                }
+                if (Group.class.isInstance(view)) {
+                  const g=Java.cast(view,Group);for(let i=0;i<g.getChildCount();i++)visit(g.getChildAt(i));
+                }
+              }
+              visit(root);send({kind:'cb6_panel',rows:rows});
+            };
+            send({kind:'ready'});
+          });
+          JS
+          cat > capture.py <<'PY'
+          import argparse, json, pathlib, threading, frida
+          p=argparse.ArgumentParser(); p.add_argument('--pid',type=int,required=True); p.add_argument('--output',default='evidence/jni-packets.jsonl'); a=p.parse_args()
+          out=pathlib.Path(a.output); out.parent.mkdir(parents=True,exist_ok=True)
+          ready=threading.Event(); stopped=threading.Event(); lock=threading.Lock()
+          def receive(msg,data):
+              if msg['type']=='error':
+                  print(msg,flush=True); stopped.set(); return
+              v=msg.get('payload',{})
+              if v.get('kind')=='ready': ready.set(); return
+              if v.get('kind') in ('cb6_import','cb6_select','cb6_panel'):
+                  with lock, out.open('a',encoding='utf-8') as f: f.write(json.dumps(v,ensure_ascii=False)+'\n')
+          d=frida.get_usb_device(timeout=15); session=d.attach(a.pid); session.on('detached',lambda *x: stopped.set())
+          script=session.create_script(pathlib.Path(__file__).with_name('capture.js').read_text()); script.on('message',receive); script.load()
+          if not ready.wait(20): raise RuntimeError('JNI hook not ready')
+          print('JNI_HOOK_READY',flush=True)
+          try: stopped.wait()
+          except KeyboardInterrupt: pass
+          finally: session.detach()
+          PY
+      - name: Prepare existing policy classifier and fixed graph replay
+        run: |
+          set -euo pipefail
+          cat > step75_policy.py <<'CB6_EOF'
+          import argparse, hashlib, io, json, pathlib, re, urllib.request, zipfile
+          GRAPH=50466133612
+          SOURCE='270d817957c3ac543f6944b00c43ca8d2206e3a6439961db19292ef47b08c862'
+          POLICY='dfd8d14d2ca9d26292a9c6c04b28f4c2c23947e1c916ac3486296cceef5327ea'
+          RUNTIME='22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05'
+          def sha(b): return hashlib.sha256(b).hexdigest()
+          def require(ok,msg):
+              if not ok: raise ValueError(msg)
+          def inputs(root):
+              def z(i): return zipfile.ZipFile(root/f'github-actions-artifact-{i}.zip')
+              with z(17833306869) as a:
+                  raw=a.read('CB6_Step67D_applied_source.zip'); require(sha(raw)==SOURCE,'source SHA')
+              with zipfile.ZipFile(io.BytesIO(raw)) as a:
+                  n=next(n for n in a.namelist() if n.endswith('/Cb6Pending.java'))
+                  pending=set(map(int,re.findall(r'(\d+)L',a.read(n).decode().split('pending={',1)[1].split('};',1)[0])))
+              require(len(pending)==4057,'pending count')
+              events=[json.loads(line) for line in (root/'jni-packets.jsonl').read_text().splitlines() if line.strip()]
+              tap=json.loads((root/'tap.json').read_text()); require(type(tap.get('device_ms')) is int,'missing device tap timestamp')
+              matches=[e for e in events if e.get('kind')=='cb6_import' and e.get('mode')==4 and type(e.get('entered_ms')) is int and e['entered_ms']>=tap['device_ms']]
+              require(len(matches)==1,'expected one fresh mode 4 event')
+              e=matches[0]; require(e['accepted'] is True,'JNI rejected')
+              require(type(e['pick']) is int and 0<=e['pick']<len(e['packets']),'pick range')
+              routes=[]
+              for i,p in enumerate(e['packets']):
+                  if p is None: continue
+                  lines=p.splitlines(); m,t,c=map(int,lines[1].split()); require(m>0 and t>0 and c in (0,1,3),'packet metadata')
+                  routes.append(dict(index=i,metres=m,millis=t,category=c,request=dict(costing='auto',shape_match='edge_walk',encoded_polyline=lines[0],filters=dict(action='include',attributes=['edge.id','edge.length','edge.toll','edge.use','edge.road_class','edge.names']))))
+              require(1<=len(routes)<=4 and any(r['index']==e['pick'] and r['category']==3 for r in routes),'paid pick required')
+              return pending,e,routes
+          
+          def policy(raw):
+              require(sha(raw)==POLICY,'policy SHA'); p=json.loads(raw); require(p['graph']==GRAPH,'policy graph')
+              f,d,u=(set(p[k]) for k in ('free','paid','partial')); require((len(f),len(d),len(u),len(p['access']))==(325,7,5,10),'policy coverage'); require(not f&d,'policy overlap')
+              return f,d,u,{tuple(a['chain']) for a in p['access']}
+          def express(e): return e['road_class']=='motorway' or any(re.fullmatch(r'E[0-9]+[A-Z]?',n) or any(s in n for s in ('高速道路','自動車道','料金所','有料道路')) for n in e.get('names',[]))
+          def classify(edges,p,pending):
+              f,d,u,chains=p; counts=dict(express=0,access=0,ordinary=0,unknown=0,paid=0)
+              require(isinstance(edges,list) and edges,'empty edges')
+              for e in edges:
+                  require(type(e['id']) is int and type(e['toll']) is bool and isinstance(e['use'],str) and isinstance(e['road_class'],str) and isinstance(e.get('names',[]),list) and all(isinstance(n,str) for n in e.get('names',[])),'edge schema')
+              def bad(e): return e['id']<=0 or e['id'] in pending or e['id'] in u
+              def ordinary_neighbor(e): return not bad(e) and e['id'] not in f|d and not e['toll'] and not express(e) and e['use'] in ('road','service_road','driveway','turn_channel')
+              i=0
+              while i<len(edges):
+                  e=edges[i]; k=e['id']; j=i+1
+                  if e['use']=='ramp':
+                      while j<len(edges) and edges[j]['use']=='ramp': j+=1
+                      group=edges[i:j]; clean=all(not bad(x) and (not x['toll'] or x['id'] in d) for x in group); paid=sum(x['id'] in d for x in group)
+                      if clean and paid==len(group): c='paid'
+                      elif not clean or paid: c='unknown'
+                      elif i>0 and j<len(edges) and not any(bad(x) or x['id'] in d for x in edges[i-1:j+1]) and tuple(x['id'] for x in edges[i-1:j+1]) in chains: c='access'
+                      elif i>0 and j<len(edges) and ordinary_neighbor(edges[i-1]) and ordinary_neighbor(edges[j]) and not any(express(x) or x['id'] in f for x in group): c='ordinary'
+                      else: c='unknown'
+                  elif bad(e): c='unknown'
+                  elif k in d: c='paid'
+                  elif k in f: c='express' if express(e) else 'ordinary'
+                  elif e['toll'] or express(e) or e['use'] not in ('road','service_road','driveway','turn_channel'): c='unknown'
+                  else: c='ordinary'
+                  counts[c]+=j-i; i=j
+              return counts
+          
+          CB6_EOF
+          cat > step75_replay.py <<'CB6_EOF'
+          import pathlib,zipfile,hashlib,json,subprocess,time,urllib.request,io,re
+          import step75_policy as v
+          P=pathlib.Path
+          out=P("evidence")
+          work=P("host-replay");work.mkdir(exist_ok=True)
+          with zipfile.ZipFile("existing.apk") as z:
+              raw=z.read("assets/CB6_ARM64_Runtime_50466133612.zip")
+              policy=z.read("assets/cb6_fare_policy_50466133612_v2.json")
+          v.require(v.sha(raw)==v.RUNTIME,"runtime SHA")
+          p=v.policy(policy)
+          with zipfile.ZipFile("dependencies/github-actions-artifact-17833306869.zip") as z:
+              src=z.read("CB6_Step67D_applied_source.zip")
+          v.require(v.sha(src)==v.SOURCE,"source SHA")
+          with zipfile.ZipFile(io.BytesIO(src)) as z:
+              n=next(n for n in z.namelist() if n.endswith("/Cb6Pending.java"))
+              pending=set(map(int,re.findall(r"(\d+)L",z.read(n).decode().split("pending={",1)[1].split("};",1)[0])))
+          v.require(len(pending)==4057,"pending count")
+          with zipfile.ZipFile(io.BytesIO(raw)) as z:z.extractall(work)
+          graph=(work/"cb6-vh-50466133612").resolve()
+          v.require(len(list(graph.rglob("*.gph")))==414,"tile count")
+          cfg=json.loads((graph/"config.template.json").read_text().replace("__CB6_PRIVATE__","/graph"))
+          cfg["mjolnir"]["tile_dir"]="/graph/tiles";cfg["mjolnir"].pop("tile_extract",None);cfg["mjolnir"]["concurrency"]=1
+          config=(work/"config.json").resolve();config.write_text(json.dumps(cfg))
+          image="ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43"
+          subprocess.run(["docker","pull",image],check=True)
+          cid=subprocess.check_output(["docker","run","-d","--cpus=1","-p","127.0.0.1:8002:8002","-v",f"{graph}:/graph:ro","-v",f"{config}:/config.json:ro","--entrypoint","valhalla_service",image,"/config.json","1"],text=True).strip()
+          report={"status":"UNVERIFIED","routes":[]}
+          try:
+              for i in range(60):
+                  try:
+                      with urllib.request.urlopen("http://127.0.0.1:8002/status",timeout=2):break
+                  except OSError:time.sleep(1)
+              else:raise RuntimeError("host service not ready")
+              events=[json.loads(l) for l in (out/"jni-packets.jsonl").read_text().splitlines()]
+              imports=[e for e in events if e.get("kind")=="cb6_import" and e.get("accepted")]
+              v.require(bool(imports),"no accepted import")
+              e=imports[-1]
+              for i,packet in enumerate(e["packets"]):
+                  if not packet:continue
+                  lines=packet.splitlines();m,t,c=map(int,lines[1].split())
+                  request={"costing":"auto","shape_match":"edge_walk","encoded_polyline":lines[0],"filters":{"action":"include","attributes":["edge.id","edge.length","edge.toll","edge.use","edge.road_class","edge.names"]}}
+                  req=urllib.request.Request("http://127.0.0.1:8002/trace_attributes",data=json.dumps(request).encode(),headers={"Content-Type":"application/json"})
+                  with urllib.request.urlopen(req,timeout=120) as z:trace=json.load(z)
+                  v.require(not trace.get("alternate_paths"),"ambiguous trace")
+                  counts=v.classify(trace["edges"],p,pending)
+                  ids={x["id"] for x in trace["edges"]}
+                  blocked={2693380726608,2693548498768,2693582053200,2693615607632,2699990949712,2700024504144}
+                  ok=counts["unknown"]==0 and bool(counts["paid"])==(c==3) and (c==3 or bool(counts["express"])==(c==1)) and not (ids&blocked)
+                  if i==e["pick"]:ok=ok and bool(counts["paid"])==(e["mode"]==4)
+                  report["routes"].append({"index":i,"counts":counts,"ok":ok})
+              report["status"]="HOST_POLICY_PASS" if report["routes"] and all(r["ok"] for r in report["routes"]) else "FAIL"
+          finally:
+              (out/"independent-fare-report.json").write_text(json.dumps(report,indent=2))
+              subprocess.run(["docker","rm","-f",cid],check=False)
+          v.require(report["status"]=="HOST_POLICY_PASS","new APK route fare verification failed")
+          CB6_EOF
+          python3 -m py_compile step75_policy.py step75_replay.py
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prepare single shell diagnostic script
+        run: |
+          cat > step75_ui.py <<'CB6_EOF'
+          import json,pathlib,subprocess as sp,time,re,xml.etree.ElementTree as E
+          out=pathlib.Path("evidence")
+          def adb(*a):return sp.check_output(["adb",*a])
+          def snap(name):
+              adb("shell","uiautomator","dump","/sdcard/window.xml")
+              adb("pull","/sdcard/window.xml",str(out/(name+".xml")))
+              (out/(name+".png")).write_bytes(adb("exec-out","screencap","-p"))
+              return list(E.parse(out/(name+".xml")).iter("node"))
+          def events():return [json.loads(x) for x in (out/"jni-packets.jsonl").read_text().splitlines()]
+          def names(nodes):return [n for n in nodes if n.get("class")=="android.widget.Button" and any(k in n.get("text","") for k in ("推奨ルート","無料高速道路優先","一般道路①","一般道路②","有料高速（手動選択）"))]
+          labels={0:"推奨ルート",1:"無料高速道路優先",2:"一般道路①",3:"一般道路②",4:"有料高速（手動選択）"}
+          colors={1:"ff14965a",2:"ff1e73eb",3:"ffe98218",4:"ff9333ea"}
+          for trial in range(24):
+              buttons=names(snap("selection-before"))
+              imports=[e for e in events() if e.get("kind")=="cb6_import" and e.get("accepted")]
+              if buttons and imports:break
+              time.sleep(5)
+          else:raise AssertionError("new APK no visible choices or JNI import")
+          e=imports[-1];packets=[p for p in e["packets"] if p]
+          roles=[];ordinary=0
+          for pkt in packets:
+              c=int(pkt.splitlines()[1].split()[2]);role=4 if c==3 else 1 if c==1 else 2+ordinary
+              if c not in (1,3):ordinary+=1
+              roles.append(role)
+          assert len(set(roles))==len(roles) and roles[0]!=4
+          expected={labels[0]:colors[roles[0]],**{labels[r]:colors[r] for r in roles}}
+          panels=[x for x in events() if x.get("kind")=="cb6_panel"]
+          assert panels,"actual Android panel capture missing"
+          def check_panel(panel,selected):
+              found={}
+              for b in panel["rows"]:
+                  name=next((k for k in expected if k in b["text"]),None)
+                  assert name and b["enabled"] and b["color"]==expected[name],b
+                  found[name]=b
+              assert set(found)==set(expected),found
+              assert sum(x["text"].startswith("●") for x in found.values())==1
+              assert found[labels[selected]]["text"].startswith("●")
+          check_panel(panels[-1],e["mode"])
+          # Select a genuinely different, non-paid route if available; no forced paid candidate.
+          target=next((r for r in roles if r!=roles[e["pick"]] and r!=4),None)
+          assert target is not None,"only one safe route: alternate manual selection unverified"
+          b=next(b for b in buttons if labels[target] in b.get("text",""))
+          x1,y1,x2,y2=map(int,re.findall(r"\d+",b.get("bounds","")))
+          before=len(events());adb("shell","input","tap",str((x1+x2)//2),str((y1+y2)//2))
+          for i in range(24):
+              snap("selection-after")
+              new=events()[before:]
+              selections=[v for v in new if v.get("kind")=="cb6_select" and v.get("select") and v.get("policy")==target and v.get("accepted")]
+              panels=[v for v in new if v.get("kind")=="cb6_panel"]
+              if selections and panels:
+                  check_panel(panels[-1],target);break
+              time.sleep(3)
+          else:raise AssertionError("native manual selection not confirmed")
+          (out/"selection-result.json").write_text(json.dumps({"status":"PASS","available_roles":roles,"manual_policy":target,"jni_accepted":True,"android_button_colors":"PASS","map_screenshots":"CAPTURED_NOT_MEASURED","replan_device":"NOT_RUN","paid_manual":"NOT_RUN"},indent=2))
+          print("STEP75_ACTUAL_ANDROID_MANUAL_SELECTION_PASS")
+          CB6_EOF
+          python3 -m py_compile step75_ui.py
+          cat > cb6-diagnostic.sh <<'CB6_DIAGNOSTIC_EOF'
+          set -e
+          adb root
+          adb wait-for-device
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          adb shell cat /proc/meminfo > evidence/ram-meminfo.txt
+          adb shell getprop sys.boot_completed > evidence/boot-completed.txt
+          stable=0
+          previous=""
+          for i in $(seq 1 90); do
+            current=$(adb shell pidof system_server | tr -d '\r' || true)
+            if [ -n "$current" ] && adb shell service check package | grep -q 'found' && adb shell pm path android | grep -q '^package:'; then
+              if [ "$current" = "$previous" ]; then stable=$((stable+1)); else stable=1; fi
+              previous="$current"
+              if [ "$stable" -ge 6 ]; then break; fi
+            else
+              stable=0
+              previous=""
+            fi
+            sleep 5
+          done
+          if [ "$stable" -lt 6 ]; then adb logcat -d > evidence/install-logcat.txt; exit 1; fi
+          echo "$previous" > evidence/stable-system-server-pid.txt
+          adb shell df -h /data > evidence/install-storage.txt
+          adb shell getprop ro.product.cpu.abilist > evidence/install-abi.txt
+          if ! adb install --no-streaming -g existing.apk > evidence/install-result.txt 2>&1; then
+            cat evidence/install-result.txt
+            adb logcat -d > evidence/install-logcat.txt
+            exit 1
+          fi
+          cat evidence/install-result.txt
+          adb install --no-streaming helper/input.apk
+          adb emu geo fix 141.3545 43.0621
+          adb shell monkey -p jp.cb6.navi -c android.intent.category.LAUNCHER 1
+          hook_pid=""
+          collect() {
+            rc=$?
+            trap - EXIT
+            set +e
+            echo "$rc" > evidence/diagnostic-exit.txt
+            timeout 20 adb logcat -d -b all > evidence/exit-logcat.txt 2>&1
+            timeout 15 adb shell ps -A > evidence/exit-processes.txt 2>&1
+            timeout 15 adb shell dumpsys activity activities > evidence/exit-activities.txt 2>&1
+            timeout 15 adb shell cat /data/local/tmp/cb6-frida.log > evidence/frida-server.log 2>&1
+            if [ -n "$hook_pid" ]; then kill "$hook_pid" 2>/dev/null || true; fi
+            if [ -f evidence/hook.log ]; then tail -40 evidence/hook.log; fi
+            exit "$rc"
+          }
+          trap collect EXIT
+          echo APP_PID_WAIT | tee evidence/stage.txt
+          pid=""
+          for i in $(seq 1 60); do
+            pid=$(adb shell pidof jp.cb6.navi | tr -d '\r' | awk '{print $1}' || true)
+            echo "$i pid=$pid" >> evidence/app-pid-poll.txt
+            if [[ "$pid" =~ ^[0-9]+$ ]]; then break; fi
+            sleep 2
+          done
+          [[ "$pid" =~ ^[0-9]+$ ]] || { echo APP_PID_MISSING; exit 1; }
+          echo "$pid" > evidence/app-pid.txt
+          adb push frida-server /data/local/tmp/cb6-frida-server
+          adb shell chmod 755 /data/local/tmp/cb6-frida-server
+          adb shell 'nohup /data/local/tmp/cb6-frida-server >/data/local/tmp/cb6-frida.log 2>&1 </dev/null &'
+          sleep 3
+          adb shell pidof cb6-frida-server > evidence/frida-pid.txt || true
+          echo FRIDA_ATTACH | tee evidence/stage.txt
+          hook-env/bin/python -u capture.py --pid "$pid" > evidence/hook.log 2>&1 &
+          hook_pid=$!
+          for i in $(seq 1 60); do
+            if grep -q JNI_HOOK_READY evidence/hook.log; then break; fi
+            if ! kill -0 "$hook_pid" 2>/dev/null; then echo FRIDA_ATTACH_EXIT; cat evidence/hook.log; exit 1; fi
+            sleep 1
+          done
+          grep -q JNI_HOOK_READY evidence/hook.log || { echo JNI_HOOK_TIMEOUT; exit 1; }
+          echo JNI_HOOK_READY | tee evidence/stage.txt
+          python3 -c 'exec("import subprocess as s,time,re,xml.etree.ElementTree as E\ndef adb(*a): return s.check_output([\"adb\",*a])\ndef snap(name):\n    adb(\"shell\",\"uiautomator\",\"dump\",\"/sdcard/window.xml\")\n    adb(\"pull\",\"/sdcard/window.xml\",\"evidence/\"+name+\".xml\")\n    open(\"evidence/\"+name+\".png\",\"wb\").write(adb(\"exec-out\",\"screencap\",\"-p\"))\n    return list(E.parse(\"evidence/\"+name+\".xml\").iter(\"node\"))\ndef tap(n):\n    b=list(map(int,re.findall(r\"\\d+\",n.get(\"bounds\",\"\"))))\n    assert len(b)==4\n    adb(\"shell\",\"input\",\"tap\",str((b[0]+b[2])//2),str((b[1]+b[3])//2))\ndef label(n): return (n.get(\"text\",\"\")+\" \"+n.get(\"content-desc\",\"\")).strip().lower()\ndeadline=time.monotonic()+480\nlast={}\ni=0\nwhile time.monotonic()<deadline:\n    nodes=snap(\"maps\")\n    setup=[n for n in nodes if n.get(\"resource-id\",\"\").endswith(\":id/btn_download_resources\")]\n    search=[n for n in nodes if n.get(\"enabled\")==\"true\" and (n.get(\"resource-id\",\"\").split(\"/\")[-1] in (\"search\",\"btn_search\",\"search_button\",\"search_frame\") or label(n) in (\"search\",\"検索\"))]\n    if not setup and search:\n        tap(search[0])\n        print(\"MAP_READY_SEARCH_OPEN\",flush=True)\n        break\n    candidates=[n for n in nodes if n.get(\"enabled\")==\"true\" and (label(n) in (\"go to map\",\"download\",\"download maps\",\"continue\",\"地図へ\",\"地図に移動\",\"ダウンロード\",\"続行\") or (n in setup and n.get(\"clickable\")==\"true\" and label(n) not in (\"pause\",\"一時停止\")))]\n    for n in candidates:\n        k=(n.get(\"resource-id\"),label(n))\n        if time.monotonic()-last.get(k,-1000)>20:\n            print(\"Setup control:\",n.attrib,flush=True)\n            tap(n)\n            last[k]=time.monotonic()\n            break\n    time.sleep(5)\nelse: raise AssertionError(\"Map/search readiness timeout\")")' || { adb logcat -d > evidence/logcat.txt; exit 1; }
+          sleep 5
+          python3 facility.py
+          sleep 10
+          adb shell uiautomator dump /sdcard/window.xml
+          adb pull /sdcard/window.xml evidence/destination.xml
+          python3 - <<'PY'
+          import subprocess as s, time, re, xml.etree.ElementTree as E
+          def adb(*args):
+              return s.check_output(["adb",*args])
+          def tap(n):
+              b=list(map(int,re.findall(r"\d+",n.get("bounds",""))))
+              assert len(b)==4
+              adb("shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2))
+          deadline=time.monotonic()+120
+          selected=False
+          i=0
+          while time.monotonic()<deadline:
+              i+=1
+              adb("shell","uiautomator","dump","/sdcard/window.xml")
+              p=f"evidence/route-transition-{i}.xml"
+              adb("pull","/sdcard/window.xml",p)
+              nodes=list(E.parse(p).iter("node"))
+              import pathlib,json
+              packet_file=pathlib.Path("evidence/jni-packets.jsonl")
+              if packet_file.exists():
+                  try:
+                      accepted=any(v.get("kind")=="cb6_import" and v.get("accepted") is True and any(v.get("packets",[])) for v in map(json.loads,packet_file.read_text().splitlines()))
+                  except (ValueError,OSError): accepted=False
+                  if accepted and any(n.get("resource-id")=="jp.cb6.navi:id/start" and n.get("enabled")=="true" for n in nodes):
+                      print("ROUTE_ALREADY_BUILT_JNI_ACCEPTED",flush=True)
+                      break
+              def label(n): return (n.get("text","")+" "+n.get("content-desc","")).strip().lower()
+              dest=next((n for n in nodes if n.get("enabled")=="true" and n.get("resource-id")=="android:id/button1" and n.get("text")=="目的地に設定"),None)
+              if dest is not None and not selected:
+                  tap(dest)
+                  selected=True
+                  print("DESTINATION_CONFIRMED",flush=True)
+                  time.sleep(5)
+                  continue
+              if selected and any(n.get("resource-id")=="jp.cb6.navi:id/tv__message" and "add a route starting point" in n.get("text","") for n in nodes):
+                  adb("emu","geo","fix","141.3545","43.0621")
+                  print("START_POINT_REQUIRED_GPS_REFRESH",flush=True)
+              route=next((n for n in nodes if n.get("enabled")=="true" and (label(n) in ("route to","route","directions","経路","経路検索","ここへ行く") or n.get("resource-id","").split("/")[-1] in ("btn_route_to","route_to"))),None)
+              if route is not None:
+                  tap(route)
+                  print("ROUTE_CONTROL_SELECTED",flush=True)
+                  break
+              time.sleep(3)
+          else:
+              raise AssertionError("Route control not found after destination confirmation")
+          PY
+          sleep 5
+          adb shell uiautomator dump /sdcard/window.xml
+          adb pull /sdcard/window.xml evidence/routes.xml
+          adb exec-out screencap -p > evidence/routes.png
+          adb logcat -d > evidence/logcat.txt
+          test -s evidence/jni-packets.jsonl
+          python3 step75_ui.py
+          CB6_DIAGNOSTIC_EOF
+          bash -n cb6-diagnostic.sh
+      - name: Existing APK route evidence
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096
+          script: bash cb6-diagnostic.sh
+      - name: Independently replay actual new APK routes
+        run: |
+          python3 step75_replay.py
+      - name: Save diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP75_DEVICE_EVIDENCE
+          path: evidence
