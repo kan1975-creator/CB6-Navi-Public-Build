@@ -1,0 +1,458 @@
+name: CB6 Step68 isolated certified paid profile
+on:
+  push:
+    branches:
+      - cb6-step67i-manual-isolated-20261226
+    paths:
+      - '.github/workflows/cb6-step68-paid.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  paid_profile:
+    if: github.ref == 'refs/heads/cb6-step67i-manual-isolated-20261226'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Acquire exact existing inputs and prior results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence dependencies
+          for id in 17841297223 17833306869 17473443461 17885119717 17884559111 17889175583; do
+            gh api "/repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/$id/zip" > "dependencies/github-actions-artifact-$id.zip"
+          done
+      - name: Prepare isolated host inputs and test script
+        run: |
+          set -euo pipefail
+          cat > verify.py <<'CB6_STEP67J_VERIFY_PY'
+          import argparse, hashlib, io, json, pathlib, re, urllib.request, zipfile
+          GRAPH=50466133612
+          SOURCE='270d817957c3ac543f6944b00c43ca8d2206e3a6439961db19292ef47b08c862'
+          POLICY='dfd8d14d2ca9d26292a9c6c04b28f4c2c23947e1c916ac3486296cceef5327ea'
+          RUNTIME='22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05'
+          def sha(b): return hashlib.sha256(b).hexdigest()
+          def require(ok,msg):
+              if not ok: raise ValueError(msg)
+          def inputs(root):
+              def z(i): return zipfile.ZipFile(root/f'github-actions-artifact-{i}.zip')
+              with z(17833306869) as a:
+                  raw=a.read('CB6_Step67D_applied_source.zip'); require(sha(raw)==SOURCE,'source SHA')
+              with zipfile.ZipFile(io.BytesIO(raw)) as a:
+                  n=next(n for n in a.namelist() if n.endswith('/Cb6Pending.java'))
+                  pending=set(map(int,re.findall(r'(\d+)L',a.read(n).decode().split('pending={',1)[1].split('};',1)[0])))
+              require(len(pending)==4057,'pending count')
+              events=[json.loads(line) for line in (root/'jni-packets.jsonl').read_text().splitlines() if line.strip()]
+              tap=json.loads((root/'tap.json').read_text()); require(type(tap.get('device_ms')) is int,'missing device tap timestamp')
+              matches=[e for e in events if e.get('kind')=='cb6_import' and e.get('mode')==4 and type(e.get('entered_ms')) is int and e['entered_ms']>=tap['device_ms']]
+              require(len(matches)==1,'expected one fresh mode 4 event')
+              e=matches[0]; require(e['accepted'] is True,'JNI rejected')
+              require(type(e['pick']) is int and 0<=e['pick']<len(e['packets']),'pick range')
+              routes=[]
+              for i,p in enumerate(e['packets']):
+                  if p is None: continue
+                  lines=p.splitlines(); m,t,c=map(int,lines[1].split()); require(m>0 and t>0 and c in (0,1,3),'packet metadata')
+                  routes.append(dict(index=i,metres=m,millis=t,category=c,request=dict(costing='auto',shape_match='edge_walk',encoded_polyline=lines[0],filters=dict(action='include',attributes=['edge.id','edge.length','edge.toll','edge.use','edge.road_class','edge.names']))))
+              require(1<=len(routes)<=4 and any(r['index']==e['pick'] and r['category']==3 for r in routes),'paid pick required')
+              return pending,e,routes
+          
+          def policy(raw):
+              require(sha(raw)==POLICY,'policy SHA'); p=json.loads(raw); require(p['graph']==GRAPH,'policy graph')
+              f,d,u=(set(p[k]) for k in ('free','paid','partial')); require((len(f),len(d),len(u),len(p['access']))==(325,7,5,10),'policy coverage'); require(not f&d,'policy overlap')
+              return f,d,u,{tuple(a['chain']) for a in p['access']}
+          def express(e): return e['road_class']=='motorway' or any(re.fullmatch(r'E[0-9]+[A-Z]?',n) or any(s in n for s in ('高速道路','自動車道','料金所','有料道路')) for n in e.get('names',[]))
+          def classify(edges,p,pending):
+              f,d,u,chains=p; counts=dict(express=0,access=0,ordinary=0,unknown=0,paid=0)
+              require(isinstance(edges,list) and edges,'empty edges')
+              for e in edges:
+                  require(type(e['id']) is int and type(e['toll']) is bool and isinstance(e['use'],str) and isinstance(e['road_class'],str) and isinstance(e.get('names',[]),list) and all(isinstance(n,str) for n in e.get('names',[])),'edge schema')
+              def bad(e): return e['id']<=0 or e['id'] in pending or e['id'] in u
+              def ordinary_neighbor(e): return not bad(e) and e['id'] not in f|d and not e['toll'] and not express(e) and e['use'] in ('road','service_road','driveway','turn_channel')
+              i=0
+              while i<len(edges):
+                  e=edges[i]; k=e['id']; j=i+1
+                  if e['use']=='ramp':
+                      while j<len(edges) and edges[j]['use']=='ramp': j+=1
+                      group=edges[i:j]; clean=all(not bad(x) and (not x['toll'] or x['id'] in d) for x in group); paid=sum(x['id'] in d for x in group)
+                      if clean and paid==len(group): c='paid'
+                      elif not clean or paid: c='unknown'
+                      elif i>0 and j<len(edges) and not any(bad(x) or x['id'] in d for x in edges[i-1:j+1]) and tuple(x['id'] for x in edges[i-1:j+1]) in chains: c='access'
+                      elif i>0 and j<len(edges) and ordinary_neighbor(edges[i-1]) and ordinary_neighbor(edges[j]) and not any(express(x) or x['id'] in f for x in group): c='ordinary'
+                      else: c='unknown'
+                  elif bad(e): c='unknown'
+                  elif k in d: c='paid'
+                  elif k in f: c='express' if express(e) else 'ordinary'
+                  elif e['toll'] or express(e) or e['use'] not in ('road','service_road','driveway','turn_channel'): c='unknown'
+                  else: c='ordinary'
+                  counts[c]+=j-i; i=j
+              return counts
+          
+          def main():
+              a=argparse.ArgumentParser(); a.add_argument('--root',type=pathlib.Path,default=pathlib.Path('/mnt/data')); a.add_argument('--out',type=pathlib.Path,required=True); a.add_argument('--policy',type=pathlib.Path); a.add_argument('--runtime',type=pathlib.Path); a.add_argument('--url'); args=a.parse_args(); args.out.mkdir(parents=True,exist_ok=True)
+              pending,event,routes=inputs(args.root)
+              for r in routes: (args.out/f"request-{r['index']}.json").write_text(json.dumps(r['request']))
+              report={'status':'UNVERIFIED','routes':[],'scope':'independent host replay; product binary equivalence not established'}
+              if args.url:
+                  require(args.policy and args.runtime,'missing pinned inputs'); require(sha(args.runtime.read_bytes())==RUNTIME,'runtime SHA'); p=policy(args.policy.read_bytes())
+                  for r in routes:
+                      req=urllib.request.Request(args.url.rstrip('/')+'/trace_attributes',data=json.dumps(r['request']).encode(),headers={'Content-Type':'application/json'})
+                      with urllib.request.urlopen(req,timeout=120) as resp: data=json.load(resp)
+                      counts=classify(data['edges'],p,pending); c=r['category']; ok=counts['unknown']==0 and bool(counts['paid'])==(c==3) and (c==3 or bool(counts['express'])==(c==1))
+                      if r['index']==event['pick']: ok=ok and (bool(counts['paid'])==(event['mode']==4))
+                      report['routes'].append({'index':r['index'],'counts':counts,'ok':ok})
+                  report['status']='HOST_POLICY_PASS' if all(r['ok'] for r in report['routes']) else 'FAIL'
+              (args.out/'report.json').write_text(json.dumps(report,indent=2)); print(json.dumps(report))
+              require(report['status']=='HOST_POLICY_PASS','paid host verification failed')
+          if __name__=='__main__': main()
+          CB6_STEP67J_VERIFY_PY
+          cat > host_replay.py <<'CB6_STEP67J_HOST_REPLAY_PY'
+          #!/usr/bin/env python3
+          import pathlib,zipfile,hashlib,json,subprocess,sys,time,urllib.request
+          import verify as v
+          root=pathlib.Path(sys.argv[1]).resolve()
+          work=pathlib.Path(sys.argv[2]).resolve(); work.mkdir(parents=True,exist_ok=True)
+          with zipfile.ZipFile(root/'github-actions-artifact-17473443461.zip') as z: raw=z.read('runtime.zip')
+          v.require(v.sha(raw)==v.RUNTIME,'runtime SHA')
+          (work/'runtime.zip').write_bytes(raw)
+          import tempfile, shutil
+          with tempfile.TemporaryFile() as apk:
+              with zipfile.ZipFile(root/'github-actions-artifact-17841297223.zip') as z:
+                  with z.open('deliver/CB6_Navi_Step67E_ARM64_signed.apk') as s: shutil.copyfileobj(s,apk)
+              apk.seek(0)
+              v.require(hashlib.file_digest(apk,'sha256').hexdigest()=='b597ee1dfcc0475cc759282144e81b6d93856198b1388f3470f0de178a62b809','APK SHA')
+              apk.seek(0)
+              with zipfile.ZipFile(apk) as z:
+                  v.require(z.read('assets/CB6_ARM64_Runtime_50466133612.zip')==raw,'APK runtime mismatch')
+                  policy=z.read('assets/cb6_fare_policy_50466133612_v2.json')
+          v.policy(policy); (work/'policy.json').write_bytes(policy)
+          with zipfile.ZipFile(work/'runtime.zip') as z: z.extractall(work/'graph')
+          graph=work/'graph'/'cb6-vh-50466133612'
+          v.require((graph/'graph.id').read_text().strip()==str(v.GRAPH),'graph ID')
+          v.require(len(list(graph.rglob('*.gph')))==414,'tile count')
+          cfg=json.loads((graph/'config.template.json').read_text().replace('__CB6_PRIVATE__','/graph'))
+          cfg['mjolnir']['tile_dir']='/graph/tiles'; cfg['mjolnir'].pop('tile_extract',None); cfg['mjolnir']['concurrency']=1
+          (work/'config.json').write_text(json.dumps(cfg))
+          image='ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43'
+          if '--prepare-only' in sys.argv: sys.exit(0)
+          subprocess.run(['docker','pull',image],check=True)
+          cid=subprocess.check_output(['docker','run','-d','--cpus=1','-p','127.0.0.1:8002:8002','-v',f'{graph}:/graph:ro','-v',f'{work}/config.json:/config.json:ro','--entrypoint','valhalla_service',image,'/config.json','1'],text=True).strip()
+          try:
+              for i in range(60):
+                  try:
+                      with urllib.request.urlopen('http://127.0.0.1:8002/status',timeout=2) as r: r.read()
+                      break
+                  except OSError: time.sleep(1)
+              else: raise RuntimeError('service not ready')
+              subprocess.run([sys.executable,str(pathlib.Path(__file__).with_name('verify.py')),'--root',str(root),'--out',str(work/'evidence'),'--policy',str(work/'policy.json'),'--runtime',str(work/'runtime.zip'),'--url','http://127.0.0.1:8002'],check=True)
+          finally:
+              with (work/'service.log').open('wb') as f: subprocess.run(['docker','logs',cid],stdout=f,stderr=subprocess.STDOUT)
+              subprocess.run(['docker','rm','-f',cid],check=True)
+          CB6_STEP67J_HOST_REPLAY_PY
+          cat > step68_probe.py <<'CB6_STEP68_PROBE_PY'
+          """Step68: isolated host evaluation of the exact Step67N paid supplement.
+          No device, APK rebuild, fare promotion, or changes to the fixed request.
+          """
+          import copy
+          import hashlib
+          import io
+          import json
+          import math
+          import pathlib
+          import re
+          import struct
+          import sys
+          import time
+          import urllib.request
+          import zipfile
+          
+          import verify as v
+          
+          REQUEST_SHA = "dc6fe0bb60e2cf7cb48077145220f8abfa644ed44ce19d6002580ef4a6967eae"
+          FINGERPRINT = "c361b153113e0139186d041570fe5257cee18bfee2240ef6488dafda9952bd39"
+          COMPILE_SHA = "1d440650eace0ce162af76fde554d4007eb9d712417baadbb391282294f75e38"
+          RELEASED = {2693481389904, 2693649162064}
+          UNKNOWN = {2693548498768, 2693582053200, 2693615607632, 2700024504144}
+          SHORTCUTS = {2693380726608, 2699990949712}
+          REJECT = UNKNOWN | SHORTCUTS
+          OFFICIAL = {1922165661520, 1922232770384, 2687844245328, 2688112680784,
+                      2693447835472, 2693481389904, 2693649162064}
+          ATTRS = ["edge.id", "edge.length", "edge.toll", "edge.use", "edge.road_class", "edge.names"]
+          
+          
+          def paid_request(req):
+              """Mirror only the Step67N profile=2.0 exclusion change."""
+              points = req.get("exclude_locations")
+              v.require(isinstance(points, list) and len(points) == 6, "exclusion count")
+              p = points[3]
+              v.require(isinstance(p, dict) and len(p) == 3 and set(p) == {"lat", "lon", "radius"},
+                        "exclusion fields")
+              nums = [p[k] for k in ("lat", "lon", "radius")]
+              v.require(all(type(n) in (int, float) and math.isfinite(n) for n in nums)
+                        and nums[2] == 30.0, "exclusion numbers")
+              v.require(v.sha(struct.pack(">ddd", *nums)) == FINGERPRINT, "exclusion fingerprint")
+              r = copy.deepcopy(req)
+              r["exclude_locations"] = r["exclude_locations"][:3] + r["exclude_locations"][4:]
+              r["linear_cost_factors"] = []
+              r["costing_options"]["auto"].update(use_highways=1.0, use_tolls=1.0)
+              v.require(r["exclude_locations"] == points[:3] + points[4:], "retained exclusions")
+              return r
+          
+          
+          def guard(ids, counts, motorway):
+              ids = set(ids)
+              return bool(ids and ids & RELEASED and not ids & REJECT and counts["paid"] > 0
+                          and counts["unknown"] == 0 and motorway)
+          
+          
+          def self_test(req):
+              before = copy.deepcopy(req)
+              after = paid_request(req)
+              v.require(req == before and len(after["exclude_locations"]) == 5, "fixed request mutation")
+              for key, val in (("radius", 31), ("lat", True), ("lon", 0)):
+                  bad = copy.deepcopy(req)
+                  bad["exclude_locations"][3][key] = val
+                  try:
+                      paid_request(bad)
+                  except ValueError:
+                      pass
+                  else:
+                      raise AssertionError("bad fingerprint accepted")
+              yes = {"paid": 1, "unknown": 0}
+              for edge in RELEASED:
+                  v.require(guard([edge], yes, True), "released guard")
+                  for rejected in REJECT:
+                      v.require(not guard([edge, rejected], yes, True), "reject guard")
+                  v.require(not guard([edge], {"paid": 1, "unknown": 1}, True), "unknown guard")
+                  v.require(not guard([edge], yes, False), "motorway guard")
+              v.require(not guard(list(OFFICIAL - RELEASED), yes, True), "release required")
+              return {"preserved_exclusions": 5, "rejected_ids": sorted(REJECT), "status": "PASS"}
+          
+          
+          def api(path, req):
+              q = urllib.request.Request("http://127.0.0.1:8002/" + path,
+                                         data=json.dumps(req).encode(),
+                                         headers={"Content-Type": "application/json"})
+              with urllib.request.urlopen(q, timeout=25) as res:
+                  return json.load(res)
+          
+          
+          def trips(r):
+              return [r["trip"]] + [x["trip"] for x in r.get("alternates", [])[:2]]
+          
+          
+          def audit(trip, policy, pending):
+              summary = trip["summary"]
+              v.require(not trip.get("warnings") and len(trip["legs"]) == 1
+                        and trip["units"] == "kilometers"
+                        and abs(summary["time"] - summary["time_unweighted"]) <= .001, "trip schema")
+              metres, seconds, cost = summary["length"]*1000, summary["time_unweighted"], summary["cost"]
+              v.require(0 < metres < 5000000 and 0 < seconds < 604800
+                        and math.isfinite(cost) and cost >= 0, "candidate bounds")
+              leg = trip["legs"][0]
+              shape = leg["shape"]
+              v.require(isinstance(shape, str) and len(shape) <= 524288
+                        and re.fullmatch(r"[?-~]+", shape) is not None, "shape schema")
+              end = 0
+              for m in leg["maneuvers"]:
+                  v.require(m["begin_shape_index"] == end and m["travel_mode"] == "drive",
+                            "guidance schema")
+                  end = m["end_shape_index"]
+                  v.require(type(end) is int and "time_unweighted" in m and "type" in m, "guidance fields")
+              tr = api("trace_attributes", {"costing": "auto", "shape_match": "edge_walk",
+                        "encoded_polyline": shape, "filters": {"action": "include", "attributes": ATTRS}})
+              v.require(not tr.get("alternate_paths"), "ambiguous edge_walk")
+              edges = tr["edges"]
+              counts = v.classify(edges, policy, pending)   # Every ordered edge, including ramps.
+              ids = [edge["id"] for edge in edges]
+              motorway = bool(summary["has_highway"] or counts["express"])
+              row = {"metres": metres, "seconds": seconds, "edge_count": len(ids),
+                     "counts": counts, "official_paid_ids": sorted(set(ids) & OFFICIAL),
+                     "rejected_ids": sorted(set(ids) & REJECT), "motorway": motorway,
+                     "edge_walk_sha256": v.sha(json.dumps(ids, separators=(",", ":")).encode()),
+                     "step67n_paid_guard": guard(ids, counts, motorway)}
+              # Keep route geometry / OD in memory only.
+              return row, ids, shape
+          
+          
+          def baseline(req, prefs, pair, policy, pending):
+              """Only if a newly guarded paid route is found: recover missing cap metrics.
+              Old evidence records safe counts but not distance/time, so query the
+              unchanged baseline profiles for that pair only; do not re-run old PASS cases.
+              """
+              base = copy.deepcopy(req)
+              a, b = pair["origin"], pair["destination"]
+              base["locations"] = [a, b]
+              for line in prefs:
+                  if any(min(a["lon"], b["lon"])-.65 < x < max(a["lon"], b["lon"])+.65
+                         and min(a["lat"], b["lat"])-.4 < y < max(a["lat"], b["lat"])+.4 for x,y in line):
+                      base["linear_cost_factors"].append({"type":"Feature","geometry":{
+                          "type":"LineString","coordinates":line},"properties":{"factor":.5}})
+              safe = []
+              for profile in (None, .5, .25, 0.0, 1.0):
+                  r = copy.deepcopy(base)
+                  if profile is not None:
+                      r["linear_cost_factors"] = []
+                      r["costing_options"]["auto"]["use_highways"] = profile
+                      if profile == 1.0:
+                          r["costing_options"]["auto"]["use_tolls"] = 1.0
+                  v.require(r["exclude_locations"] == req["exclude_locations"], "baseline mutation")
+                  try:
+                      for trip in trips(api("route", r)):
+                          try:
+                              row, ids, shape = audit(trip, policy, pending)
+                              c = row["counts"]
+                              if not c["paid"] and not c["unknown"] and (c["express"] or not row["motorway"]):
+                                  if not any(ids == x[1] or shape == x[2] for x in safe):
+                                      safe.append((row, ids, shape))
+                          except (ValueError, KeyError, TypeError, OSError):
+                              continue
+                  except (ValueError, KeyError, TypeError, OSError):
+                      continue
+              return safe
+          
+          
+          def main():
+              root, work, evidence = map(pathlib.Path, ("dependencies", "host", "evidence"))
+              graph = work / "graph" / "cb6-vh-50466133612"
+              fixed = graph / "request.json"
+              raw = fixed.read_bytes()
+              v.require(v.sha(raw) == REQUEST_SHA, "fixed request SHA")
+              req = json.loads(raw)
+              local_guard = self_test(req)
+              policy = v.policy((work / "policy.json").read_bytes())
+              v.require(policy[1] == OFFICIAL and not OFFICIAL & REJECT, "official ID set")
+              v.require(len(list(graph.rglob("*.gph"))) == 414, "tile count")
+              with zipfile.ZipFile(root/"github-actions-artifact-17833306869.zip") as z:
+                  src = z.read("CB6_Step67D_applied_source.zip")
+              v.require(v.sha(src) == v.SOURCE, "source SHA")
+              with zipfile.ZipFile(io.BytesIO(src)) as z:
+                  n = next(n for n in z.namelist() if n.endswith("/Cb6Pending.java"))
+                  pending = set(map(int, re.findall(r"(\d+)L", z.read(n).decode().split("pending={",1)[1].split("};",1)[0])))
+              v.require(len(pending) == 4057 and not RELEASED & pending, "pending policy")
+              v.require(UNKNOWN <= (pending | policy[2]), "unknown keys must remain denied")
+          
+              def artifact(aid, sha):
+                  p = root/f"github-actions-artifact-{aid}.zip"
+                  v.require(v.sha(p.read_bytes()) == sha, "inherited artifact SHA")
+                  return zipfile.ZipFile(p)
+          
+              def read_report(aid, sha, name):
+                  with artifact(aid, sha) as z:
+                      return json.loads(z.read(next(n for n in z.namelist() if n.endswith(name))))
+          
+              with artifact(17889175583, COMPILE_SHA) as z:
+                  v.require(z.read("javac.exit").strip() == b"0" and
+                            z.read("compile-result.txt").startswith(b"JAVA_LIMITED_COMPILE_PASS"),
+                            "Step67N compile proof")
+              prior = read_report(17885119717, "4c2fea93f52b6f434e8c656bcff6de50ad0988cda546c607aec6ff88fcb6ba5b",
+                                  "host-paid-preflight.json")
+              corr = read_report(17884559111, "86995f1ba7b8c35172541a1627240384c33797fd85ebc4e017afc5bc502b4558",
+                                 "exclusion-correlation.json")
+              correlated = {i for p in corr["profiles"] for m in p["matches"] for i in m["correlated_ids"]}
+              v.require(len(correlated) == 25 and OFFICIAL <= correlated, "previous correlation")
+              v.require(prior["request_sha256"] == REQUEST_SHA, "prior request identity")
+              pairs = [(i, p) for i, p in enumerate(prior["probes"]) if p["safe"] > 0]
+              v.require(len(pairs) == 22 and {p["paid_edge"] for _, p in pairs} == OFFICIAL, "prior pair selection")
+              # Two release IDs first, then the remaining certified IDs. One novel profile only.
+              pairs.sort(key=lambda item: (item[1]["paid_edge"] not in RELEASED, item[0]))
+              report = {"status": "INCOMPLETE", "scope": "host profile 2.0 only; not JNI, manual UI, APK, or production PASS",
+                        "graph": v.GRAPH, "fixed_request_sha256": REQUEST_SHA, "tiles": 414,
+                        "official_ids": sorted(OFFICIAL), "released_ids": sorted(RELEASED),
+                        "rejected_unknown_ids": sorted(UNKNOWN), "rejected_shortcuts": sorted(SHORTCUTS),
+                        "compile_proof_artifact": 17889175583, "compile_proof_sha256": COMPILE_SHA,
+                        "offline_guard": local_guard, "pairs_planned": len(pairs), "probes": []}
+              evidence.mkdir(exist_ok=True)
+              out = evidence/"step68-paid-result.json"
+              deadline = time.monotonic() + 480
+              prefs = json.loads((graph/"preferences.json").read_text())
+              try:
+                  for i, p in pairs:
+                      if time.monotonic() > deadline:
+                          break
+                      r = paid_request(req)
+                      r["locations"] = [p["origin"], p["destination"]]
+                      row = {"prior_index": i, "target_paid_id": p["paid_edge"], "routes": [], "errors": []}
+                      try:
+                          res = api("route", r)
+                          safe = None
+                          for trip in trips(res):
+                              try:
+                                  new, ids, shape = audit(trip, policy, pending)
+                                  new["cap_and_distinct_check"] = "NOT_APPLICABLE"
+                                  if new["step67n_paid_guard"]:
+                                      if safe is None:
+                                          safe = baseline(req, prefs, p, policy, pending)
+                                      if safe:
+                                          best = min(safe, key=lambda x: x[0]["seconds"])[0]
+                                          min_m = min(x[0]["metres"] for x in safe)
+                                          min_s = best["seconds"]
+                                          passes = (new["metres"] <= 1.30*min_m
+                                                    and new["seconds"] <= 1.35*min_s
+                                                    and new["metres"] <= 1.30*best["metres"]
+                                                    and new["seconds"] <= 1.35*best["seconds"]
+                                                    and not any(ids == x[1] or shape == x[2] for x in safe))
+                                          new["cap_and_distinct_check"] = "PASS" if passes else "REJECT"
+                                          new["safe_baseline_count"] = len(safe)
+                                      else:
+                                          new["cap_and_distinct_check"] = "MISSING_SAFE_BASELINE"
+                                  row["routes"].append(new)
+                              except (ValueError, KeyError, TypeError, OSError) as e:
+                                  row["errors"].append(type(e).__name__)
+                      except (ValueError, KeyError, TypeError, OSError) as e:
+                          row["errors"].append(type(e).__name__)
+                      report["probes"].append(row)
+                      print(json.dumps(row, ensure_ascii=False), flush=True)
+                      out.write_text(json.dumps(report, indent=2))
+                  routes = [r for p in report["probes"] for r in p["routes"]]
+                  errors = sum(len(p["errors"]) for p in report["probes"])
+                  eligible = sum(r["cap_and_distinct_check"] == "PASS" for r in routes)
+                  complete = len(report["probes"]) == len(pairs)
+                  report["summary"] = {"OD_count": len(report["probes"]), "traces": len(routes),
+                                       "official_paid_routes": sum(bool(r["official_paid_ids"]) for r in routes),
+                                       "guard_passes": sum(r["step67n_paid_guard"] for r in routes),
+                                       "reject_id_routes": sum(bool(r["rejected_ids"]) for r in routes),
+                                       "unknown_routes": sum(bool(r["counts"]["unknown"]) for r in routes),
+                                       "host_eligible": eligible, "errors": errors, "complete": complete}
+                  report["status"] = ("HOST_ELIGIBLE_CANDIDATE_FOUND" if eligible else
+                                      "NO_ELIGIBLE_CANDIDATE_IN_TESTED_PAIRS" if complete and not errors else
+                                      "INCOMPLETE_OR_TRACE_ERRORS")
+                  v.require(fixed.read_bytes() == raw, "fixed request changed")
+                  report["fixed_request_unchanged"] = True
+              finally:
+                  out.write_text(json.dumps(report, indent=2, ensure_ascii=False))
+              print("STEP68_RESULT", report["status"], report.get("summary"), flush=True)
+              return 0 if report["status"] in ("HOST_ELIGIBLE_CANDIDATE_FOUND",
+                                                "NO_ELIGIBLE_CANDIDATE_IN_TESTED_PAIRS") else 1
+          
+          
+          if __name__ == "__main__":
+              sys.exit(main())
+          CB6_STEP68_PROBE_PY
+          echo 'e10f37927e7ebaf9d36d0ea3f6aa53a79b097d059903ccb6ced180a41131c8d3  verify.py' | sha256sum -c -
+          echo '87960ea22fe71a25ad194042b86f8c75ea9d208ccdef5c240d9ba23a07417fea  host_replay.py' | sha256sum -c -
+          python3 -m py_compile verify.py host_replay.py step68_probe.py
+          python3 host_replay.py dependencies host --prepare-only
+      - name: Execute exact isolated paid supplement only
+        run: |
+          set -euo pipefail
+          image='ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43'
+          docker pull "$image"
+          cid=$(docker run -d --cpus=1 -p 127.0.0.1:8002:8002 -v "$PWD/host/graph/cb6-vh-50466133612:/graph:ro" -v "$PWD/host/config.json:/config.json:ro" --entrypoint valhalla_service "$image" /config.json 1)
+          cleanup() { docker rm -f "$cid" >/dev/null || true; }
+          trap cleanup EXIT
+          ready=0
+          for i in $(seq 1 60); do
+            if curl -fsS --max-time 2 http://127.0.0.1:8002/status > /dev/null; then ready=1; break; fi
+            sleep 1
+          done
+          test "$ready" = 1
+          python3 step68_probe.py
+      - name: Save diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP68_PAID_HOST_EVIDENCE
+          path: evidence/step68-paid-result.json
+          if-no-files-found: error
+          retention-days: 14
