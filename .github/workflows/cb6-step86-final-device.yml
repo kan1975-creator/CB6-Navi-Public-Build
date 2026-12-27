@@ -1,4 +1,4 @@
-name: CB6 Step86 new APK four-route acceptance
+name: CB6 Step86 missing manual selection only
 on:
   push:
     branches:
@@ -119,81 +119,13 @@ jobs:
                   break
           else: raise AssertionError("No facility result after polling")
           PY
-      - name: Prepare original capture and ETA instrumentation
+      - name: Prepare proven Step78 manual selection observation
         run: |
           set -euo pipefail
           python3 -m venv hook-env
           hook-env/bin/pip install frida==16.7.19
           curl --fail --location --retry 3 https://github.com/frida/frida/releases/download/16.7.19/frida-server-16.7.19-android-x86_64.xz -o frida-server.xz
           xz -d frida-server.xz
-          cat > capture.original.py <<'PY'
-          import argparse, json, pathlib, threading, frida
-          p=argparse.ArgumentParser(); p.add_argument('--pid',type=int,required=True); p.add_argument('--output',default='evidence/jni-packets.jsonl'); a=p.parse_args()
-          out=pathlib.Path(a.output); out.parent.mkdir(parents=True,exist_ok=True)
-          ready=threading.Event(); stopped=threading.Event(); lock=threading.Lock()
-          def receive(msg,data):
-              if msg['type']=='error':
-                  print(msg,flush=True); stopped.set(); return
-              v=msg.get('payload',{})
-              if v.get('kind')=='ready': ready.set(); return
-              if v.get('kind')=='cb6_import':
-                  with lock, out.open('a',encoding='utf-8') as f: f.write(json.dumps(v,ensure_ascii=False)+'\n')
-              if v.get('kind') in ('cb6_select','selection_hook'):
-                  with lock, out.with_name('selection.jsonl').open('a',encoding='utf-8') as f: f.write(json.dumps(v)+'\n')
-          d=frida.get_usb_device(timeout=15); session=d.attach(a.pid); session.on('detached',lambda *x: stopped.set())
-          script=session.create_script(pathlib.Path(__file__).with_name('capture.js').read_text()); script.on('message',receive); script.load()
-          if not ready.wait(20): raise RuntimeError('JNI hook not ready')
-          print('JNI_HOOK_READY',flush=True)
-          try: stopped.wait()
-          except KeyboardInterrupt: pass
-          finally: session.detach()
-          PY
-          cat > capture.original.js <<'JS'
-          Java.perform(function () {
-            const F = Java.use('app.organicmaps.sdk.Framework');
-            const imp = F.nativeCb6Import.overload('java.lang.String','java.lang.String','java.lang.String','java.lang.String','int','int');
-            imp.implementation = function(a,b,c,d,pick,mode) {
-              const packets = [a,b,c,d].map(x => x === null ? null : String(x));
-              const accepted = imp.call(this,a,b,c,d,pick,mode);
-              send({kind:'cb6_import',accepted:!!accepted,pick:pick,mode:mode,packets:packets});
-              return accepted;
-            };
-            send({kind:'ready'});
-          });
-          JS
-          cat > capture.py <<'PY'
-          import argparse, json, pathlib, threading, frida
-          p=argparse.ArgumentParser(); p.add_argument('--pid',type=int,required=True); p.add_argument('--output',default='evidence/jni-packets.jsonl'); a=p.parse_args()
-          out=pathlib.Path(a.output); out.parent.mkdir(parents=True,exist_ok=True)
-          ready=threading.Event(); stopped=threading.Event(); lock=threading.Lock()
-          def receive(msg,data):
-              if msg['type']=='error':
-                  print(msg,flush=True); stopped.set(); return
-              v=msg.get('payload',{})
-              if v.get('kind')=='ready': ready.set(); return
-              if v.get('kind') in ('valhalla_route','valhalla_trace','valhalla_hook_inventory','fare_audit','fare_hook_inventory'):
-                  # No arbitrary config, tokens, device account data or credentials in artifacts.
-                  def redact(x):
-                      if isinstance(x,dict):
-                          return {k:redact(y) for k,y in x.items() if not any(t in k.lower() for t in ('token','password','secret','authorization','api_key','apikey','credential'))}
-                      if isinstance(x,list): return [redact(y) for y in x]
-                      return x
-                  with lock, out.with_name('valhalla.jsonl').open('a',encoding='utf-8') as f:
-                      f.write(json.dumps(redact(v),ensure_ascii=False)+'\n')
-                  if v.get('kind')=='valhalla_hook_inventory': print('RAW_ROUTE_HOOK_INVENTORY',flush=True)
-                  return
-              if v.get('kind')=='cb6_import':
-                  with lock, out.open('a',encoding='utf-8') as f: f.write(json.dumps(v,ensure_ascii=False)+'\n')
-              if v.get('kind') in ('cb6_select','selection_hook'):
-                  with lock, out.with_name('selection.jsonl').open('a',encoding='utf-8') as f: f.write(json.dumps(v)+'\n')
-          d=frida.get_usb_device(timeout=15); session=d.attach(a.pid); session.on('detached',lambda *x: stopped.set())
-          script=session.create_script(pathlib.Path(__file__).with_name('capture.js').read_text()); script.on('message',receive); script.load()
-          if not ready.wait(20): raise RuntimeError('JNI hook not ready')
-          print('JNI_HOOK_READY',flush=True)
-          try: stopped.wait()
-          except KeyboardInterrupt: pass
-          finally: session.detach()
-          PY
           cat > capture.js <<'JS'
           Java.perform(function () {
             const F = Java.use('app.organicmaps.sdk.Framework');
@@ -204,207 +136,97 @@ jobs:
               send({kind:'cb6_import',accepted:!!accepted,pick:pick,mode:mode,packets:packets});
               return accepted;
             };
-            try {
-              const names=[...new Set(F.class.getDeclaredMethods().map(m=>String(m.getName())).filter(n=>/^nativeCb6Select/.test(n)))];
-              const hooks=[];
-              names.forEach(n=>F[n].overloads.forEach(ov=>{
-                if(ov.returnType.className!=='boolean'||ov.argumentTypes.map(t=>t.className).join(',')!=='int,int')return;
-                ov.implementation=function(i,p){const ok=ov.call(this,i,p);send({kind:'cb6_select',index:i,policy:p,accepted:!!ok});return ok;};
-                hooks.push(n);
-              }));
-              send({kind:'selection_hook',methods:hooks});
-            } catch(e){send({kind:'selection_hook',methods:[],error:String(e)});}
+            const match = F.nativeCb6MatchGeometry.overload('java.lang.String','int','int','boolean');
+            match.implementation = function(shape,policy,index,select) {
+              const accepted = match.call(this,shape,policy,index,select);
+              send({kind:'cb6_select',accepted:!!accepted,policy:policy,index:index,select:!!select});
+              return accepted;
+            };
+            const A = Java.use('app.organicmaps.MwmActivity');
+            const show = A.showCb6ChoicePanel.overload();
+            show.implementation = function() {
+              show.call(this);
+              const root = this.mCb6ChoicePanel.value;
+              if (root === null) return;
+              const rows=[];
+              const Group=Java.use('android.view.ViewGroup'); const Button=Java.use('android.widget.Button');
+              function visit(view) {
+                if (Button.class.isInstance(view)) {
+                  const b=Java.cast(view,Button);
+                  rows.push({text:String(b.getText()),color:(b.getCurrentTextColor()>>>0).toString(16),enabled:!!b.isEnabled()});
+                }
+                if (Group.class.isInstance(view)) {
+                  const g=Java.cast(view,Group);for(let i=0;i<g.getChildCount();i++)visit(g.getChildAt(i));
+                }
+              }
+              visit(root);send({kind:'cb6_panel',rows:rows});
+            };
+                      const WM=Java.use('android.view.WindowManagerGlobal');
+                      const List=Java.use('java.util.ArrayList');
+                      const V=Java.use('android.view.View'), G=Java.use('android.view.ViewGroup');
+                      const T=Java.use('android.widget.TextView'), B=Java.use('android.widget.Button');
+                      let queued=false;
+                      setInterval(function(){
+                        if(queued)return;
+                        queued=true;
+                        Java.perform(function(){
+                          Java.scheduleOnMainThread(function(){
+                            try {
+                              const wm=WM.getInstance();
+                              const f=WM.class.getDeclaredField('mViews'); f.setAccessible(true);
+                              const roots=Java.cast(f.get(wm),List);
+                              const nodes=[];
+                              function walk(v){
+                                if(!v.isShown() || v.getWidth()<=0 || v.getHeight()<=0)return;
+                                const xy=Java.array('int',[0,0]); v.getLocationOnScreen(xy);
+                                let id='',text='',desc='',cls=String(v.getClass().getName());
+                                try { if(v.getId()!==-1)id=String(v.getResources().getResourceName(v.getId())); } catch(e){}
+                                if(T.class.isInstance(v))text=String(Java.cast(v,T).getText());
+                                if(B.class.isInstance(v))cls='android.widget.Button';
+                                if(v.getContentDescription()!==null)desc=String(v.getContentDescription());
+                                nodes.push({'resource-id':id,'text':text,'content-desc':desc,'class':cls,'enabled':String(!!v.isEnabled()),'clickable':String(!!v.isClickable()),'bounds':'['+xy[0]+','+xy[1]+']['+(xy[0]+v.getWidth())+','+(xy[1]+v.getHeight())+']'});
+                                if(G.class.isInstance(v)){const g=Java.cast(v,G);for(let i=0;i<g.getChildCount();i++)walk(g.getChildAt(i));}
+                              }
+                              for(let i=0;i<roots.size();i++){const v=Java.cast(roots.get(i),V);if(v.hasWindowFocus())walk(v);}
+                              if(nodes.length)send({kind:'view_tree',nodes:nodes});
+                            } catch(e){send({kind:'view_tree_error',error:String(e)});}
+                            finally{queued=false;}
+                          });
+                        });
+                      },1200);
             send({kind:'ready'});
           });
-          
-          Java.perform(function () {
-            try {
-              const V=Java.use('com.valhalla.valhalla.Valhalla');
-              const names=[...new Set(V.class.getDeclaredMethods().map(m=>String(m.getName())).filter(n=>/^(route|routeRaw|optimizedRoute|optimizedRouteRaw|traceAttributes|traceAttributesRaw)$/i.test(n)))];
-              const hooked=[];
-              names.forEach(function(n) {
-                V[n].overloads.forEach(function(ov) {
-                  if (ov.returnType.className!=='java.lang.String') return;
-                  ov.implementation=function() {
-                    const args=Array.prototype.slice.call(arguments);
-                    const start=Date.now();
-                    let request={};
-                    for (const a of args) {
-                      if (a===null) continue;
-                      try {
-                        const o=JSON.parse(String(a));
-                        if (o && typeof o==='object') {
-                          for (const k of ['locations','costing','costing_options','alternates','date_time','units','shape_format','directions_options','encoded_polyline','shape_match','filters']) if(k in o) request[k]=o[k];
-                        }
-                      } catch (_) {}
-                    }
-                    const result=ov.call(this,...args);
-                    let response=null;
-                    try { response=JSON.parse(String(result)); } catch (_) {}
-                    send({kind:/^traceAttributes/i.test(n)?'valhalla_trace':'valhalla_route',method:n,wall_ms:Date.now()-start,request:request,response:response});
-                    return result;
-                  };
-                  hooked.push(n+'('+ov.argumentTypes.map(t=>t.className).join(',')+')');
-                });
-              });
-              send({kind:'valhalla_hook_inventory',methods:hooked});
-            } catch(e) {send({kind:'valhalla_hook_inventory',methods:[],error:String(e)});}
-          });
-          
-          Java.perform(function(){
-            try {
-              const Fare=Java.use('app.organicmaps.Cb6Fare');
-              const names=[...new Set(Fare.class.getDeclaredMethods().map(m=>String(m.getName())).filter(n=>/^inspect/.test(n)))];
-              const hooked=[];
-              names.forEach(n=>Fare[n].overloads.forEach(ov=>{
-                if(!ov.returnType.className.endsWith('$Audit')||ov.argumentTypes[0]?.className!=='org.json.JSONArray')return;
-                hooked.push(n);
-                ov.implementation=function(){
-                  const args=Array.prototype.slice.call(arguments);
-                  const result=ov.call(this,...args);
-                  try {
-                    const ids=[];const arr=args[0];
-                    for(let i=0;i<arr.length();i++)ids.push(String(arr.getJSONObject(i).getLong('id')));
-                    const counts={};const allowed=['express','access','ordinary','unknown','paid'];
-                    const fs=result.getClass().getDeclaredFields();
-                    for(const f of fs){const key=String(f.getName());if(allowed.indexOf(key)>=0){f.setAccessible(true);counts[key]=Number(f.getInt(result));}}
-                    send({kind:'fare_audit',method:n,edge_ids:ids,counts:counts});
-                  } catch(e){send({kind:'fare_audit',method:n,error:String(e)});}
-                  return result;
-                };
-              }));
-              send({kind:'fare_hook_inventory',methods:hooked});
-            } catch(e){send({kind:'fare_hook_inventory',methods:[],error:String(e)});}
-          });
           JS
-          cat > retrace.js <<'JS'
-          rpc.exports = {
-            trace: function(config, request) {
-              return new Promise(function(resolve,reject) {
-                Java.perform(function() {
-                  let actor = null;
-                  try {
-                    actor = Java.use('com.valhalla.valhalla.Valhalla').$new(config);
-                    resolve(String(actor.traceAttributesRaw(request)));
-                  } catch(e) { reject(String(e)); }
-                  finally { if(actor !== null) actor.close(); }
-                });
-              });
-            }
-          };
-          JS
-          cat > eta.py <<'PY'
-          import json, pathlib, subprocess, sys, math, re, xml.etree.ElementTree as E
-          import frida
-          P=pathlib.Path
-          ev=P("evidence")
-          report={"step":"86","scope":"Step86 APK emulator ETA diagnostic; no changes to product APK or fare policy","status":"PARTIAL","apk_sha256":ev.joinpath("apk-sha256.txt").read_text().split()[0],"routes":[],"errors":[],"missing":[]}
-          def readlines(p):
-              return [json.loads(x) for x in p.read_text().splitlines() if x.strip()] if p.exists() else []
-          def adb(*args):
-              return subprocess.check_output(["adb",*args],timeout=45).decode().strip()
-          def fields(obj,keys,prefix=""):
-              found=[]
-              if isinstance(obj,dict):
-                  for k,v in obj.items():
-                      path=prefix+"/"+k
-                      if k in keys and isinstance(v,(float,int)): found.append({"path":path,"value":v})
-                      elif isinstance(v,(dict,list)): found+=fields(v,keys,path)
-              elif isinstance(obj,list):
-                  for i,v in enumerate(obj): found+=fields(v,keys,prefix+"/"+str(i))
-              return found
-          session=None
-          try:
-              events=[v for v in readlines(ev/"jni-packets.jsonl") if v.get("kind")=="cb6_import" and v.get("accepted") is True]
-              report["accepted_events"]=len(events)
-              if not events: raise ValueError("No accepted JNI route import")
-              last=events[-1]
-              packets=[(i,p) for i,p in enumerate(last["packets"]) if p]
-              if len(packets)!=4: raise ValueError("Expected four nonempty route packets; got "+str(len(packets)))
-              cats={i:int(p.splitlines()[1].split()[2]) for i,p in packets}
-              if sorted(cats.values())!=[0,0,1,3]: raise ValueError("Route category mismatch "+str(cats))
-              if len({p.splitlines()[0] for _,p in packets})!=4: raise ValueError("Duplicate route geometry")
-              if last["mode"]==4 or cats.get(last["pick"]) not in (0,1): raise ValueError("Paid/invalid initial recommendation")
-              report["four_route_import"]={"status":"PASS","categories":cats,"initial_selected":last["pick"],"initial_mode":last["mode"]}
-              events=[last]
-              raw=readlines(ev/"valhalla.jsonl")
-              responses=[v for v in raw if v.get("kind")=="valhalla_route" and isinstance(v.get("response"),dict)]
-              report["raw_hook_inventory"]=[v for v in raw if v.get("kind")=="valhalla_hook_inventory"]
-              report["raw_route_responses"]=len(responses)
-              report["raw_time_fields"]=[{"method":v["method"],"request_costing":v.get("request",{}).get("costing"),"wall_ms":v["wall_ms"],"fields":fields(v["response"],{"time","time_unweighted","elapsed_time","transition_time","cost"})} for v in responses]
-              if not responses: report["missing"].append("Raw route JSON unavailable")
-              if not any(any(f["path"].endswith("/time_unweighted") for f in v["fields"]) for v in report["raw_time_fields"]): report["missing"].append("Raw time_unweighted unavailable")
-              report["ui_text"]=[n.get("text") or n.get("content-desc") for n in E.parse(ev/"routes.xml").iter("node") if n.get("text") or n.get("content-desc")]
-              report["ui_four_route_labels"]={label:any(label in txt for txt in report["ui_text"]) for label in ("無料高速道路優先","一般道路①","一般道路②","有料高速")}
-              if not all(report["ui_four_route_labels"].values()): report["errors"].append("Missing four route UI labels")
-              root="/data/user/0/jp.cb6.navi/files/cb6-vh-50466133612"
-              report["graph_id"]=adb("shell","cat",root+"/graph.id")
-              if report["graph_id"]!="50466133612": raise ValueError("Unexpected runtime graph identity")
-              pid=int(adb("shell","pidof","jp.cb6.navi").split()[0])
-              traces=[v for v in raw if v.get("kind")=="valhalla_trace" and isinstance(v.get("response"),dict)]
-              audits=[v for v in raw if v.get("kind")=="fare_audit"]
-              report["trace_calls_observed"]=len(traces)
-              report["fare_hook_inventory"]=[v for v in raw if v.get("kind")=="fare_hook_inventory"]
-              for j,event in enumerate(events):
-                  for i,packet in enumerate(event["packets"]):
-                      if not packet: continue
-                      route={"event":j,"index":i,"selected":i==event["pick"],"mode":event["mode"]}
-                      report["routes"].append(route)
-                      try:
-                          lines=packet.splitlines()
-                          shape=lines[0]
-                          metres,millis,category=map(int,lines[1].split())
-                          if metres<=0 or millis<=0 or category not in range(4): raise ValueError("Invalid packet metrics/category")
-                          route.update(metres=metres,milliseconds=millis,seconds=millis/1000,category=category,mean_kph=round(metres*3600/millis,3),display_minutes=math.floor(millis/60000+0.5))
-                          # Observe the existing product's real trace call, no extra Actor or retrace.
-                          exact=[v["response"] for v in traces if v.get("request",{}).get("encoded_polyline")==shape and v.get("request",{}).get("shape_match")=="edge_walk"]
-                          if not exact: raise ValueError("No exact observed edge_walk for JNI geometry")
-                          result=exact[-1]
-                          out=ev/f"trace-{j}-{i}.json"
-                          out.write_text(json.dumps(result,ensure_ascii=False))
-                          edges=result.get("edges",[])
-                          if not edges or result.get("alternate_paths"): raise ValueError("No unique edge_walk")
-                          route["edge_count"]=len(edges)
-                          route["raw_toll_flag_count"]=sum(e.get("toll") is True for e in edges)
-                          route["raw_toll_flag_scope"]="OSM/Valhalla flags only, not independent official fare verdict"
-                          edge_ids=[str(e.get("id")) for e in edges]
-                          matched=[a for a in audits if a.get("edge_ids")==edge_ids and set(a.get("counts",{}))=={"express","access","ordinary","unknown","paid"}]
-                          def valid(a):
-                              c=a["counts"]
-                              return c["unknown"]==0 and ((category==3 and c["paid"]>0) or (category!=3 and c["paid"]==0 and (category!=1 or c["express"]>0)))
-                          verdict=next((a for a in reversed(matched) if valid(a)),None)
-                          if verdict: route["runtime_fare_audit"]={"method":verdict["method"],"counts":verdict["counts"],"status":"PASS"}
-                          else:
-                              route["runtime_fare_audit"]={"status":"NOT_PROVEN","matched_verdicts":[a["counts"] for a in matched]}
-                              report["missing"].append(f"Route {j}/{i}: exact runtime fare verdict unavailable")
-                          route["directed_edge_ids_complete"]=all(type(e.get("id")) is int and e["id"]>0 for e in edges)
-                          route["edges_with_speed"]=sum(type(e.get("speed")) in (float,int) for e in edges)
-                          route["edges_with_length"]=sum(type(e.get("length")) in (float,int) for e in edges)
-                          times=fields(result,{"elapsed_time","transition_time","time_unweighted"})
-                          route["trace_time_field_count"]={k:sum(f["path"].endswith("/"+k) for f in times) for k in ("elapsed_time","transition_time","time_unweighted")}
-                          route["trace_file"]=out.name
-                          if not route["directed_edge_ids_complete"]: report["missing"].append(f"Route {j}/{i}: incomplete directed IDs")
-                          if not route["trace_time_field_count"]["transition_time"]: report["missing"].append(f"Route {j}/{i}: transition_time unavailable")
-                          if not route["trace_time_field_count"]["elapsed_time"]: report["missing"].append(f"Route {j}/{i}: elapsed_time unavailable")
-                          if route["edges_with_speed"]!=len(edges): report["missing"].append(f"Route {j}/{i}: edge speed unavailable")
-                      except Exception as e: report["errors"].append(f"Route {j}/{i}: {e}")
-              if not report["routes"]: raise ValueError("No usable JNI packets")
-              if not any(r.get("category")==3 for r in report["routes"]): report["missing"].append("Paid candidate absent; comparison incomplete")
-              if len(report["routes"])!=4 or not all(r.get("directed_edge_ids_complete") for r in report["routes"]):
-                  report["errors"].append("Four complete directed edge walks required")
-              report["status"]="CAPTURED" if not report["errors"] and not report["missing"] else "PARTIAL"
-          except Exception as e:
-              report["errors"].append(str(e))
-          finally:
-              if session is not None: session.detach()
-              ev.joinpath("eta-report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2))
-              print("ETA_DIAGNOSTIC_SUMMARY "+json.dumps({k:v for k,v in report.items() if k not in ("raw_time_fields","ui_text")},ensure_ascii=False))
-          sys.exit(1 if report["errors"] else 0)
-          
+          cat > capture.py <<'PY'
+          import argparse, json, pathlib, threading, time, frida
+          p=argparse.ArgumentParser(); p.add_argument('--pid',type=int,required=True); p.add_argument('--output',default='evidence/jni-packets.jsonl'); a=p.parse_args()
+          out=pathlib.Path(a.output); out.parent.mkdir(parents=True,exist_ok=True)
+          ready=threading.Event(); stopped=threading.Event(); lock=threading.Lock()
+          def receive(msg,data):
+              if msg['type']=='error':
+                  print(msg,flush=True); stopped.set(); return
+              v=msg.get('payload',{})
+              if v.get('kind')=='ready': ready.set(); return
+              if v.get('kind')=='view_tree':
+                  path=out.parent/'view-tree.json'
+                  tmp=path.with_suffix('.tmp')
+                  tmp.write_text(json.dumps({'received':time.monotonic(),'nodes':v['nodes']},ensure_ascii=False)); tmp.replace(path)
+                  return
+              if v.get('kind')=='view_tree_error':
+                  (out.parent/'view-tree-error.txt').write_text(v['error'])
+                  return
+              if v.get('kind') in ('cb6_import','cb6_select','cb6_panel'):
+                  with lock, out.open('a',encoding='utf-8') as f: f.write(json.dumps(v,ensure_ascii=False)+'\n')
+          d=frida.get_usb_device(timeout=15); session=d.attach(a.pid); session.on('detached',lambda *x: stopped.set())
+          script=session.create_script(pathlib.Path(__file__).with_name('capture.js').read_text()); script.on('message',receive); script.load()
+          if not ready.wait(20): raise RuntimeError('JNI hook not ready')
+          print('JNI_HOOK_READY',flush=True)
+          try: stopped.wait()
+          except KeyboardInterrupt: pass
+          finally: session.detach()
           PY
-          python3 -m py_compile capture.py eta.py facility.py
+          python3 -m py_compile capture.py
           node --check capture.js
-          node --check retrace.js
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -412,45 +234,115 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Prepare inherited device diagnostic
         run: |
-          cat > manual86.py <<'MANUAL86'
-          import json,pathlib,re,subprocess,time,xml.etree.ElementTree as ET
-          e=pathlib.Path('evidence')
-          def adb(*a):return subprocess.check_output(['adb',*a],timeout=45)
-          def events():
-              p=e/'selection.jsonl'
-              if not p.exists():return []
-              return [json.loads(x) for x in p.read_text().splitlines() if x.strip()]
+          cat > live_ui.py <<'LIVE_EOF'
+          import json,pathlib,subprocess as s,time,xml.etree.ElementTree as E
+          OUT=pathlib.Path("evidence")
+          def dump(path):
+              path=pathlib.Path(path)
+              started=time.monotonic()
+              # Fresh UI tree from actual visible Android View instances, independent of
+              # Accessibility waitForIdle and the stale /sdcard/window.xml.
+              for i in range(30):
+                  try:
+                      p=json.loads((OUT/"view-tree.json").read_text())
+                      if p["received"]>=started and p["nodes"]:
+                          root=E.Element("hierarchy",{"source":"live_android_view_tree"})
+                          for attrs in p["nodes"]: E.SubElement(root,"node",{k:str(v) for k,v in attrs.items()})
+                          E.ElementTree(root).write(path,encoding="utf-8",xml_declaration=True)
+                          return list(E.parse(path).iter("node"))
+                  except (OSError,ValueError,KeyError):pass
+                  time.sleep(.25)
+              # Fallback to fresh UIAutomator only if its output file is actually created.
+              s.run(["adb","shell","rm","-f","/sdcard/window.xml"],check=True)
+              s.run(["adb","shell","uiautomator","dump","--compressed","/sdcard/window.xml"],check=True,timeout=25)
+              s.run(["adb","pull","/sdcard/window.xml",str(path)],check=True)
+              return list(E.parse(path).iter("node"))
+          LIVE_EOF
+          python3 -m py_compile live_ui.py
+          cat > step75_ui.py <<'CB6_EOF'
+          import json,pathlib,subprocess as sp,time,re,xml.etree.ElementTree as E
+          from live_ui import dump
+          out=pathlib.Path("evidence")
+          def adb(*a):return sp.check_output(["adb",*a])
           def snap(name):
-              adb('shell','rm','-f','/sdcard/window.xml')
-              adb('shell','uiautomator','dump','/sdcard/window.xml')
-              adb('pull','/sdcard/window.xml',str(e/(name+'.xml')))
-              (e/(name+'.png')).write_bytes(adb('exec-out','screencap','-p'))
-              return list(ET.parse(e/(name+'.xml')).iter('node'))
-          report={'status':'FAIL','policy':4,'limits':['JNI selection and four-route import only; independent fare edge classification, map stroke and ETA accuracy require final audit']}
-          try:
-              d=json.loads((e/'eta-report.json').read_text())
-              assert d['four_route_import']['status']=='PASS' and all(d.get('ui_four_route_labels',{}).values())
-              assert any(x.get('kind')=='selection_hook' and x.get('methods') for x in events()),'native selection hook missing'
-              nodes=snap('before-paid')
-              candidates=[n for n in nodes if n.get('package')=='jp.cb6.navi' and n.get('enabled')=='true' and re.search(r'有料高速|paid (highway|expressway)',n.get('text','')+' '+n.get('content-desc',''),re.I)]
-              assert candidates,'paid route button missing'
-              n=next((n for n in candidates if n.get('clickable')=='true'),candidates[0])
-              bounds=list(map(int,re.findall(r'\d+',n.get('bounds',''))));assert len(bounds)==4
-              before=len(events())
-              adb('shell','input','tap',str((bounds[0]+bounds[2])//2),str((bounds[1]+bounds[3])//2))
-              ok=None
-              for _ in range(30):
-                  ok=next((x for x in events()[before:] if x.get('kind')=='cb6_select' and x.get('accepted') is True and x.get('policy')==4),None)
-                  if ok:break
-                  time.sleep(1)
-              assert ok,'No accepted paid manual JNI selection'
-              assert d['four_route_import']['categories'].get(str(ok['index']))==3,'Selected index not paid category'
-              snap('after-paid')
-              report.update(status='PASS',selection=ok)
-          finally:
-              (e/'manual86.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
-          MANUAL86
-          python3 -m py_compile manual86.py
+              dump(out/(name+".xml"))
+              (out/(name+".png")).write_bytes(adb("exec-out","screencap","-p"))
+              return list(E.parse(out/(name+".xml")).iter("node"))
+          def events():
+              p=out/"jni-packets.jsonl"
+              if not p.exists():return []
+              rows=[]
+              for line in p.read_text().splitlines():
+                  try:rows.append(json.loads(line))
+                  except json.JSONDecodeError:continue
+              return rows
+          def names(nodes):return [n for n in nodes if n.get("class")=="android.widget.Button" and any(k in n.get("text","") for k in ("推奨ルート","無料高速道路優先","一般道路①","一般道路②","有料高速（手動選択）"))]
+          labels={0:"推奨ルート",1:"無料高速道路優先",2:"一般道路①",3:"一般道路②",4:"有料高速（手動選択）"}
+          colors={1:"ff14965a",2:"ff1e73eb",3:"ffe98218",4:"ff9333ea"}
+          for trial in range(24):
+              buttons=names(snap("selection-before"))
+              imports=[e for e in events() if e.get("kind")=="cb6_import" and e.get("accepted")]
+              if buttons and imports:break
+              time.sleep(5)
+          else:raise AssertionError("new APK no visible choices or JNI import")
+          e=imports[-1];packets=[p for p in e["packets"] if p]
+          roles=[];ordinary=0
+          for pkt in packets:
+              c=int(pkt.splitlines()[1].split()[2]);role=4 if c==3 else 1 if c==1 else 2+ordinary
+              if c not in (1,3):ordinary+=1
+              roles.append(role)
+          assert len(set(roles))==len(roles) and roles[0]!=4
+          expected={labels[0]:colors[roles[0]],**{labels[r]:colors[r] for r in roles}}
+          panels=[x for x in events() if x.get("kind")=="cb6_panel"]
+          assert panels,"actual Android panel capture missing"
+          def check_panel(panel,selected):
+              found={}
+              for b in panel["rows"]:
+                  name=next((k for k in expected if k in b["text"]),None)
+                  assert name and b["enabled"] and b["color"]==expected[name],b
+                  found[name]=b
+              assert set(found)==set(expected),found
+              assert sum(x["text"].startswith("●") for x in found.values())==1
+              assert found[labels[selected]]["text"].startswith("●")
+          check_panel(panels[-1],e["mode"])
+          assert e["mode"]==0 and roles[e["pick"]]!=4 and 4 in roles,"paid candidate required, recommendation non-paid"
+          target=4
+          b=next(b for b in buttons if labels[target] in b.get("text",""))
+          x1,y1,x2,y2=map(int,re.findall(r"\d+",b.get("bounds","")))
+          before=len(events());adb("shell","input","tap",str((x1+x2)//2),str((y1+y2)//2))
+          for i in range(24):
+              snap("selection-after")
+              new=events()[before:]
+              selections=[v for v in new if v.get("kind")=="cb6_select" and v.get("select") and v.get("policy")==target and v.get("accepted")]
+              panels=[v for v in new if v.get("kind")=="cb6_panel"]
+              if selections and panels:
+                  check_panel(panels[-1],target);break
+              time.sleep(3)
+          else:raise AssertionError("native manual selection not confirmed")
+          (out/"selection-event.json").write_text(json.dumps({"accepted_selection":selections[-1],"actual_panel":panels[-1]},ensure_ascii=False,indent=2))
+          (out/"selection-result.json").write_text(json.dumps({"status":"PASS","available_roles":roles,"manual_policy":target,"jni_accepted":True,"android_button_colors":"PASS","map_screenshots":"CAPTURED_NOT_MEASURED","replan_device":"NOT_RUN","paid_manual":"PASS"},indent=2))
+          print("STEP86_ACTUAL_ANDROID_PAID_SELECTION_PASS")
+          
+          # Count map-only purple pixels in identical viewport, excluding controls.
+          from PIL import Image
+          def bounds(n):return list(map(int,re.findall(r"\d+",n.get("bounds",""))))
+          a=list(E.parse(out/"selection-before.xml").iter("node"))
+          b=list(E.parse(out/"selection-after.xml").iter("node"))
+          top=max(bounds(n)[3] for nodes in (a,b) for n in names(nodes))
+          bottom=min(bounds(n)[1] for nodes in (a,b) for n in nodes if n.get("resource-id")=="jp.cb6.navi:id/start")
+          im1=Image.open(out/"selection-before.png").convert("RGB")
+          im2=Image.open(out/"selection-after.png").convert("RGB")
+          assert im1.size==im2.size and top+5<bottom
+          roi=(8,top+3,im1.width-8,bottom-3)
+          def purple(im):return sum(1 for r,g,b in im.crop(roi).getdata() if abs(r-147)<=3 and abs(g-51)<=3 and abs(b-234)<=3)
+          before,after=purple(im1),purple(im2)
+          result={"roi":roi,"before_purple_pixels":before,"after_purple_pixels":after,"purple_map_visible":after>=20,"selected_width_corroboration":after>before}
+          (out/"purple-map-evidence.json").write_text(json.dumps(result,indent=2))
+          assert before>=10 and after>=20 and after>before,"purple map line visibility/width not established"
+          print("STEP86_PURPLE_MAP_PIXEL_PASS",result)
+          CB6_EOF
+          python3 -c "import PIL" || python3 -m pip install Pillow
+          python3 -m py_compile step75_ui.py
           cat > cb6-diagnostic.sh <<'CB6_DIAGNOSTIC_EOF'
           set -e
           adb root
@@ -586,14 +478,11 @@ jobs:
           adb exec-out screencap -p > evidence/routes.png
           adb logcat -d -s AndroidRuntime valhalla > evidence/logcat.txt
           test -s evidence/jni-packets.jsonl
-          eta_rc=0; hook-env/bin/python eta.py || eta_rc=$?
-          manual_rc=0; python3 manual86.py || manual_rc=$?
-          printf "eta=%s manual=%s\\n" "$eta_rc" "$manual_rc" > evidence/result-exits.txt
-          test "$eta_rc" = 0 && test "$manual_rc" = 0 || exit 1
-          echo 'Step86 four-route JNI evidence and manual selection saved' 
+          python3 step75_ui.py
+          echo 'Step86 missing paid manual selection and map pixels captured'
           CB6_DIAGNOSTIC_EOF
           bash -n cb6-diagnostic.sh
-      - name: Run Step86 new APK four-route device test
+      - name: Run Step86 remaining manual selection verification
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 34
@@ -606,7 +495,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: CB6_STEP86_FINAL_DEVICE_EVIDENCE
+          name: CB6_STEP86_MANUAL_ONLY_EVIDENCE
           path: |
             evidence/apk-sha256.txt
             evidence/identity.json
@@ -615,12 +504,10 @@ jobs:
             evidence/boot-completed.txt
             evidence/diagnostic-exit.txt
             evidence/stage.txt
-            evidence/eta-report.json
-            evidence/manual86.json
-            evidence/routes.png
-            evidence/before-paid.png
-            evidence/after-paid.png
-            evidence/selection.jsonl
-            evidence/result-exits.txt
+            evidence/selection-result.json
+            evidence/selection-event.json
+            evidence/purple-map-evidence.json
+            evidence/selection-before.png
+            evidence/selection-after.png
           if-no-files-found: error
           retention-days: 7
