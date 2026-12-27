@@ -1,0 +1,437 @@
+name: CB6 Step81N isolated product runtime limited verification
+'on':
+  push:
+    branches:
+    - cb6-step81n-runtime-isolated-20261227
+    paths:
+    - .github/workflows/cb6-step81n-runtime.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  limited:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+    - name: Materialize Step81N source and test scripts
+      run: "set -euo pipefail\nmkdir -p evidence\ncat > Cb6EtaCache.cpp <<'CB6_EOF'\n#include \"cb6_eta_speed_policy.hpp\"\
+        \n#include <jni.h>\n#include <cstdint>\n#include <cstring>\n#include <vector>\n#include <unordered_set>\n#include\
+        \ <stdexcept>\n#include <string>\nnamespace {\nusing U=uint64_t;\ntemplate<class T>T get(const std::vector<unsigned\
+        \ char>& a,size_t i){\n if(i>a.size()||sizeof(T)>a.size()-i)throw std::runtime_error(\"tile bounds\");\n T v;std::memcpy(&v,a.data()+i,sizeof\
+        \ v);return v;\n}\nvoid correct(std::vector<unsigned char>& b,const std::unordered_set<U>& guarded){\n if(b.size()<272||std::string(reinterpret_cast<char\
+        \ const*>(&b[16]),15)!=\"3.9.3-266e7d5da\")throw std::runtime_error(\"tile revision\");\n U tile=get<U>(b,0)&((1ULL<<46)-1),counts=get<U>(b,40),n=(counts>>21)&((1<<21)-1);\n\
+        \ U start=272+32*(counts&((1<<21)-1))+8*(get<uint32_t>(b,48)&((1<<22)-1));\n U info=get<uint32_t>(b,104),endinfo=get<uint32_t>(b,108);\n\
+        \ if(start+48*n>info||info>endinfo||endinfo>b.size())throw std::runtime_error(\"tile layout\");\n for(U i=0;i<n;i++){\n\
+        \  U pos=start+48*i,w1=get<U>(b,pos+8),w2=get<U>(b,pos+16),w3=get<U>(b,pos+24),w5=get<U>(b,pos+40);\n  U eid=tile|(i<<25);int\
+        \ old=w2&255;\n  if(guarded.count(eid)||((w2>>54)&7)!=1||((w2>>40)&63)!=0||((w2>>60)&1)||((w5>>63)&1)||((w5>>60)&1)||old<1||old>250)continue;\n\
+        \  U off=info+(w1&((1ULL<<25)-1))+(((w3>>61)&1)<<25);\n  if(off+12>endinfo)throw std::runtime_error(\"edge info\"\
+        );\n  int limit=b[off+6];if(limit==0)limit=-1;\n  cb6::eta::Edge e{int((w2>>54)&7),int((w2>>40)&63),int((w5>>61)&1),old,old,limit,\n\
+        \     false,bool((w2>>60)&1),bool((w5>>63)&1),bool((w5>>60)&1),bool(((w2>>8)&65535)||((w2>>63)&1))};\n  auto d=cb6::eta::EffectiveSpeed(e,60);\n\
+        \  if(d.speed!=old){if(d.speed>old||d.speed<1)throw std::runtime_error(\"speed decision\");b[pos+16]=static_cast<unsigned\
+        \ char>(d.speed);}\n }\n}\nvoid fail(JNIEnv* e,const char* msg){if(!e->ExceptionCheck()){jclass c=e->FindClass(\"\
+        java/io/IOException\");if(c)e->ThrowNew(c,msg);}}\n}\nextern \"C\" JNIEXPORT jbyteArray JNICALL Java_app_organicmaps_Cb6EtaCache_nativeCorrectTile(JNIEnv*\
+        \ e,jclass,jbyteArray tile,jlongArray ids){\n if(!tile||!ids){fail(e,\"null tile/guard\");return nullptr;}\n try{\n\
+        \  jsize length=e->GetArrayLength(tile),count=e->GetArrayLength(ids);\n  if(length<272||length>64*1024*1024||count!=4472)throw\
+        \ std::runtime_error(\"tile/guards size\");\n  std::vector<unsigned char>b(static_cast<size_t>(length));std::vector<jlong>\
+        \ a(static_cast<size_t>(count));\n  e->GetByteArrayRegion(tile,0,length,reinterpret_cast<jbyte*>(b.data()));e->GetLongArrayRegion(ids,0,count,a.data());\n\
+        \  if(e->ExceptionCheck())return nullptr;\n  std::unordered_set<U> guarded;for(jlong x:a){if(x<=0||!guarded.insert(static_cast<U>(x)).second)throw\
+        \ std::runtime_error(\"invalid guard set\");}\n  correct(b,guarded);\n  jbyteArray out=e->NewByteArray(length);if(!out)return\
+        \ nullptr;\n  e->SetByteArrayRegion(out,0,length,reinterpret_cast<jbyte*>(b.data()));\n  return e->ExceptionCheck()?nullptr:out;\n\
+        \ }catch(std::exception const& ex){fail(e,ex.what());return nullptr;}catch(...){fail(e,\"native speed cache error\"\
+        );return nullptr;}\n}\nCB6_EOF\ncat > cb6_eta_speed_policy.hpp <<'CB6_EOF'\n#pragma once\n#include <algorithm>\n#include\
+        \ <stdexcept>\nnamespace cb6::eta {\nstruct Edge {\n  int road_class, use, speed_type, graph_speed, observed_speed,\
+        \ limit;\n  bool fare_protected, toll, link, shortcut, has_flow;\n};\nstruct Decision { int speed; const char* reason;\
+        \ };\ninline Decision EffectiveSpeed(const Edge& e, int candidate_cap) {\n  if (candidate_cap < 1 || candidate_cap\
+        \ > 250 ||\n      e.observed_speed < 1 || e.observed_speed > 250)\n    throw std::invalid_argument(\"invalid speed\
+        \ or cap\");\n  const int old = e.observed_speed;\n  if (e.fare_protected) return {old,\"fare_protected\"};\n  if\
+        \ (e.road_class != 1 || e.use != 0 || e.toll || e.link || e.shortcut)\n    return {old,\"outside_target\"};\n  if\
+        \ (e.has_flow || e.graph_speed != old) return {old,\"flow_or_runtime_override\"};\n  // Trace's explicit speed limit\
+        \ is metadata, not an observed traffic speed.\n  // -1 denotes absence; other unknown/special values are not assumed\
+        \ to be limits.\n  if (e.limit != -1) {\n    if (e.limit >= 1 && e.limit <= 250)\n      return {std::min(old,e.limit),\
+        \ old > e.limit ? \"explicit_limit_cap\" : \"explicit_limit_preserved\"};\n    return {old,\"limit_unknown_or_special\"\
+        };\n  }\n  if (e.speed_type != 1) return {old,\"tagged_or_unverified_source\"};\n  return {std::min(old,candidate_cap),\
+        \ old > candidate_cap ? \"classified_trunk_cap\" : \"already_below_cap\"};\n}\n}\nCB6_EOF\ncat > Cb6EtaCache.java\
+        \ <<'CB6_EOF'\npackage app.organicmaps;\n\nimport java.io.*;\nimport java.nio.charset.StandardCharsets;\nimport java.nio.file.*;\n\
+        import java.nio.file.attribute.BasicFileAttributes;\nimport java.nio.channels.FileChannel;\nimport java.nio.channels.FileLock;\n\
+        import java.security.MessageDigest;\nimport java.util.*;\nimport org.json.*;\n\nfinal class Cb6EtaCache {\n  static\
+        \ final String VERSION=\"cb6-eta60-50466133612-v1\";\n  static final String ORIGINAL=\"536f103d442544ecc46e9888130446689c019adf075ddad9ae106d07c144f66f\"\
+        ;\n  static final String FARE=\"dfd8d14d2ca9d26292a9c6c04b28f4c2c23947e1c916ac3486296cceef5327ea\";\n  static final\
+        \ String GUARDS=\"d6cf9adbfcbb3e87ed58eae4bc078b42d9b0f4e8c3f4408eb0673959a5b1617f\";\n  static final String CORRECTED=\"\
+        070da8e829b2712f7e200d11f5b2889ed2c0ee4134bbea07210cb1f68b19dc28\";\n  static final int TILES=414;\n  static {System.loadLibrary(\"\
+        organicmaps\");}\n  private static native byte[] nativeCorrectTile(byte[] tile,long[] guards)throws IOException;\n\
+        \  private static Path verified;\n  private static Map<Path,String> stamps=Collections.emptyMap();\n  static String\
+        \ digest(byte[] bytes)throws Exception {\n    return String.format(Locale.ROOT,\"%064x\",new java.math.BigInteger(1,MessageDigest.getInstance(\"\
+        SHA-256\").digest(bytes)));\n  }\n  private static String digest(String text)throws Exception {return digest(text.getBytes(StandardCharsets.UTF_8));}\n\
+        \  static long[] protectedIds(File dir)throws Exception {\n    Cb6Fare fare=new Cb6Fare(new JSONObject(Cb6Runtime.readFarePolicy(dir)));\n\
+        \    TreeSet<Long> ids=new TreeSet<>(fare.speedProtectedIds());\n    Cb6Engine.addSpeedProtectedGuards(ids);\n   \
+        \ StringBuilder b=new StringBuilder();long[] out=new long[ids.size()];int i=0;\n    for(long id:ids){b.append(id).append('\\\
+        n');out[i++]=id;}\n    if(out.length!=4472||!GUARDS.equals(digest(b.toString())))throw new IOException(\"Speed protection\
+        \ set changed\");\n    return out;\n  }\n  private static SortedMap<String,String> originalTiles(File dir)throws Exception{\n\
+        \    Path root=dir.toPath();if(!ORIGINAL.equals(Cb6Runtime.hash(root.resolve(\"SHA256SUMS\").toFile())))throw new\
+        \ IOException(\"Original manifest mismatch\");\n    if(!Long.toString(Cb6Fare.GRAPH).equals(Cb6Engine.read(dir,\"\
+        graph.id\").trim()))throw new IOException(\"Graph mismatch\");\n    SortedMap<String,String> result=new TreeMap<>();\n\
+        \    for(String row:Files.readAllLines(root.resolve(\"SHA256SUMS\"))){\n      String name=row.substring(66);if(!name.startsWith(\"\
+        tiles/\")||!name.endsWith(\".gph\"))continue;\n      if(!name.matches(\"tiles/[0-2]/(?:[0-9]{3}/)+[0-9]{3}\\\\.gph\"\
+        )||result.put(name,row.substring(0,64))!=null)throw new IOException(\"Tile manifest path\");\n    }\n    if(result.size()!=TILES)throw\
+        \ new IOException(\"Tile manifest count\");\n    return result;\n  }\n  private static void safeDirectory(Path p)throws\
+        \ IOException{\n    if(!Files.isDirectory(p,LinkOption.NOFOLLOW_LINKS)||Files.isSymbolicLink(p))throw new IOException(\"\
+        Unsafe cache directory\");\n  }\n  private static void safeFile(Path base,Path p)throws IOException {\n    if(!p.normalize().startsWith(base)||Files.isSymbolicLink(p)||!Files.isRegularFile(p,LinkOption.NOFOLLOW_LINKS))throw\
+        \ new IOException(\"Unsafe cache file\");\n    for(Path x=p.getParent();x!=null&&!x.equals(base);x=x.getParent())safeDirectory(x);\n\
+        \  }\n  private static void removeStage(Path stage)throws IOException{\n    if(!Files.exists(stage,LinkOption.NOFOLLOW_LINKS))return;\n\
+        \    try(java.util.stream.Stream<Path> stream=Files.walk(stage)){\n      Path[] paths=stream.sorted(Comparator.reverseOrder()).toArray(Path[]::new);\n\
+        \      for(Path f:paths)Files.deleteIfExists(f);\n    }\n  }\n  private static Map<Path,String> stamps(Path cache,SortedMap<String,String>\
+        \ source)throws Exception {\n    safeDirectory(cache);Map<Path,String> result=new HashMap<>();\n    ArrayList<Path>\
+        \ paths=new ArrayList<>();paths.add(cache.resolve(\"SHA256SUMS\"));\n    for(String name:source.keySet())paths.add(cache.resolve(name));\n\
+        \    for(Path f:paths){safeFile(cache,f);BasicFileAttributes a=Files.readAttributes(f,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);\n\
+        \      result.put(f,a.size()+\":\"+a.lastModifiedTime().toString()+\":\"+a.fileKey());}\n    return result;\n  }\n\
+        \  static void verifyCache(Path cache,SortedMap<String,String> source)throws Exception{\n    safeDirectory(cache);\
+        \ Path manifest=cache.resolve(\"SHA256SUMS\");safeFile(cache,manifest);\n    if(!CORRECTED.equals(Cb6Runtime.hash(manifest.toFile())))throw\
+        \ new IOException(\"Corrected manifest mismatch\");\n    Set<String> seen=new HashSet<>();\n    for(String row:Files.readAllLines(manifest)){\n\
+        \      String name=\"tiles/\"+row.substring(66);if(!source.containsKey(name)||!seen.add(name))throw new IOException(\"\
+        Unexpected corrected tile\");\n      Path f=cache.resolve(name);safeFile(cache,f);\n      if(!row.substring(0,64).equals(Cb6Runtime.hash(f.toFile())))throw\
+        \ new IOException(\"Corrected tile mismatch\");\n    }\n    if(seen.size()!=TILES)throw new IOException(\"Corrected\
+        \ manifest incomplete\");\n  }\n  static synchronized File prepare(File dir)throws Exception{\n    dir=dir.getCanonicalFile();\n\
+        \    Cb6Runtime.prepare(dir);Cb6Runtime.readFarePolicy(dir);\n    SortedMap<String,String> source=originalTiles(dir);\n\
+        \    Path parent=dir.toPath().getParent();safeDirectory(parent);\n    // Separate immutable derived cache; do not\
+        \ change original graph files or original manifest.\n    Path cache=parent.resolve(VERSION),lock=parent.resolve(VERSION+\"\
+        .lock\");\n    if(Files.isSymbolicLink(lock))throw new IOException(\"Unsafe lock\");\n    try(FileChannel ch=FileChannel.open(lock,StandardOpenOption.CREATE,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS);FileLock\
+        \ ignored=ch.lock()){\n      if(Files.exists(cache,LinkOption.NOFOLLOW_LINKS)){\n        safeDirectory(cache);\n \
+        \       if(cache.equals(verified)&&stamps.equals(stamps(cache,source)))return cache.toFile();\n        try{verifyCache(cache,source);verified=cache;stamps=stamps(cache,source);return\
+        \ cache.toFile();}\n        catch(IOException corrupt){\n          // Quarantine the invalid directory instead of\
+        \ mutating a previously published copy.\n          Path quarantine=parent.resolve(VERSION+\".invalid-\"+UUID.randomUUID());\n\
+        \          Files.move(cache,quarantine,StandardCopyOption.ATOMIC_MOVE);\n          verified=null;stamps=Collections.emptyMap();\n\
+        \        }\n      }\n      long[] ids=protectedIds(dir);\n      Path stage=Files.createTempDirectory(parent,VERSION+\"\
+        .stage-\");\n      try{\n        StringBuilder manifest=new StringBuilder();\n        for(Map.Entry<String,String>\
+        \ row:source.entrySet()){\n          Path original=dir.toPath().resolve(row.getKey());safeFile(dir.toPath(),original);\n\
+        \          byte[] bytes=Files.readAllBytes(original);\n          if(!row.getValue().equals(digest(bytes)))throw new\
+        \ IOException(\"Original tile changed\");\n          byte[] changed=nativeCorrectTile(bytes,ids);\n          if(changed==null||changed.length!=bytes.length)throw\
+        \ new IOException(\"Native cache failed\");\n          Path out=stage.resolve(row.getKey());Files.createDirectories(out.getParent());Files.write(out,changed,StandardOpenOption.CREATE_NEW);\n\
+        \          manifest.append(digest(changed)).append(\"  \").append(row.getKey().substring(6)).append('\\n');\n    \
+        \    }\n        if(!CORRECTED.equals(digest(manifest.toString())))throw new IOException(\"Unexpected derived graph\"\
+        );\n        Files.write(stage.resolve(\"SHA256SUMS\"),manifest.toString().getBytes(StandardCharsets.UTF_8),StandardOpenOption.CREATE_NEW);\n\
+        \        verifyCache(stage,source);\n        Files.move(stage,cache,StandardCopyOption.ATOMIC_MOVE);\n        verified=cache;stamps=stamps(cache,source);\n\
+        \        return cache.toFile();\n      }finally{removeStage(stage);}\n    }\n  }\n  // Existing native runtime config\
+        \ remains the source for every option except tile_dir.\n  static File config(File dir,File cache)throws Exception\
+        \ {\n    JSONObject json=new JSONObject(Cb6Engine.read(dir,\"config.template.json\").replace(\"__CB6_PRIVATE__\",dir.getCanonicalPath()));\n\
+        \    JSONObject mjolnir=json.getJSONObject(\"mjolnir\");\n    mjolnir.put(\"tile_dir\",new File(cache,\"tiles\").getCanonicalPath());mjolnir.remove(\"\
+        tile_extract\");\n    File cfg=new File(cache,\"config.corrected.json\");\n    File tmp=File.createTempFile(\"cfg-\"\
+        ,\".tmp\",cache);\n    try{Files.write(tmp.toPath(),json.toString().getBytes(StandardCharsets.UTF_8));Files.move(tmp.toPath(),cfg.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}\n\
+        \    finally{tmp.delete();}\n    return cfg;\n  }\n}\nCB6_EOF\ncat > Cb6PaidSeed.java <<'CB6_EOF'\npackage app.organicmaps;\n\
+        import java.io.*;\nimport java.nio.charset.StandardCharsets;\nimport java.util.*;\nimport org.json.*;\nfinal class\
+        \ Cb6PaidSeed {\n  private static String canonical(Object v)throws JSONException {\n    if(v instanceof JSONObject){\n\
+        \      JSONObject o=(JSONObject)v;List<String> keys=new ArrayList<>();Iterator<String> i=o.keys();while(i.hasNext())keys.add(i.next());\n\
+        \      Collections.sort(keys);StringBuilder s=new StringBuilder(\"{\");\n      for(String key:keys){if(s.length()>1)s.append(',');s.append(JSONObject.quote(key)).append(':').append(canonical(o.get(key)));}\n\
+        \      return s.append('}').toString();\n    }\n    if(v instanceof JSONArray){\n      JSONArray a=(JSONArray)v;StringBuilder\
+        \ s=new StringBuilder(\"[\");\n      for(int i=0;i<a.length();i++){if(i>0)s.append(',');s.append(canonical(a.get(i)));}\n\
+        \      return s.append(']').toString();\n    }\n    if(v instanceof Number)return JSONObject.numberToString((Number)v);\n\
+        \    if(v instanceof Boolean||v==JSONObject.NULL)return String.valueOf(v);\n    return JSONObject.quote(String.valueOf(v));\n\
+        \  }\n  static String key(long graph,String original,String fare,JSONObject paid)throws Exception {\n    if(paid.getJSONArray(\"\
+        locations\").length()!=2||!paid.has(\"exclude_locations\")||paid.getJSONArray(\"linear_cost_factors\").length()!=0||\n\
+        \       paid.getJSONObject(\"costing_options\").getJSONObject(\"auto\").getDouble(\"use_tolls\")!=1||\n       paid.getJSONObject(\"\
+        costing_options\").getJSONObject(\"auto\").getDouble(\"use_highways\")!=1)\n       throw new IOException(\"Unbound\
+        \ paid profile\");\n    return Cb6EtaCache.digest((graph+\"\\n\"+original+\"\\n\"+fare+\"\\n\"+canonical(paid)).getBytes(StandardCharsets.UTF_8));\n\
+        \  }\n  static String context(File dir,JSONObject paid)throws Exception{\n    String original=Cb6Runtime.hash(new\
+        \ File(dir,\"SHA256SUMS\"));\n    String fare=Cb6EtaCache.digest(Cb6Runtime.readFarePolicy(dir).getBytes(StandardCharsets.UTF_8));\n\
+        \    long graph=Long.parseLong(Cb6Engine.read(dir,\"graph.id\").trim());\n    if(graph!=Cb6Fare.GRAPH||!Cb6EtaCache.ORIGINAL.equals(original)||!Cb6EtaCache.FARE.equals(fare))throw\
+        \ new IOException(\"Paid seed graph/fare mismatch\");\n    // The complete origin/destination, costing, and ordered\
+        \ exclusions are bound.\n    return key(graph,original,fare,paid);\n  }\n}\nCB6_EOF\ncat > integrate.py <<'CB6_EOF'\n\
+        import pathlib,sys,hashlib,re,shutil\nP=pathlib.Path\nroot=P(sys.argv[1]);base=P(sys.argv[2])\nj=root/'android/app/src/main/java/app/organicmaps'\n\
+        c=root/'android/sdk/src/main/cpp/app/organicmaps/sdk'\nc.mkdir(parents=True,exist_ok=True)\ndef replace(s,old,new):\n\
+        \ assert s.count(old)==1,old[:80]\n return s.replace(old,new,1)\ndef hash(p):return hashlib.sha256(p.read_bytes()).hexdigest()\n\
+        expected={'Cb6Engine.java':'9b788be9b0d66658a05624df37e3768015117de9c5f436670879c9042ff2facc','Cb6Fare.java':'aef2a3a80565d20eca10df79bf6c11f8aa2e733e3427ef7d573d319627265b75','Cb6Pending.java':'aec578ab81a0e8f0ad316bc74a022aed9b4808e6688161f6eb068a3ed80b1fd1','Cb6Runtime.java':'6e0ef4ce9c67416a77be9631fe8a4e58b57164d1d2c2b7f5cb95f569849246fb','Cb6ValhallaChoices.java':'b8cc58f139c5440603ad3dea38e5fa51b10abc518bd0a9dd7e36a2b5fa253467'}\n\
+        for n,d in expected.items():assert hash(j/n)==d,n\nf=j/'Cb6Pending.java';s=f.read_text();s=replace(s,'  static boolean\
+        \ has(long id)', '  static void addSpeedProtected(java.util.Set<Long> out){for(long id:pending)out.add(id);}\\n  static\
+        \ boolean has(long id)');f.write_text(s)\nf=j/'Cb6Fare.java';s=f.read_text();s=replace(s,'  static class Audit {','''\
+        \  // Only exposes the existing conservative protection union. No fare decision changes.\n  Set<Long> speedProtectedIds(){\n\
+        \    Set<Long> out=new HashSet<>(paid);out.addAll(free);out.addAll(partial);out.add(GRAPH);\n    for(long[] chain:chains)for(long\
+        \ id:chain)out.add(id);\n    for(long[] chain:E38_CHAINS)for(long id:chain)out.add(id);\n    out.addAll(E38_RAMPS);out.addAll(E38_DENIED);\n\
+        \    for(Proof proof:COMMON_ROWS)out.add(proof.id);\n    for(long[] chain:COMMON_RAMP_CHAINS)for(long id:chain)out.add(id);\n\
+        \    Cb6Pending.addSpeedProtected(out);\n    return out;\n  }\n  static class Audit {''');f.write_text(s)\nf=j/'Cb6Engine.java';s=f.read_text()\n\
+        guard_ids=sorted(set(re.findall(r'\\b([0-9]{8,15})L\\b',s)),key=int)\nassert len(guard_ids)==8\ns=replace(s,'  interface\
+        \ Backend {String call(boolean trace,String request)throws Exception;}','''  interface Backend {String call(boolean\
+        \ trace,String request)throws Exception;}\n  interface Recoster {String call(String request)throws Exception;}\n \
+        \ static void addSpeedProtectedGuards(Set<Long> out){\n    for(long id:new long[]{'''+','.join(x+'L' for x in guard_ids)+'''})out.add(id);\n\
+        \  }''')\ns=replace(s,'  static List<Cb6ValhallaChoices.Route> route(File dir,double a,double b,double c,double d)throws\
+        \ Exception{','''  // The original configuration is used only to obtain a fresh, verified paid seed.\n  private static\
+        \ File originalConfig(File dir)throws Exception{''')\ns=replace(s,'''    try(Valhalla actor=new Valhalla(cfg.getCanonicalPath())){\n\
+        \      return query(dir,a,b,c,d,(trace,s)->trace?actor.traceAttributesRaw(s):actor.routeRaw(s));\n    }\n  }''','''\
+        \    return cfg;\n  }\n  private static final class OriginalActor implements Backend,AutoCloseable {\n    private\
+        \ final File dir;\n    private Valhalla actor;\n    OriginalActor(File dir){this.dir=dir;}\n    public String call(boolean\
+        \ trace,String request)throws Exception{\n      if(actor==null)actor=new Valhalla(originalConfig(dir).getCanonicalPath());\n\
+        \      return trace?actor.traceAttributesRaw(request):actor.routeRaw(request);\n    }\n    public void close()throws\
+        \ Exception{if(actor!=null)actor.close();}\n  }\n  static List<Cb6ValhallaChoices.Route> route(File dir,double a,double\
+        \ b,double c,double d)throws Exception{\n    dir=dir.getCanonicalFile();\n    File corrected=Cb6EtaCache.prepare(dir);\n\
+        \    File cfg=Cb6EtaCache.config(dir,corrected);\n    try(Valhalla actor=new Valhalla(cfg.getCanonicalPath());OriginalActor\
+        \ original=new OriginalActor(dir)){\n      Backend target=(trace,s)->trace?actor.traceAttributesRaw(s):actor.routeRaw(s);\n\
+        \      return query(dir,a,b,c,d,target,original,actor::traceRouteRaw);\n    }\n  }''')\ns=replace(s,'''  static List<Cb6ValhallaChoices.Route>\
+        \ query(File dir,double a,double b,double c,double d,Backend backend)throws Exception{\n    Cb6Fare policy''','''\
+        \  static List<Cb6ValhallaChoices.Route> query(File dir,double a,double b,double c,double d,Backend backend)throws\
+        \ Exception{\n    return query(dir,a,b,c,d,backend,null,null);\n  }\n  static List<Cb6ValhallaChoices.Route> query(File\
+        \ dir,double a,double b,double c,double d,Backend backend,Backend original,Recoster recoster)throws Exception{\n \
+        \   if(!Double.isFinite(a)||!Double.isFinite(b)||!Double.isFinite(c)||!Double.isFinite(d))\n      throw new IOException(\"\
+        Invalid endpoints\");\n    Cb6Fare policy''')\ns=replace(s,'''    supplement(req,policy,backend,accepted);\n    accepted=selectRoles(accepted);''','''\
+        \    supplement(req,policy,backend,accepted);\n    if(original!=null && recoster!=null && selectRoles(accepted).stream().noneMatch(x->x.paid)){\n\
+        \      try{\n        Candidate seed=verifiedPaidFallback(dir,req,policy,original,backend,recoster);\n        if(seed!=null\
+        \ && distinct(seed,accepted))accepted.add(seed);\n      }catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw\
+        \ interrupted;}\n      catch(Exception invalid){if(Thread.currentThread().isInterrupted())throw invalid;\n       \
+        \ android.util.Log.w(\"CB6Valhalla\",\"Certified paid fallback rejected\",invalid);}\n    }\n    accepted=selectRoles(accepted);''')\n\
+        # selectRoles sorts 'all' in-place, harmless but avoid mutating accepted before supplement.\ns=s.replace('selectRoles(accepted).stream().noneMatch','selectRoles(new\
+        \ ArrayList<>(accepted)).stream().noneMatch')\ns=replace(s,'''  private static Candidate auditCandidate(JSONObject\
+        \ trip,Cb6Fare policy,Backend backend)throws Exception{''','''  private static JSONObject paidRequest(JSONObject req)throws\
+        \ JSONException{\n    JSONObject request=new JSONObject(req.toString());\n    request.put(\"linear_cost_factors\"\
+        ,new JSONArray());\n    request.getJSONObject(\"costing_options\").getJSONObject(\"auto\").put(\"use_highways\",1.0).put(\"\
+        use_tolls\",1.0);\n    return request;\n  }\n  // A seed exists only inside this request. No arbitrary OD reuse, persistent\n\
+        \  // trusted route cache, or relaxed exclusion is permitted for this supplement.\n  private static Candidate verifiedPaidFallback(File\
+        \ dir,JSONObject req,Cb6Fare policy,Backend original,Backend target,Recoster recoster)throws Exception{\n    JSONObject\
+        \ paid=paidRequest(req);\n    String key=Cb6PaidSeed.context(dir,paid);\n    JSONObject response=new JSONObject(original.call(false,paid.toString()));\n\
+        \    if(!response.has(\"trip\"))return null;\n    JSONArray alt=response.optJSONArray(\"alternates\");\n    int count=1+(alt==null?0:Math.min(2,alt.length()));\n\
+        \    List<Candidate> seeds=new ArrayList<>();\n    for(int i=0;i<count;i++){\n      try{\n        JSONObject trip=(i==0?response:alt.getJSONObject(i-1)).getJSONObject(\"\
+        trip\");\n        Candidate candidate=auditCandidate(trip,policy,original,true);\n        if(candidate.paid&&candidate.motorway&&distinct(candidate,seeds))seeds.add(candidate);\n\
+        \      }catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw interrupted;}\n      catch(Exception\
+        \ invalid){if(Thread.currentThread().isInterrupted())throw invalid;}\n    }\n    seeds.sort(Comparator.comparingDouble(x->x.seconds));\n\
+        \    Candidate best=null;\n    for(Candidate before:seeds){\n      if(!key.equals(Cb6PaidSeed.context(dir,paidRequest(req))))throw\
+        \ new IOException(\"Paid seed request changed\");\n      JSONObject trace=new JSONObject(paid.toString());\n     \
+        \ trace.remove(\"locations\");trace.remove(\"alternates\");trace.remove(\"linear_cost_factors\");\n      trace.put(\"\
+        shape_match\",\"edge_walk\").put(\"encoded_polyline\",before.shape);\n      try{\n        JSONObject trip=new JSONObject(recoster.call(trace.toString())).getJSONObject(\"\
+        trip\");\n        Candidate after=auditCandidate(trip,policy,target,true);\n        if(after.paid&&after.motorway&&after.shape.equals(before.shape)&&after.ids.equals(before.ids)\n\
+        \            &&key.equals(Cb6PaidSeed.context(dir,paidRequest(req)))&&(best==null||after.seconds<best.seconds))best=after;\n\
+        \      }catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw interrupted;}\n      catch(Exception\
+        \ invalid){if(Thread.currentThread().isInterrupted())throw invalid;}\n    }\n    return best;\n  }\n  private static\
+        \ Candidate auditCandidate(JSONObject trip,Cb6Fare policy,Backend backend)throws Exception{''')\nf.write_text(s)\n\
+        for n in ['Cb6EtaCache.java','Cb6PaidSeed.java']:shutil.copyfile(base/n,j/n)\nfor n in ['Cb6EtaCache.cpp','cb6_eta_speed_policy.hpp']:shutil.copyfile(base/n,c/n)\n\
+        cm=root/'android/sdk/src/main/cpp/CMakeLists.txt'\nif cm.exists():\n t=cm.read_text();anchor='omim_add_library(${PROJECT_NAME}\
+        \ SHARED ${SRC})'\n # This exact Step78 anchor is inherited; fail closed on drift.\n t=replace(t,anchor,anchor+'\\\
+        nif(ANDROID AND PROJECT_NAME STREQUAL \"organicmaps\")\\n  target_sources(${PROJECT_NAME} PRIVATE \"${CMAKE_CURRENT_SOURCE_DIR}/app/organicmaps/sdk/Cb6EtaCache.cpp\"\
+        )\\n  set_source_files_properties(\"${CMAKE_CURRENT_SOURCE_DIR}/app/organicmaps/sdk/Cb6EtaCache.cpp\" PROPERTIES COMPILE_OPTIONS\
+        \ \"-fexceptions\")\\nendif()')\n cm.write_text(t)\nCB6_EOF\ncat > prepare.py <<'CB6_EOF'\nimport hashlib,json,pathlib,re,sys,zipfile,shutil,struct\n\
+        P=pathlib.Path\ndef sha(p): \n with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()\ndef need(b,m):\n\
+        \ if not b:raise ValueError(m)\ndef prepare(apk,root,java):\n need(sha(apk)=='bc82b960976020017c81d53ef8e9ac1aefc764fb26415805f85e0ca0e57bbc6d','APK\
+        \ hash')\n root.mkdir(exist_ok=True)\n runtime=root/'runtime.zip';fare=root/'fare.json'\n with zipfile.ZipFile(apk)\
+        \ as z:\n  for name,p,dig in [('assets/CB6_ARM64_Runtime_50466133612.zip',runtime,'22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05'),('assets/cb6_fare_policy_50466133612_v2.json',fare,'dfd8d14d2ca9d26292a9c6c04b28f4c2c23947e1c916ac3486296cceef5327ea')]:\n\
+        \   with z.open(name) as src,p.open('wb') as dst:shutil.copyfileobj(src,dst)\n   need(sha(p)==dig,'embedded hash')\n\
+        \ with zipfile.ZipFile(runtime) as z:z.extractall(root)\n graph=root/'cb6-vh-50466133612'\n need((graph/'graph.id').read_text().strip()=='50466133612','graph\
+        \ id')\n for line in (graph/'SHA256SUMS').read_text().splitlines():\n  h,n=line.split(maxsplit=1);need(sha(graph/n.strip())==h,'manifest\
+        \ mismatch')\n shutil.copy(fare,graph/'cb6_fare_policy_50466133612_v2.json')\n f=json.loads(fare.read_text());ids=set(f['free']+f['paid']+f['partial'])\n\
+        \ for c in f['access']:ids.update(c['chain'])\n for name,h in [('Cb6Fare.java','aef2a3a80565d20eca10df79bf6c11f8aa2e733e3427ef7d573d319627265b75'),('Cb6Engine.java','9b788be9b0d66658a05624df37e3768015117de9c5f436670879c9042ff2facc')]:need(sha(java/name)==h,'Java\
+        \ proof mismatch')\n for name in ['Cb6Fare.java','Cb6Engine.java','Cb6Pending.java']:\n  ids.update(map(int,re.findall(r'\\\
+        b([0-9]{8,15})L\\b',(java/name).read_text())))\n (root/'protected.txt').write_text(''.join(str(n)+'\\n' for n in sorted(ids)))\n\
+        \ return graph\ndef verify(graph,corrected,report):\n expected=json.loads(report.read_text())\n a=list(sorted((graph/'tiles').rglob('*.gph')));b=list(sorted(corrected.rglob('*.gph')))\n\
+        \ need(len(a)==len(b)==414,'tile count');changes=0;changed_tiles=0\n for p,q in zip(a,b):\n  need(p.relative_to(graph/'tiles')==q.relative_to(corrected),'tile\
+        \ path mismatch')\n  x=p.read_bytes();y=q.read_bytes();need(len(x)==len(y),'tile size mismatch')\n  if x==y:continue\n\
+        \  changed_tiles+=1;counts=struct.unpack_from('<Q',x,40)[0];n=(counts>>21)&((1<<21)-1);start=272+32*(counts&((1<<21)-1))+8*(struct.unpack_from('<I',x,48)[0]&((1<<22)-1));z=bytearray(y)\n\
+        \  for i in range(n):\n   j=start+i*48+16\n   if x[j]!=y[j]:\n    need(0<y[j]<x[j]<=250,'speed change invalid');z[j]=x[j];changes+=1\n\
+        \  need(bytes(z)==x,'non-speed byte difference')\n need(changes==expected['changed_edges'] and changed_tiles==expected['changed_tiles'],'diff\
+        \ count mismatch')\n for line in (graph/'SHA256SUMS').read_text().splitlines():\n  h,n=line.split(maxsplit=1);need(sha(graph/n.strip())==h,'original\
+        \ changed')\n print('BYTE_AUDIT_PASS',changes,changed_tiles,'original manifest unchanged')\nif __name__=='__main__':\n\
+        \ if sys.argv[1]=='prepare': print(prepare(*map(P,sys.argv[2:])))\n else:verify(*map(P,sys.argv[2:]))\nCB6_EOF\ncat\
+        \ > restore_java.py <<'CB6_EOF'\nimport base64,hashlib,io,pathlib,re,subprocess,sys,zipfile\nP=pathlib.Path\nb=P('step67d.zip').read_bytes()\n\
+        assert hashlib.sha256(b).hexdigest()=='4b37b68b99afd9108c0828c51bd2d82dd27c9559adbe006cbe92939ee000eb86'\nwith zipfile.ZipFile(io.BytesIO(b))\
+        \ as z:\n inner=z.read('CB6_Step67D_applied_source.zip');assert hashlib.sha256(inner).hexdigest()==z.read('SHA256SUMS').decode().split()[0]\n\
+        with zipfile.ZipFile(io.BytesIO(inner)) as z:\n for n in z.namelist():\n  if n.startswith('source/') and (n.endswith('/Cb6Engine.java')\
+        \ or n.endswith('/Cb6Fare.java') or n.endswith('/Cb6Pending.java') or n.endswith('/Cb6Runtime.java') or n.endswith('/Cb6ValhallaChoices.java')):z.extract(n)\n\
+        w=P('product-workflow.yml').read_text()\nfor i,(name,strip,expected) in enumerate([\n ('step75-check/engine.patch',2,'5636baf555cf6e9a3835bc5efa0cda1aee19909f9bf374fbb9c50a0ddf67b375'),\n\
+        \ ('step76-check/step76-paid.patch',1,'9aa2e1bb66ec13918c8cb498714e94a916b33507b789c3d0720820455164d092'),\n ('step77-check/step77-common-fare.patch',1,'20405cbe071ddc0696891efb6d30c0489bbae13447946e52443edfff11ac98bb'),\n\
+        \ ('step78-check/step78-common-paid.patch',1,'aad35b042c425b76fadab848f22772a0953771903b06ddf9b8b0d51cebc22906')]):\n\
+        \ matches=[re.search(r\"printf '%s' '([^']+)'\",l) for l in w.splitlines() if l.endswith('> '+name)]\n assert len(matches)==1\
+        \ and matches[0],name\n d=base64.b64decode(matches[0][1]);assert hashlib.sha256(d).hexdigest()==expected,name\n p=P(f'java-patch-{i}').resolve();p.write_bytes(d)\n\
+        \ subprocess.run(['git','apply','--check',f'-p{strip}',str(p)],cwd='source',check=True)\n subprocess.run(['git','apply',f'-p{strip}',str(p)],cwd='source',check=True)\n\
+        CB6_EOF\ncat > Valhalla.java <<'CB6_EOF'\npackage com.valhalla.valhalla;\nimport java.net.*;\nimport java.net.http.*;\n\
+        import java.time.Duration;\nimport java.nio.charset.StandardCharsets;\nimport java.security.MessageDigest;\nimport\
+        \ org.json.*;\nimport java.util.*;\n// Host-only adapter. The actual product Java route entry point is exercised;\n\
+        // requests are forwarded to the pinned existing native service, not a fake route generator.\npublic final class Valhalla\
+        \ implements AutoCloseable {\n public static final JSONArray calls=new JSONArray();\n static final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();\n\
+        \ final int port;\n public Valhalla(String config){port=config.endsWith(\"config.corrected.json\")?8003:8002;}\n public\
+        \ String routeRaw(String request)throws Exception{return call(\"route\",request);}\n public String traceAttributesRaw(String\
+        \ request)throws Exception{return call(\"trace_attributes\",request);}\n public String traceRouteRaw(String request)throws\
+        \ Exception{return call(\"trace_route\",request);}\n public void close(){}\n static String hash(String s)throws Exception{return\
+        \ HexFormat.of().formatHex(MessageDigest.getInstance(\"SHA-256\").digest(s.getBytes(StandardCharsets.UTF_8)));}\n\
+        \ String call(String path,String request)throws Exception{\n  JSONObject q=new JSONObject(request);\n  if(path.equals(\"\
+        trace_attributes\")){\n    JSONArray a=q.getJSONObject(\"filters\").getJSONArray(\"attributes\");\n    for(String\
+        \ k:new String[]{\"edge.speed\",\"edge.speed_limit\",\"node.elapsed_time\",\"node.transition_time\"})a.put(k);\n \
+        \ }\n  var res=http.send(HttpRequest.newBuilder(URI.create(\"http://127.0.0.1:\"+port+\"/\"+path)).timeout(Duration.ofSeconds(120)).header(\"\
+        Content-Type\",\"application/json\").POST(HttpRequest.BodyPublishers.ofString(q.toString())).build(),HttpResponse.BodyHandlers.ofString());\n\
+        \  JSONObject j=new JSONObject(res.body()), item=new JSONObject().put(\"port\",port).put(\"action\",path).put(\"status\"\
+        ,res.statusCode());\n  if(q.has(\"exclude_locations\"))item.put(\"exclusions_sha\",hash(q.getJSONArray(\"exclude_locations\"\
+        ).toString())).put(\"exclusions_count\",q.getJSONArray(\"exclude_locations\").length());\n  if(q.has(\"locations\"\
+        ))item.put(\"locations_sha\",hash(q.getJSONArray(\"locations\").toString()));\n  if(path.equals(\"trace_attributes\"\
+        )){\n    JSONArray a=j.optJSONArray(\"edges\");\n    if(a!=null){\n      JSONArray ids=new JSONArray();for(int i=0;i<a.length();i++)ids.put(a.getJSONObject(i).getLong(\"\
+        id\"));\n      item.put(\"path_sha\",hash(ids.toString())).put(\"count\",a.length());\n      if(a.length()>0)item.put(\"\
+        last_node\",a.getJSONObject(a.length()-1).optJSONObject(\"end_node\"));\n    }\n  }else{\n    JSONArray trips=new\
+        \ JSONArray();\n    if(j.has(\"trip\")){JSONObject t=j.getJSONObject(\"trip\");trips.put(t.getJSONObject(\"summary\"\
+        ));item.put(\"shape_sha\",hash(t.getJSONArray(\"legs\").getJSONObject(0).getString(\"shape\")));}\n    JSONArray alt=j.optJSONArray(\"\
+        alternates\");if(alt!=null)for(int i=0;i<alt.length();i++)trips.put(alt.getJSONObject(i).getJSONObject(\"trip\").getJSONObject(\"\
+        summary\"));\n    item.put(\"summaries\",trips);\n  }\n  calls.put(item);\n  return j.toString();\n }\n}\nCB6_EOF\n\
+        cat > Log.java <<'CB6_EOF'\npackage android.util;\npublic final class Log { public static int w(String tag,String\
+        \ msg,Throwable error){System.err.println(tag+\": \"+msg+\" (\"+error.getClass().getSimpleName()+\": \"+error.getMessage()+\"\
+        )\");return 0;} }\nCB6_EOF\ncat > CacheHarness.java <<'CB6_EOF'\npackage app.organicmaps;\nimport java.io.*;\nimport\
+        \ java.nio.file.*;\nimport org.json.*;\npublic final class CacheHarness {\n static void need(boolean b,String m)throws\
+        \ Exception{if(!b)throw new IOException(m);}\n public static void main(String[] args)throws Exception{\n  File dir=new\
+        \ File(args[0]);Path result=Path.of(args[1]);JSONObject a=new JSONObject();\n  long start=System.nanoTime();File cache=Cb6EtaCache.prepare(dir);\n\
+        \  a.put(\"cold_ms\",(System.nanoTime()-start)/1e6).put(\"cache_name\",cache.getName()).put(\"manifest\",Cb6Runtime.hash(new\
+        \ File(cache,\"SHA256SUMS\")));\n  start=System.nanoTime();need(cache.equals(Cb6EtaCache.prepare(dir)),\"cache reuse\"\
+        );a.put(\"warm_ms\",(System.nanoTime()-start)/1e6);\n  String rows=Files.readString(cache.toPath().resolve(\"SHA256SUMS\"\
+        ));Path tile=cache.toPath().resolve(\"tiles\").resolve(rows.split(\"\\\\n\")[0].substring(66));\n  try(RandomAccessFile\
+        \ f=new RandomAccessFile(tile.toFile(),\"rw\")){f.seek(16);int b=f.read();f.seek(16);f.write(b^1);}\n  // The published\
+        \ cache is private; only the test deliberately corrupts it.\n  start=System.nanoTime();need(cache.equals(Cb6EtaCache.prepare(dir)),\"\
+        recovery\");\n  a.put(\"corruption_recovery_ms\",(System.nanoTime()-start)/1e6).put(\"recovered_manifest\",Cb6Runtime.hash(new\
+        \ File(cache,\"SHA256SUMS\")));\n  need(Cb6EtaCache.CORRECTED.equals(a.getString(\"recovered_manifest\")),\"recovery\
+        \ digest\");\n  JSONObject req=new JSONObject(Cb6Engine.read(dir,\"request.json\"));\n  req.put(\"locations\",new\
+        \ JSONArray().put(new JSONObject().put(\"lat\",43.0621).put(\"lon\",141.3545)).put(new JSONObject().put(\"lat\",43.929917472316).put(\"\
+        lon\",141.67004025774)));\n  req.put(\"linear_cost_factors\",new JSONArray());req.getJSONObject(\"costing_options\"\
+        ).getJSONObject(\"auto\").put(\"use_highways\",1.0).put(\"use_tolls\",1.0);\n  String key=Cb6PaidSeed.context(dir,req);JSONObject\
+        \ changed=new JSONObject(req.toString());\n  changed.getJSONArray(\"locations\").getJSONObject(0).put(\"lat\",43.06211);need(!key.equals(Cb6PaidSeed.context(dir,changed)),\"\
+        origin\");\n  changed=new JSONObject(req.toString());changed.getJSONArray(\"locations\").getJSONObject(1).put(\"lon\"\
+        ,141.67005);need(!key.equals(Cb6PaidSeed.context(dir,changed)),\"destination\");\n  changed=new JSONObject(req.toString());changed.getJSONArray(\"\
+        exclude_locations\").getJSONObject(0).put(\"radius\",31);need(!key.equals(Cb6PaidSeed.context(dir,changed)),\"exclusions\"\
+        );\n  need(!key.equals(Cb6PaidSeed.key(Cb6Fare.GRAPH+1,Cb6EtaCache.ORIGINAL,Cb6EtaCache.FARE,req)),\"graph\");\n \
+        \ need(!key.equals(Cb6PaidSeed.key(Cb6Fare.GRAPH,Cb6EtaCache.ORIGINAL,\"changed\",req)),\"fare\");\n  need(!key.equals(Cb6PaidSeed.key(Cb6Fare.GRAPH,\"\
+        changed\",Cb6EtaCache.FARE,req)),\"manifest\");\n  changed=new JSONObject(req.toString());changed.getJSONObject(\"\
+        costing_options\").getJSONObject(\"auto\").put(\"use_tolls\",0);\n  boolean rejected=false;try{Cb6PaidSeed.context(dir,changed);}catch(IOException\
+        \ e){rejected=true;}need(rejected,\"wrong profile\");\n  a.put(\"context_negative_tests\",7).put(\"guard_count\",Cb6EtaCache.protectedIds(dir).length).put(\"\
+        status\",\"PASS\");\n  Files.writeString(result,a.toString(2));\n }\n}\nCB6_EOF\ncat > Host.java <<'CB6_EOF'\npackage\
+        \ app.organicmaps;\nimport java.io.*;\nimport java.net.*;\nimport java.net.http.*;\nimport java.nio.file.*;\nimport\
+        \ java.security.*;\nimport java.time.Duration;\nimport java.util.*;\nimport org.json.*;\npublic final class Host {\n\
+        \ static String hash(String s)throws Exception{return HexFormat.of().formatHex(MessageDigest.getInstance(\"SHA-256\"\
+        ).digest(s.getBytes(java.nio.charset.StandardCharsets.UTF_8)));}\n public static void main(String[]args)throws Exception{\n\
+        \  File root=new File(args[0]);Path out=Path.of(args[1]);JSONObject result=new JSONObject();\n  JSONArray rows=new\
+        \ JSONArray();\n  try{\n   var choices=Cb6Engine.route(root,43.0621,141.3545,43.929917472316,141.67004025774);\n \
+        \  var state=new Cb6ValhallaChoices();long token=state.begin(true);\n   if(!state.attach(token,choices,(g,s,p)->g==token))throw\
+        \ new Exception(\"attach\");\n   for(var r:choices){\n    String[] lines=r.packet.split(\"\\\\n\");String[] summary=lines[1].split(\"\
+        \ \");long ms=Long.parseLong(summary[1]),sum=0;int cursor=0;\n    for(int i=2;i<lines.length;i++){String[] m=lines[i].split(\"\
+        \ \",5);if(Integer.parseInt(m[0])!=cursor)throw new Exception(\"guidance cursor\");cursor=Integer.parseInt(m[1]);sum+=Long.parseLong(m[3]);}\n\
+        \    if(ms!=Math.round(r.seconds*1000)||Math.abs(sum-ms)>lines.length)throw new Exception(\"packet/time mismatch\"\
+        );\n    if(r.paid&&(r.eligible(0)||r.role!=4||!state.select(token,r.index,4)||state.select(token,r.index,0)))throw\
+        \ new Exception(\"paid selection guard\");\n    if(r.index==0&&(!r.eligible(0)||r.paid||!state.select(token,r.index,0)))throw\
+        \ new Exception(\"recommended\");\n    if(!r.paid&&r.seconds+0.001<choices.get(0).seconds)throw new Exception(\"not\
+        \ fastest safe\");\n    rows.put(new JSONObject().put(\"index\",r.index).put(\"role\",r.role).put(\"paid\",r.paid).put(\"\
+        certified\",r.certifiedSection).put(\"unknown\",r.unknown).put(\"metres\",r.metres).put(\"seconds\",r.seconds).put(\"\
+        weight\",r.weight).put(\"jni_milliseconds\",ms).put(\"guidance_sum_ms\",sum).put(\"maneuvers\",lines.length-2).put(\"\
+        shape_sha\",hash(r.shape)).put(\"packet_sha\",hash(r.packet)).put(\"color\",switch(r.role){case 1->\"green\";case\
+        \ 2->\"blue\";case 3->\"orange\";case 4->\"purple\";default->\"invalid\";}));\n   }\n   if(choices.size()!=4)throw\
+        \ new IOException(\"Expected four audited roles\");\n   result.put(\"status\",\"PASS\").put(\"routes\",rows).put(\"\
+        route_count\",choices.size());\n  }catch(Exception ex){result.put(\"status\",\"FAIL\").put(\"error\",ex.getClass().getSimpleName()+\"\
+        : \"+ex.getMessage()).put(\"routes\",rows);}\n  finally{result.put(\"native_calls\",com.valhalla.valhalla.Valhalla.calls);Files.writeString(out,result.toString(2));}\n\
+        \  if(!\"PASS\".equals(result.getString(\"status\")))System.exit(3);\n }\n}\nCB6_EOF\ncat > compare.py <<'CB6_EOF'\n\
+        import json, pathlib, hashlib, zipfile, sys\np=pathlib.Path\ndef need(x,m):\n if not x:raise ValueError(m)\nz=p('step81m.zip')\n\
+        need(hashlib.sha256(z.read_bytes()).hexdigest()=='bc084240ae53529a15f35a935d25bf90aa4d90560c4705ad9d31132c1a9ebdfb','parent\
+        \ artifact sha')\nwith zipfile.ZipFile(z) as f:\n parent=json.loads(f.read('corrected.json'))\n overlay=f.read('overlay.json');p('overlay-parent.json').write_bytes(overlay)\n\
+        result=json.loads(p('evidence/routes.json').read_text()); cache=json.loads(p('evidence/cache.json').read_text())\n\
+        need(result['status']=='PASS' and result['route_count']==4 and cache['status']=='PASS','product host verification')\n\
+        need(cache['guard_count']==4472 and cache['context_negative_tests']==7,'protection/context')\nr={x['role']:x for x\
+        \ in result['routes']};old={x['role']:x for x in parent['routes']}\nneed(set(r)=={1,2,3,4} and all(x['unknown']==0\
+        \ for x in r.values()),'roles/fare')\nfor k,x in r.items():\n for field in ['metres','seconds','weight','jni_milliseconds','packet_sha','shape_sha','guidance_sum_ms']:\n\
+        \  need(x[field]==old[k][field],f'Step81M mismatch role {k}: {field}')\ncalls=result['native_calls'];paid=r[4];shape=paid['shape_sha'];expected_path=parent['paid_fallback']['expected_path_sha']\n\
+        seed=[c for c in calls if c['port']==8002 and c['action']=='route']\nrecost=[c for c in calls if c['port']==8003 and\
+        \ c['action']=='trace_route' and c.get('shape_sha')==shape]\nneed(len(seed)==1 and len(recost)>=1,'dynamic seed not\
+        \ used')\nneed(seed[0]['exclusions_count']==recost[0]['exclusions_count']==6 and seed[0]['exclusions_sha']==recost[0]['exclusions_sha'],'exclusion\
+        \ binding')\nfor port in (8002,8003):\n need(any(c.get('port')==port and c.get('path_sha')==expected_path and c.get('count')==535\
+        \ for c in calls),'directed paid path mismatch')\nfor x in r.values():\n need(any(c['port']==8003 and abs(c.get('last_node',{}).get('elapsed_time',-100)-x['seconds'])<=.002\
+        \ for c in calls),'native edge time mismatch')\np('evidence/compare.json').write_text(json.dumps({'status':'PASS','roles':4,'step81m_exact_packet_sha_matches':4,'matched_weight_eta_guidance':4,'paid_seed_same_exclusions':True,'paid_seed_same_directed_ids':535,'paid_seed_source':'fresh\
+        \ original-graph same request, not fixed seed file','paid_seed_binding_negative_tests':7,'original_manifest':cache['manifest'],'corrected_cache_recovery':True},indent=2))\n\
+        print('PRODUCT_HOST_COMPARE_PASS',[(k,x['seconds']) for k,x in sorted(r.items())])\nCB6_EOF\n"
+    - name: Restore fixed APK assets and exact product Java
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |2
+
+        set -euo pipefail
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17943898258/zip" > apk.zip
+        unzip -q apk.zip -d apk
+        mapfile -t APK < <(find apk -type f -name '*.apk')
+        test "${#APK[@]}" = 1
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17833306869/zip" > step67d.zip
+        gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/cb6-step78-product.yml?ref=91f08652bc1f11e3523a8f8cd7fcb0a62e2a8310" --jq .content | base64 -d > product-workflow.yml
+        python3 restore_java.py
+        J=source/android/app/src/main/java/app/organicmaps
+        python3 prepare.py prepare "${APK[0]}" graph "$J"
+        sha256sum "$J"/Cb6{Engine,Fare,Pending,Runtime,ValhallaChoices}.java > evidence/original-java.sha256
+        mkdir -p source/android/sdk/src/main/cpp
+        gh api "repos/comaps/comaps/contents/android/sdk/src/main/cpp/CMakeLists.txt?ref=7113ccb5f086183f8884b2aa4e58c987466b6704" --jq .content | base64 -d > source/android/sdk/src/main/cpp/CMakeLists.txt
+        test "$(git hash-object source/android/sdk/src/main/cpp/CMakeLists.txt)" = f51f36f0483941c2a819da8a47003beb7359b67f
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17948929645/zip" > step81m.zip
+        echo 'bc084240ae53529a15f35a935d25bf90aa4d90560c4705ad9d31132c1a9ebdfb  step81m.zip' | sha256sum -c -
+        unzip -p step81m.zip overlay.json > overlay-parent.json
+        python3 integrate.py source .
+        sha256sum "$J"/Cb6{Engine,Fare,Pending,Runtime,ValhallaChoices,EtaCache,PaidSeed}.java > evidence/product-java.sha256
+        sha256sum source/android/sdk/src/main/cpp/CMakeLists.txt source/android/sdk/src/main/cpp/app/organicmaps/sdk/{Cb6EtaCache.cpp,cb6_eta_speed_policy.hpp} > evidence/native-source.sha256
+    - name: Compile actual product Java against pinned Android Valhalla AAR
+      run: |2
+
+        set -euo pipefail
+        curl -fsSL --retry 2 https://repo.maven.apache.org/maven2/io/github/rallista/valhalla-mobile/0.6.2/valhalla-mobile-0.6.2.aar -o valhalla.aar
+        echo 'ac6d702371b6a0a4bc19f58d0f03d17a7fa7a89d77e997f0042a55618eb11cde  valhalla.aar' | sha256sum -c -
+        unzip -p valhalla.aar classes.jar > valhalla.jar
+        javap -classpath valhalla.jar -p com.valhalla.valhalla.Valhalla > evidence/aar-api.txt
+        cat evidence/aar-api.txt | grep -E 'traceRoute|traceAttributesRaw|routeRaw|close'
+        sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+        if [ ! -f "$sdk/platforms/android-36/android.jar" ]; then "$sdk/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36'; fi
+        J=source/android/app/src/main/java/app/organicmaps
+        javac -encoding UTF-8 -source 17 -target 17 -cp "$sdk/platforms/android-36/android.jar:valhalla.jar" -d product-classes "$J"/Cb6{Engine,Fare,Pending,Runtime,ValhallaChoices,EtaCache,PaidSeed}.java
+        javap -classpath product-classes -p -s app.organicmaps.Cb6EtaCache > evidence/jni-java-signature.txt
+        sha256sum valhalla.aar > evidence/aar.sha256
+        echo PRODUCT_JAVA_COMPILE_PASS > evidence/product-java-compile.txt
+    - name: ARM64 and host JNI limited compile and link
+      run: |2
+
+        set -euo pipefail
+        sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+        ndk="$sdk/ndk/28.2.13676358"
+        if [ ! -d "$ndk/toolchains/llvm/prebuilt/linux-x86_64" ]; then "$sdk/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358'; fi
+        bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        N=source/android/sdk/src/main/cpp/app/organicmaps/sdk
+        mkdir -p arm64 hostlibs
+        "$bin/aarch64-linux-android24-clang++" -O2 -Wall -Wextra -Werror -std=c++17 -fexceptions -fPIC -shared "$N/Cb6EtaCache.cpp" -o arm64/libcb6_eta_limited.so
+        "$bin/llvm-readelf" -h arm64/libcb6_eta_limited.so > evidence/arm64-elf.txt
+        "$bin/llvm-readelf" -Ws arm64/libcb6_eta_limited.so | grep Java_app_organicmaps_Cb6EtaCache_nativeCorrectTile > evidence/arm64-jni-symbol.txt
+        grep 'AArch64' evidence/arm64-elf.txt
+        g++ -O2 -Wall -Wextra -Werror -std=c++17 -fPIC -shared -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" "$N/Cb6EtaCache.cpp" -o hostlibs/liborganicmaps.so
+        nm -D hostlibs/liborganicmaps.so | grep Java_app_organicmaps_Cb6EtaCache_nativeCorrectTile > evidence/host-jni-symbol.txt
+        sha256sum arm64/libcb6_eta_limited.so hostlibs/liborganicmaps.so > evidence/limited-binary.sha256
+    - name: Execute actual Java cache with compiled host JNI, corruption and request binding tests
+      run: |2
+
+        set -euo pipefail
+        curl -fsSL --retry 2 https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o json.jar
+        echo '3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  json.jar' | sha256sum -c -
+        J=source/android/app/src/main/java/app/organicmaps
+        javac -encoding UTF-8 -cp json.jar -d classes "$J"/Cb6{Engine,Fare,Pending,Runtime,ValhallaChoices,EtaCache,PaidSeed}.java Host.java CacheHarness.java Valhalla.java Log.java
+        java -Djava.library.path="$PWD/hostlibs" -cp classes:json.jar app.organicmaps.CacheHarness "$(realpath graph/cb6-vh-50466133612)" evidence/cache.json
+        python3 prepare.py verify graph/cb6-vh-50466133612 graph/cb6-eta60-50466133612-v1/tiles overlay-parent.json | tee evidence/byte-audit.txt
+    - name: Native product route entry, dynamic original seed and corrected recost
+      run: |2
+
+        set -euo pipefail
+        image=ghcr.io/valhalla/valhalla@sha256:a447e72541eab1517c78b3f096fd2bd3bbb17b8314c6acb908a15aec913bdefd
+        docker pull "$image"
+        docker image inspect "$image" --format '{{json .RepoDigests}}' > evidence/image.json
+        root="$(realpath graph/cb6-vh-50466133612)"
+        cache="$(realpath graph/cb6-eta60-50466133612-v1/tiles)"
+        python3 - <<'PY2'
+        import json,pathlib
+        p=pathlib.Path('graph/cb6-vh-50466133612/config.template.json')
+        c=json.loads(p.read_text().replace('__CB6_PRIVATE__','/graph'))
+        c['mjolnir']['tile_dir']='/graph/tiles';c['mjolnir'].pop('tile_extract',None);c['mjolnir']['concurrency']=1
+        pathlib.Path('config.json').write_text(json.dumps(c))
+        PY2
+        chmod a+r config.json
+        trap 'docker rm -f cb6-original cb6-corrected >/dev/null 2>&1 || true' EXIT
+        docker run -d --name cb6-original --cpus=1 -p 127.0.0.1:8002:8002 -v "$root:/graph:ro" -v "$PWD/config.json:/config.json:ro" --entrypoint valhalla_service "$image" /config.json 1
+        docker run -d --name cb6-corrected --cpus=1 -p 127.0.0.1:8003:8002 -v "$root:/graph:ro" -v "$cache:/graph/tiles:ro" -v "$PWD/config.json:/config.json:ro" --entrypoint valhalla_service "$image" /config.json 1
+        for port in 8002 8003; do
+          ready=0;for i in $(seq 1 60); do
+            if curl -fsS --max-time 2 http://127.0.0.1:$port/status > "evidence/status-$port.json"; then ready=1;break;fi
+            sleep 1
+          done
+          test "$ready" = 1
+        done
+        java -Djava.library.path="$PWD/hostlibs" -cp classes:json.jar app.organicmaps.Host "$root" evidence/routes.json
+        python3 compare.py
+        python3 prepare.py verify graph/cb6-vh-50466133612 graph/cb6-eta60-50466133612-v1/tiles overlay-parent.json >> evidence/byte-audit.txt
+    - name: Upload sanitized verification results
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP81N_RUNTIME_EVIDENCE
+        path: evidence/
+        if-no-files-found: error
+        retention-days: 7
