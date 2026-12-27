@@ -66,6 +66,69 @@
       "source": "https://search.w-nexco.co.jp/mobile/ref_road.php?an=1&s=2&si=1201006&v=1",
       "match_type": "mainline_membership",
       "source_limitation": "legacy NEXCO route selector; exact endpoints not established by this source"
+    },
+    {
+      "road": "道央自動車道",
+      "from": "大沼公園IC",
+      "to": "士別剣淵IC",
+      "fare": "paid",
+      "source": "https://www.driveplaza.com/etc/drawari/hokkaido/faq.html",
+      "match_type": "section_membership",
+      "source_status": "verified public source 2026-12-27"
+    },
+    {
+      "road": "札樽自動車道",
+      "from": "小樽IC",
+      "to": "札幌JCT",
+      "fare": "paid",
+      "source": "https://www.driveplaza.com/etc/drawari/hokkaido/faq.html",
+      "match_type": "mainline_membership",
+      "source_status": "verified public source 2026-12-27"
+    },
+    {
+      "road": "後志自動車道",
+      "from": "余市IC",
+      "to": "小樽JCT",
+      "fare": "paid",
+      "source": "https://www.driveplaza.com/etc/drawari/hokkaido/faq.html",
+      "match_type": "mainline_membership",
+      "source_status": "verified public source 2026-12-27"
+    },
+    {
+      "road": "深川留萌自動車道",
+      "from": "深川JCT",
+      "to": "深川西IC",
+      "fare": "paid",
+      "source": "https://www.driveplaza.com/etc/drawari/hokkaido/faq.html",
+      "match_type": "section_membership",
+      "source_status": "verified public source 2026-12-27"
+    },
+    {
+      "road": "深川留萌自動車道",
+      "from": "深川西IC",
+      "to": "留萌IC",
+      "fare": "free",
+      "source": "https://www.driveplaza.com/dp/SearchQuick?arrivePlaceKana=%E7%95%99%E8%90%8C&startPlaceKana=%E6%96%B0%E5%8D%83%E6%AD%B3%E7%A9%BA%E6%B8%AF",
+      "match_type": "section_membership",
+      "source_status": "verified public source 2026-12-27"
+    },
+    {
+      "road": "日高自動車道",
+      "from": "苫小牧東IC",
+      "to": "沼ノ端西IC",
+      "fare": "paid",
+      "source": "https://www.driveplaza.com/etc/drawari/hokkaido/faq.html",
+      "match_type": "section_membership",
+      "source_status": "verified public source 2026-12-27"
+    },
+    {
+      "road": "日高自動車道",
+      "from": "日高厚賀IC",
+      "to": "新冠IC",
+      "fare": "free",
+      "source": "https://www.hkd.mlit.go.jp/mr/release/jre2p60000000fbs-att/aa14720000001akt.pdf",
+      "match_type": "section_membership",
+      "source_status": "verified public source 2026-12-27"
     }
   ],
   "default": "retain unresolved; do not infer fare from raw toll flag"
