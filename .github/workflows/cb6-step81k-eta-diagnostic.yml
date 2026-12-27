@@ -1,0 +1,485 @@
+name: CB6 Step81K existing APK ETA diagnostic
+on:
+  push:
+    branches:
+      - cb6-step81k-eta-diagnostic-20261227
+    paths:
+      - '.github/workflows/cb6-step81k-eta-diagnostic.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    steps:
+      - name: Verify and stage fixed existing Step78 APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence product
+          gh api /repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/17943898258/zip > product.zip
+          unzip -q product.zip -d product
+          mapfile -t apks < <(find product -type f -name '*.apk')
+          test "${#apks[@]}" -eq 1
+          cp "${apks[0]}" existing.apk
+          printf '%s  existing.apk\n' bc82b960976020017c81d53ef8e9ac1aefc764fb26415805f85e0ca0e57bbc6d | sha256sum -c -
+          sha256sum existing.apk > evidence/apk-sha256.txt
+      - name: Initialize Android SDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          MANAGER=$(find "$SDK/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -1)
+          test -x "$MANAGER"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          dirname "$MANAGER" >> "$GITHUB_PATH"
+          "$MANAGER" --version
+      - name: Prepare separate diagnostic input helper only
+        run: |
+          set -euo pipefail
+          command -v sdkmanager
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          mkdir -p helper/classes helper/dex
+          printf %s 'package cb6.test; import android.app.Instrumentation; import android.os.Bundle; import android.view.accessibility.AccessibilityNodeInfo; import android.app.UiAutomation; public class Input extends Instrumentation {  String q;  public void onCreate(Bundle b){q=b.getString("query");start();}  AccessibilityNodeInfo find(AccessibilityNodeInfo n){if(n==null)return null;if("android.widget.EditText".contentEquals(n.getClassName()))return n;for(int i=0;i<n.getChildCount();i++){AccessibilityNodeInfo x=find(n.getChild(i));if(x!=null)return x;}return null;}  public void onStart(){Bundle out=new Bundle();try{UiAutomation u=getUiAutomation();AccessibilityNodeInfo n=find(u.getRootInActiveWindow());if(n==null)throw new Exception("field missing");Bundle b=new Bundle();b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,q);if(!n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,b))throw new Exception("set text failed");Thread.sleep(700);n=find(u.getRootInActiveWindow());if(n==null||!q.contentEquals(n.getText()))throw new Exception("text mismatch");out.putString("stream","UNICODE_INPUT_PASS");finish(-1,out);}catch(Exception e){out.putString("stream",e.toString());finish(0,out);}} }' > helper/Input.java
+          printf %s '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cb6.test"><uses-sdk android:minSdkVersion="23" android:targetSdkVersion="28"/><application android:debuggable="true"/><instrumentation android:name=".Input" android:targetPackage="cb6.test"/></manifest>' > helper/AndroidManifest.xml
+          SDK="$ANDROID_HOME"
+          JAR="$SDK/platforms/android-35/android.jar"
+          BT="$SDK/build-tools/35.0.0"
+          javac -source 8 -target 8 -cp "$JAR" -d helper/classes helper/Input.java
+          "$BT/d8" --lib "$JAR" --output helper/dex helper/classes/cb6/test/Input.class
+          "$BT/aapt" package -f -M helper/AndroidManifest.xml -I "$JAR" -F helper/unsigned.apk
+          (cd helper/dex && zip -q ../unsigned.apk classes.dex)
+          "$BT/zipalign" -f 4 helper/unsigned.apk helper/aligned.apk
+          keytool -genkeypair -keystore helper/test.jks -storepass android -keypass android -alias test -dname CN=Diagnostic -keyalg RSA -validity 30
+          "$BT/apksigner" sign --ks helper/test.jks --ks-pass pass:android --key-pass pass:android --out helper/input.apk helper/aligned.apk
+          cat > facility.py <<'PY'
+          import subprocess as s,time,re,xml.etree.ElementTree as E,shlex
+          def adb(*a): return s.check_output(["adb",*a],timeout=45)
+          def snap(name):
+              adb("shell","rm","-f","/sdcard/window.xml")
+              adb("shell","uiautomator","dump","/sdcard/window.xml")
+              adb("pull","/sdcard/window.xml","evidence/"+name+".xml")
+              return list(E.parse("evidence/"+name+".xml").iter("node"))
+          def tap(n):
+              b=list(map(int,re.findall(r"\d+",n.get("bounds",""))))
+              adb("shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2))
+          q="留萌ロータリークラブ"
+          deadline=time.monotonic()+120
+          attempt=0
+          out=""
+          while time.monotonic()<deadline:
+              attempt+=1
+              try:
+                  nodes=snap("search_ready_"+str(attempt))
+                  field=next((n for n in nodes if n.get("class")=="android.widget.EditText" and n.get("enabled")=="true" and n.get("package")=="jp.cb6.navi"),None)
+                  if field is None:
+                      time.sleep(3)
+                      continue
+                  out=adb("shell","am instrument -w -e query "+shlex.quote(q)+" cb6.test/.Input").decode()
+                  with open("evidence/unicode-attempts.txt","a") as f: f.write(str(attempt)+" "+out+"\n")
+                  if "UNICODE_INPUT_PASS" in out: break
+              except (s.SubprocessError,E.ParseError) as e:
+                  print("Search readiness retry",str(e),flush=True)
+              time.sleep(3)
+          assert "UNICODE_INPUT_PASS" in out,"Search input readiness timeout: "+out
+          print("UNICODE_INPUT_PASS",flush=True)
+          nodes=snap("input")
+          assert any(n.get("class")=="android.widget.EditText" and n.get("text")==q for n in nodes)
+          tap(next(n for n in nodes if "AI検索" in (n.get("text","")+" "+n.get("content-desc","")) and n.get("class")!="android.widget.EditText"))
+          deadline=time.monotonic()+180
+          i=0
+          while time.monotonic()<deadline:
+              time.sleep(5)
+              i+=1
+              try: nodes=snap("results_"+str(i))
+              except (s.SubprocessError, E.ParseError): continue
+              found=next((n for n in nodes if q in n.get("text","") and n.get("class")!="android.widget.EditText" and n.get("enabled")=="true"),None)
+              if found is not None:
+                  tap(found)
+                  break
+          else: raise AssertionError("No facility result after polling")
+          PY
+      - name: Prepare original capture and ETA instrumentation
+        run: |
+          set -euo pipefail
+          python3 -m venv hook-env
+          hook-env/bin/pip install frida==16.7.19
+          curl --fail --location --retry 3 https://github.com/frida/frida/releases/download/16.7.19/frida-server-16.7.19-android-x86_64.xz -o frida-server.xz
+          xz -d frida-server.xz
+          cat > capture.original.py <<'PY'
+          import argparse, json, pathlib, threading, frida
+          p=argparse.ArgumentParser(); p.add_argument('--pid',type=int,required=True); p.add_argument('--output',default='evidence/jni-packets.jsonl'); a=p.parse_args()
+          out=pathlib.Path(a.output); out.parent.mkdir(parents=True,exist_ok=True)
+          ready=threading.Event(); stopped=threading.Event(); lock=threading.Lock()
+          def receive(msg,data):
+              if msg['type']=='error':
+                  print(msg,flush=True); stopped.set(); return
+              v=msg.get('payload',{})
+              if v.get('kind')=='ready': ready.set(); return
+              if v.get('kind')=='cb6_import':
+                  with lock, out.open('a',encoding='utf-8') as f: f.write(json.dumps(v,ensure_ascii=False)+'\n')
+          d=frida.get_usb_device(timeout=15); session=d.attach(a.pid); session.on('detached',lambda *x: stopped.set())
+          script=session.create_script(pathlib.Path(__file__).with_name('capture.js').read_text()); script.on('message',receive); script.load()
+          if not ready.wait(20): raise RuntimeError('JNI hook not ready')
+          print('JNI_HOOK_READY',flush=True)
+          try: stopped.wait()
+          except KeyboardInterrupt: pass
+          finally: session.detach()
+          PY
+          cat > capture.original.js <<'JS'
+          Java.perform(function () {
+            const F = Java.use('app.organicmaps.sdk.Framework');
+            const imp = F.nativeCb6Import.overload('java.lang.String','java.lang.String','java.lang.String','java.lang.String','int','int');
+            imp.implementation = function(a,b,c,d,pick,mode) {
+              const packets = [a,b,c,d].map(x => x === null ? null : String(x));
+              const accepted = imp.call(this,a,b,c,d,pick,mode);
+              send({kind:'cb6_import',accepted:!!accepted,pick:pick,mode:mode,packets:packets});
+              return accepted;
+            };
+            send({kind:'ready'});
+          });
+          JS
+          cat > capture.py <<'PY'
+          import argparse, json, pathlib, threading, frida
+          p=argparse.ArgumentParser(); p.add_argument('--pid',type=int,required=True); p.add_argument('--output',default='evidence/jni-packets.jsonl'); a=p.parse_args()
+          out=pathlib.Path(a.output); out.parent.mkdir(parents=True,exist_ok=True)
+          ready=threading.Event(); stopped=threading.Event(); lock=threading.Lock()
+          def receive(msg,data):
+              if msg['type']=='error':
+                  print(msg,flush=True); stopped.set(); return
+              v=msg.get('payload',{})
+              if v.get('kind')=='ready': ready.set(); return
+              if v.get('kind') in ('valhalla_route','valhalla_hook_inventory'):
+                  # No arbitrary config, tokens, device account data or credentials in artifacts.
+                  def redact(x):
+                      if isinstance(x,dict):
+                          return {k:redact(y) for k,y in x.items() if not any(t in k.lower() for t in ('token','password','secret','authorization','api_key','apikey','credential'))}
+                      if isinstance(x,list): return [redact(y) for y in x]
+                      return x
+                  with lock, out.with_name('valhalla.jsonl').open('a',encoding='utf-8') as f:
+                      f.write(json.dumps(redact(v),ensure_ascii=False)+'\n')
+                  if v.get('kind')=='valhalla_hook_inventory': print('RAW_ROUTE_HOOK_INVENTORY',flush=True)
+                  return
+              if v.get('kind')=='cb6_import':
+                  with lock, out.open('a',encoding='utf-8') as f: f.write(json.dumps(v,ensure_ascii=False)+'\n')
+          d=frida.get_usb_device(timeout=15); session=d.attach(a.pid); session.on('detached',lambda *x: stopped.set())
+          script=session.create_script(pathlib.Path(__file__).with_name('capture.js').read_text()); script.on('message',receive); script.load()
+          if not ready.wait(20): raise RuntimeError('JNI hook not ready')
+          print('JNI_HOOK_READY',flush=True)
+          try: stopped.wait()
+          except KeyboardInterrupt: pass
+          finally: session.detach()
+          PY
+          cat > capture.js <<'JS'
+          Java.perform(function () {
+            const F = Java.use('app.organicmaps.sdk.Framework');
+            const imp = F.nativeCb6Import.overload('java.lang.String','java.lang.String','java.lang.String','java.lang.String','int','int');
+            imp.implementation = function(a,b,c,d,pick,mode) {
+              const packets = [a,b,c,d].map(x => x === null ? null : String(x));
+              const accepted = imp.call(this,a,b,c,d,pick,mode);
+              send({kind:'cb6_import',accepted:!!accepted,pick:pick,mode:mode,packets:packets});
+              return accepted;
+            };
+            send({kind:'ready'});
+          });
+          
+          Java.perform(function () {
+            try {
+              const V=Java.use('com.valhalla.valhalla.Valhalla');
+              const names=[...new Set(V.class.getDeclaredMethods().map(m=>String(m.getName())).filter(n=>/^(route|routeRaw|optimizedRoute|optimizedRouteRaw)$/i.test(n)))];
+              const hooked=[];
+              names.forEach(function(n) {
+                V[n].overloads.forEach(function(ov) {
+                  if (ov.returnType.className!=='java.lang.String') return;
+                  ov.implementation=function() {
+                    const args=Array.prototype.slice.call(arguments);
+                    const start=Date.now();
+                    let request={};
+                    for (const a of args) {
+                      if (a===null) continue;
+                      try {
+                        const o=JSON.parse(String(a));
+                        if (o && typeof o==='object') {
+                          for (const k of ['locations','costing','costing_options','alternates','date_time','units','shape_format','directions_options']) if(k in o) request[k]=o[k];
+                        }
+                      } catch (_) {}
+                    }
+                    const result=ov.call(this,...args);
+                    let response=null;
+                    try { response=JSON.parse(String(result)); } catch (_) {}
+                    send({kind:'valhalla_route',method:n,wall_ms:Date.now()-start,request:request,response:response});
+                    return result;
+                  };
+                  hooked.push(n+'('+ov.argumentTypes.map(t=>t.className).join(',')+')');
+                });
+              });
+              send({kind:'valhalla_hook_inventory',methods:hooked});
+            } catch(e) {send({kind:'valhalla_hook_inventory',methods:[],error:String(e)});}
+          });
+          
+          JS
+          cat > retrace.js <<'JS'
+          rpc.exports = {
+            trace: function(config, request) {
+              return new Promise(function(resolve,reject) {
+                Java.perform(function() {
+                  let actor = null;
+                  try {
+                    actor = Java.use('com.valhalla.valhalla.Valhalla').$new(config);
+                    resolve(String(actor.traceAttributesRaw(request)));
+                  } catch(e) { reject(String(e)); }
+                  finally { if(actor !== null) actor.close(); }
+                });
+              });
+            }
+          };
+          JS
+          cat > eta.py <<'PY'
+          import json, pathlib, subprocess, sys, math, re, xml.etree.ElementTree as E
+          import frida
+          P=pathlib.Path
+          ev=P("evidence")
+          report={"step":"81K","scope":"Step78 APK emulator ETA diagnostic; no changes to product APK or fare policy","status":"PARTIAL","apk_sha256":ev.joinpath("apk-sha256.txt").read_text().split()[0],"routes":[],"errors":[],"missing":[]}
+          def readlines(p):
+              return [json.loads(x) for x in p.read_text().splitlines() if x.strip()] if p.exists() else []
+          def adb(*args):
+              return subprocess.check_output(["adb",*args],timeout=45).decode().strip()
+          def fields(obj,keys,prefix=""):
+              found=[]
+              if isinstance(obj,dict):
+                  for k,v in obj.items():
+                      path=prefix+"/"+k
+                      if k in keys and isinstance(v,(float,int)): found.append({"path":path,"value":v})
+                      elif isinstance(v,(dict,list)): found+=fields(v,keys,path)
+              elif isinstance(obj,list):
+                  for i,v in enumerate(obj): found+=fields(v,keys,prefix+"/"+str(i))
+              return found
+          session=None
+          try:
+              events=[v for v in readlines(ev/"jni-packets.jsonl") if v.get("kind")=="cb6_import" and v.get("accepted") is True]
+              report["accepted_events"]=len(events)
+              if not events: raise ValueError("No accepted JNI route import")
+              raw=readlines(ev/"valhalla.jsonl")
+              responses=[v for v in raw if v.get("kind")=="valhalla_route" and isinstance(v.get("response"),dict)]
+              report["raw_hook_inventory"]=[v for v in raw if v.get("kind")=="valhalla_hook_inventory"]
+              report["raw_route_responses"]=len(responses)
+              report["raw_time_fields"]=[{"method":v["method"],"request_costing":v.get("request",{}).get("costing"),"wall_ms":v["wall_ms"],"fields":fields(v["response"],{"time","time_unweighted","elapsed_time","transition_time","cost"})} for v in responses]
+              if not responses: report["missing"].append("Raw route JSON unavailable")
+              if not any(any(f["path"].endswith("/time_unweighted") for f in v["fields"]) for v in report["raw_time_fields"]): report["missing"].append("Raw time_unweighted unavailable")
+              report["ui_text"]=[n.get("text") or n.get("content-desc") for n in E.parse(ev/"routes.xml").iter("node") if n.get("text") or n.get("content-desc")]
+              root="/data/user/0/jp.cb6.navi/files/cb6-vh-50466133612"
+              report["graph_id"]=adb("shell","cat",root+"/graph.id")
+              if report["graph_id"]!="50466133612": raise ValueError("Unexpected runtime graph identity")
+              pid=int(adb("shell","pidof","jp.cb6.navi").split()[0])
+              session=frida.get_usb_device(timeout=15).attach(pid)
+              script=session.create_script(P("retrace.js").read_text()); script.load()
+              for j,event in enumerate(events):
+                  for i,packet in enumerate(event["packets"]):
+                      if not packet: continue
+                      route={"event":j,"index":i,"selected":i==event["pick"],"mode":event["mode"]}
+                      report["routes"].append(route)
+                      try:
+                          lines=packet.splitlines()
+                          shape=lines[0]
+                          metres,millis,category=map(int,lines[1].split())
+                          if metres<=0 or millis<=0 or category not in range(4): raise ValueError("Invalid packet metrics/category")
+                          route.update(metres=metres,milliseconds=millis,seconds=millis/1000,category=category,mean_kph=round(metres*3600/millis,3),display_minutes=math.floor(millis/60000+0.5))
+                          attrs=["edge.id","edge.length","edge.speed","edge.speed_limit","edge.road_class","edge.use","edge.toll","edge.names","edge.begin_shape_index","edge.end_shape_index","node.elapsed_time","node.transition_time","node.cost","node.transition_cost"]
+                          req={"costing":"auto","shape_match":"edge_walk","encoded_polyline":shape,"filters":{"action":"include","attributes":attrs}}
+                          result=json.loads(script.exports_sync.trace(root+"/config.json",json.dumps(req)))
+                          out=ev/f"trace-{j}-{i}.json"
+                          out.write_text(json.dumps(result,ensure_ascii=False))
+                          edges=result.get("edges",[])
+                          if not edges or result.get("alternate_paths"): raise ValueError("No unique edge_walk")
+                          route["edge_count"]=len(edges)
+                          route["directed_edge_ids_complete"]=all(type(e.get("id")) is int and e["id"]>0 for e in edges)
+                          route["edges_with_speed"]=sum(type(e.get("speed")) in (float,int) for e in edges)
+                          route["edges_with_length"]=sum(type(e.get("length")) in (float,int) for e in edges)
+                          times=fields(result,{"elapsed_time","transition_time","time_unweighted"})
+                          route["trace_time_field_count"]={k:sum(f["path"].endswith("/"+k) for f in times) for k in ("elapsed_time","transition_time","time_unweighted")}
+                          route["trace_file"]=out.name
+                          if not route["directed_edge_ids_complete"]: report["missing"].append(f"Route {j}/{i}: incomplete directed IDs")
+                          if not route["trace_time_field_count"]["transition_time"]: report["missing"].append(f"Route {j}/{i}: transition_time unavailable")
+                          if not route["trace_time_field_count"]["elapsed_time"]: report["missing"].append(f"Route {j}/{i}: elapsed_time unavailable")
+                          if route["edges_with_speed"]!=len(edges): report["missing"].append(f"Route {j}/{i}: edge speed unavailable")
+                      except Exception as e: report["errors"].append(f"Route {j}/{i}: {e}")
+              if not report["routes"]: raise ValueError("No usable JNI packets")
+              if not any(r.get("category")==3 for r in report["routes"]): report["missing"].append("Paid candidate absent; comparison incomplete")
+              report["status"]="CAPTURED" if not report["errors"] and not report["missing"] else "PARTIAL"
+          except Exception as e:
+              report["errors"].append(str(e))
+          finally:
+              if session is not None: session.detach()
+              ev.joinpath("eta-report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2))
+              print("ETA_DIAGNOSTIC_SUMMARY "+json.dumps({k:v for k,v in report.items() if k not in ("raw_time_fields","ui_text")},ensure_ascii=False))
+          sys.exit(1 if report["errors"] else 0)
+          
+          PY
+          python3 -m py_compile capture.py eta.py facility.py
+          node --check capture.js
+          node --check retrace.js
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prepare inherited device diagnostic
+        run: |
+          cat > cb6-diagnostic.sh <<'CB6_DIAGNOSTIC_EOF'
+          set -e
+          adb root
+          adb wait-for-device
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          adb shell cat /proc/meminfo > evidence/ram-meminfo.txt
+          adb shell getprop sys.boot_completed > evidence/boot-completed.txt
+          stable=0
+          previous=""
+          for i in $(seq 1 90); do
+            current=$(adb shell pidof system_server | tr -d '\r' || true)
+            if [ -n "$current" ] && adb shell service check package | grep -q 'found' && adb shell pm path android | grep -q '^package:'; then
+              if [ "$current" = "$previous" ]; then stable=$((stable+1)); else stable=1; fi
+              previous="$current"
+              if [ "$stable" -ge 6 ]; then break; fi
+            else
+              stable=0
+              previous=""
+            fi
+            sleep 5
+          done
+          if [ "$stable" -lt 6 ]; then adb logcat -d -s AndroidRuntime valhalla > evidence/install-logcat.txt; exit 1; fi
+          echo "$previous" > evidence/stable-system-server-pid.txt
+          adb shell df -h /data > evidence/install-storage.txt
+          adb shell getprop ro.product.cpu.abilist > evidence/install-abi.txt
+          if ! adb install --no-streaming -g existing.apk > evidence/install-result.txt 2>&1; then
+            cat evidence/install-result.txt
+            adb logcat -d -s AndroidRuntime valhalla > evidence/install-logcat.txt
+            exit 1
+          fi
+          cat evidence/install-result.txt
+          adb install --no-streaming helper/input.apk
+          adb emu geo fix 141.3545 43.0621
+          adb shell monkey -p jp.cb6.navi -c android.intent.category.LAUNCHER 1
+          hook_pid=""
+          collect() {
+            rc=$?
+            trap - EXIT
+            set +e
+            echo "$rc" > evidence/diagnostic-exit.txt
+            timeout 20 adb logcat -d -s AndroidRuntime valhalla > evidence/exit-logcat.txt 2>&1
+            timeout 15 adb shell cat /data/local/tmp/cb6-frida.log > evidence/frida-server.log 2>&1
+            if [ -n "$hook_pid" ]; then kill "$hook_pid" 2>/dev/null || true; fi
+            if [ -f evidence/hook.log ]; then tail -40 evidence/hook.log; fi
+            exit "$rc"
+          }
+          trap collect EXIT
+          echo APP_PID_WAIT | tee evidence/stage.txt
+          pid=""
+          for i in $(seq 1 60); do
+            pid=$(adb shell pidof jp.cb6.navi | tr -d '\r' | awk '{print $1}' || true)
+            echo "$i pid=$pid" >> evidence/app-pid-poll.txt
+            if [[ "$pid" =~ ^[0-9]+$ ]]; then break; fi
+            sleep 2
+          done
+          [[ "$pid" =~ ^[0-9]+$ ]] || { echo APP_PID_MISSING; exit 1; }
+          echo "$pid" > evidence/app-pid.txt
+          adb push frida-server /data/local/tmp/cb6-frida-server
+          adb shell chmod 755 /data/local/tmp/cb6-frida-server
+          adb shell 'nohup /data/local/tmp/cb6-frida-server >/data/local/tmp/cb6-frida.log 2>&1 </dev/null &'
+          sleep 3
+          adb shell pidof cb6-frida-server > evidence/frida-pid.txt || true
+          echo FRIDA_ATTACH | tee evidence/stage.txt
+          hook-env/bin/python -u capture.py --pid "$pid" > evidence/hook.log 2>&1 &
+          hook_pid=$!
+          for i in $(seq 1 60); do
+            if grep -q JNI_HOOK_READY evidence/hook.log; then break; fi
+            if ! kill -0 "$hook_pid" 2>/dev/null; then echo FRIDA_ATTACH_EXIT; cat evidence/hook.log; exit 1; fi
+            sleep 1
+          done
+          grep -q JNI_HOOK_READY evidence/hook.log || { echo JNI_HOOK_TIMEOUT; exit 1; }
+          echo JNI_HOOK_READY | tee evidence/stage.txt
+          python3 -c 'exec("import subprocess as s,time,re,xml.etree.ElementTree as E\ndef adb(*a): return s.check_output([\"adb\",*a])\ndef snap(name):\n    adb(\"shell\",\"uiautomator\",\"dump\",\"/sdcard/window.xml\")\n    adb(\"pull\",\"/sdcard/window.xml\",\"evidence/\"+name+\".xml\")\n    open(\"evidence/\"+name+\".png\",\"wb\").write(adb(\"exec-out\",\"screencap\",\"-p\"))\n    return list(E.parse(\"evidence/\"+name+\".xml\").iter(\"node\"))\ndef tap(n):\n    b=list(map(int,re.findall(r\"\\d+\",n.get(\"bounds\",\"\"))))\n    assert len(b)==4\n    adb(\"shell\",\"input\",\"tap\",str((b[0]+b[2])//2),str((b[1]+b[3])//2))\ndef label(n): return (n.get(\"text\",\"\")+\" \"+n.get(\"content-desc\",\"\")).strip().lower()\ndeadline=time.monotonic()+480\nlast={}\ni=0\nwhile time.monotonic()<deadline:\n    nodes=snap(\"maps\")\n    setup=[n for n in nodes if n.get(\"resource-id\",\"\").endswith(\":id/btn_download_resources\")]\n    search=[n for n in nodes if n.get(\"enabled\")==\"true\" and (n.get(\"resource-id\",\"\").split(\"/\")[-1] in (\"search\",\"btn_search\",\"search_button\",\"search_frame\") or label(n) in (\"search\",\"検索\"))]\n    if not setup and search:\n        tap(search[0])\n        print(\"MAP_READY_SEARCH_OPEN\",flush=True)\n        break\n    candidates=[n for n in nodes if n.get(\"enabled\")==\"true\" and (label(n) in (\"go to map\",\"download\",\"download maps\",\"continue\",\"地図へ\",\"地図に移動\",\"ダウンロード\",\"続行\") or (n in setup and n.get(\"clickable\")==\"true\" and label(n) not in (\"pause\",\"一時停止\")))]\n    for n in candidates:\n        k=(n.get(\"resource-id\"),label(n))\n        if time.monotonic()-last.get(k,-1000)>20:\n            print(\"Setup control:\",n.attrib,flush=True)\n            tap(n)\n            last[k]=time.monotonic()\n            break\n    time.sleep(5)\nelse: raise AssertionError(\"Map/search readiness timeout\")")' || { adb logcat -d -s AndroidRuntime valhalla > evidence/logcat.txt; exit 1; }
+          sleep 5
+          python3 facility.py
+          sleep 10
+          adb shell uiautomator dump /sdcard/window.xml
+          adb pull /sdcard/window.xml evidence/destination.xml
+          python3 - <<'PY'
+          import subprocess as s, time, re, xml.etree.ElementTree as E
+          def adb(*args):
+              return s.check_output(["adb",*args])
+          def tap(n):
+              b=list(map(int,re.findall(r"\d+",n.get("bounds",""))))
+              assert len(b)==4
+              adb("shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2))
+          deadline=time.monotonic()+120
+          selected=False
+          i=0
+          while time.monotonic()<deadline:
+              i+=1
+              adb("shell","uiautomator","dump","/sdcard/window.xml")
+              p=f"evidence/route-transition-{i}.xml"
+              adb("pull","/sdcard/window.xml",p)
+              nodes=list(E.parse(p).iter("node"))
+              import pathlib,json
+              packet_file=pathlib.Path("evidence/jni-packets.jsonl")
+              if packet_file.exists():
+                  try:
+                      accepted=any(v.get("kind")=="cb6_import" and v.get("accepted") is True and any(v.get("packets",[])) for v in map(json.loads,packet_file.read_text().splitlines()))
+                  except (ValueError,OSError): accepted=False
+                  if accepted and any(n.get("resource-id")=="jp.cb6.navi:id/start" and n.get("enabled")=="true" for n in nodes):
+                      print("ROUTE_ALREADY_BUILT_JNI_ACCEPTED",flush=True)
+                      break
+              def label(n): return (n.get("text","")+" "+n.get("content-desc","")).strip().lower()
+              dest=next((n for n in nodes if n.get("enabled")=="true" and n.get("resource-id")=="android:id/button1" and n.get("text")=="目的地に設定"),None)
+              if dest is not None and not selected:
+                  tap(dest)
+                  selected=True
+                  print("DESTINATION_CONFIRMED",flush=True)
+                  time.sleep(5)
+                  continue
+              if selected and any(n.get("resource-id")=="jp.cb6.navi:id/tv__message" and "add a route starting point" in n.get("text","") for n in nodes):
+                  adb("emu","geo","fix","141.3545","43.0621")
+                  print("START_POINT_REQUIRED_GPS_REFRESH",flush=True)
+              route=next((n for n in nodes if n.get("enabled")=="true" and (label(n) in ("route to","route","directions","経路","経路検索","ここへ行く") or n.get("resource-id","").split("/")[-1] in ("btn_route_to","route_to"))),None)
+              if route is not None:
+                  tap(route)
+                  print("ROUTE_CONTROL_SELECTED",flush=True)
+                  break
+              time.sleep(3)
+          else:
+              raise AssertionError("Route control not found after destination confirmation")
+          PY
+          for i in $(seq 1 90); do
+            if python3 -c 'import json,pathlib; p=pathlib.Path("evidence/jni-packets.jsonl"); assert p.is_file() and any(e.get("accepted") is True and any(e.get("packets",[])) for e in map(json.loads,p.read_text().splitlines()))' 2>/dev/null; then break; fi
+            sleep 2
+          done
+          sleep 5
+          adb shell uiautomator dump /sdcard/window.xml
+          adb pull /sdcard/window.xml evidence/routes.xml
+          adb exec-out screencap -p > evidence/routes.png
+          adb logcat -d -s AndroidRuntime valhalla > evidence/logcat.txt
+          test -s evidence/jni-packets.jsonl
+          hook-env/bin/python eta.py
+          echo 'Step81K diagnostic report saved; missing fields explicitly reported'
+          CB6_DIAGNOSTIC_EOF
+          bash -n cb6-diagnostic.sh
+      - name: Diagnose existing APK
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          cores: 2
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096
+          script: bash cb6-diagnostic.sh
+      - name: Save diagnosis evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: CB6_STEP81K_ETA_EVIDENCE
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
