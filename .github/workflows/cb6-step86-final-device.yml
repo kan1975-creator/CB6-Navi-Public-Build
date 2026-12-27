@@ -1,4 +1,4 @@
-name: CB6 Step86 missing manual selection only
+name: CB6 Step86 missing manual selection final diagnostic
 on:
   push:
     branches:
@@ -166,7 +166,7 @@ jobs:
                       const V=Java.use('android.view.View'), G=Java.use('android.view.ViewGroup');
                       const T=Java.use('android.widget.TextView'), B=Java.use('android.widget.Button');
                       let queued=false;
-                      setInterval(function(){
+                      function beginViewTree() { setInterval(function(){
                         if(queued)return;
                         queued=true;
                         Java.perform(function(){
@@ -193,7 +193,8 @@ jobs:
                             finally{queued=false;}
                           });
                         });
-                      },1200);
+                      },1200); }
+                      recv("enable-view-tree", function(){ beginViewTree(); send({kind:"view_tree_enabled"}); });
             send({kind:'ready'});
           });
           JS
@@ -207,6 +208,7 @@ jobs:
                   print(msg,flush=True); stopped.set(); return
               v=msg.get('payload',{})
               if v.get('kind')=='ready': ready.set(); return
+              if v.get('kind')=='view_tree_enabled': print('LIVE_VIEW_TREE_ENABLED',flush=True); return
               if v.get('kind')=='view_tree':
                   path=out.parent/'view-tree.json'
                   tmp=path.with_suffix('.tmp')
@@ -221,7 +223,12 @@ jobs:
           script=session.create_script(pathlib.Path(__file__).with_name('capture.js').read_text()); script.on('message',receive); script.load()
           if not ready.wait(20): raise RuntimeError('JNI hook not ready')
           print('JNI_HOOK_READY',flush=True)
-          try: stopped.wait()
+          try:
+              enabled=False
+              while not stopped.wait(.25):
+                  if not enabled and (out.parent/'enable-live-tree').exists():
+                      script.post({'type':'enable-view-tree'})
+                      enabled=True
           except KeyboardInterrupt: pass
           finally: session.detach()
           PY
@@ -343,6 +350,99 @@ jobs:
           CB6_EOF
           python3 -c "import PIL" || python3 -m pip install Pillow
           python3 -m py_compile step75_ui.py
+          cat > readiness.py <<'READINESS_EOF'
+          import hashlib,json,pathlib,re,subprocess as sp,time,xml.etree.ElementTree as ET
+          OUT=pathlib.Path('evidence')
+          PKG='jp.cb6.navi'
+          def adb(*args,timeout=35):
+              return sp.check_output(['adb',*args],timeout=timeout,stderr=sp.STDOUT)
+          def label(n): return ' '.join((n.get('text','')+' '+n.get('content-desc','')).lower().split())
+          def rid(n): return n.get('resource-id','').split('/')[-1]
+          def enabled(n): return n.get('enabled')=='true'
+          def coords(n):
+              b=list(map(int,re.findall(r'\d+',n.get('bounds',''))))
+              return ((b[0]+b[2])//2,(b[1]+b[3])//2) if len(b)==4 and b[2]>b[0] and b[3]>b[1] else None
+          def primary(nodes):
+              # Permission overlays are Android system controls; no unrelated app or map
+              # downloader is accepted. Existing bundled-resource setup button is inherited.
+              for n in nodes:
+                  if not enabled(n) or not coords(n): continue
+                  if n.get('package') in ('com.android.permissioncontroller','com.google.android.permissioncontroller') and rid(n) in ('permission_allow_foreground_only_button','permission_allow_one_time_button','permission_allow_button'):
+                      return 'permission',n
+              app=[n for n in nodes if n.get('package')==PKG and enabled(n) and coords(n)]
+              if any(n.get('class')=='android.widget.EditText' for n in app):
+                  return 'already_search',None
+              for n in app:
+                  if label(n) in ('go to map','地図へ','地図に移動','地図を表示'):
+                      return 'go_to_map',n
+              setup=[n for n in nodes if n.get('resource-id')==PKG+':id/btn_download_resources']
+              for n in setup:
+                  if enabled(n) and coords(n) and n.get('clickable')=='true' and label(n) in ('download','download resources','retry','try again','ダウンロード','再試行'):
+                      return 'bundled_resource_setup',n
+              if not setup:
+                  for n in app:
+                      if rid(n) in ('search','btn_search','search_button','search_frame') or label(n) in ('search','検索'):
+                          return 'search',n
+                  for n in app:
+                      if n.get('clickable')=='true' and label(n) in ('continue','get started','next','続行','次へ','開始'):
+                          return 'onboarding',n
+              return 'wait',None
+          def screenshot(path):
+              data=adb('exec-out','screencap','-p',timeout=15)
+              if data.startswith(b'\x89PNG\r\n\x1a\n'):path.write_bytes(data)
+          def snapshot():
+              adb('shell','rm','-f','/sdcard/window.xml',timeout=10)
+              adb('shell','uiautomator','dump','/sdcard/window.xml',timeout=25)
+              adb('pull','/sdcard/window.xml',str(OUT/'readiness-last.xml'),timeout=12)
+              return list(ET.parse(OUT/'readiness-last.xml').iter('node'))
+          def focus():
+              try:
+                  lines=adb('shell','dumpsys','window','windows',timeout=15).decode(errors='replace').splitlines()
+                  return [x.strip() for x in lines if 'mCurrentFocus=' in x or 'mFocusedApp=' in x][:4]
+              except sp.SubprocessError:return []
+          def run():
+              started=time.monotonic();last={};history=[];previous=None;states=0
+              # Wake/unlock only this disposable test emulator.
+              for args in [('shell','input','keyevent','KEYCODE_WAKEUP'),('shell','wm','dismiss-keyguard')]:
+                  try:adb(*args,timeout=10)
+                  except sp.SubprocessError:pass
+              while time.monotonic()-started<300:
+                  try:
+                      nodes=snapshot()
+                      action,n=primary(nodes)
+                      visible=[{'id':x.get('resource-id',''),'text':x.get('text',''),'desc':x.get('content-desc',''),'enabled':x.get('enabled',''),'package':x.get('package','')} for x in nodes if x.get('text') or x.get('content-desc') or x.get('resource-id')]
+                      sig=hashlib.sha256(json.dumps(visible,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+                      if sig!=previous:
+                          previous=sig; states+=1
+                          row={'elapsed_s':round(time.monotonic()-started,1),'action':action,'focus':focus(),'state':visible[:100]}
+                          history.append(row)
+                          (OUT/'readiness-state.json').write_text(json.dumps(history,ensure_ascii=False,indent=2))
+                          print('STEP86_READINESS',action,row['focus'],'state',states,flush=True)
+                          try:
+                              screenshot(OUT/'readiness-last.png')
+                              if states<=8:
+                                  (OUT/f'readiness-state-{states}.xml').write_bytes((OUT/'readiness-last.xml').read_bytes())
+                                  (OUT/f'readiness-state-{states}.png').write_bytes((OUT/'readiness-last.png').read_bytes())
+                          except (OSError,sp.SubprocessError):pass
+                      if action=='already_search':
+                          print('MAP_READY_SEARCH_OPEN_ALREADY',flush=True);return
+                      if n is not None:
+                          k=(action,rid(n),label(n))
+                          # Avoid a second resource initialization unless a genuine explicit retry
+                          # control is shown; never select the separate OSM map-download interface.
+                          if k not in last or (action!='bundled_resource_setup' and time.monotonic()-last[k]>15):
+                              x,y=coords(n);adb('shell','input','tap',str(x),str(y),timeout=15);last[k]=time.monotonic()
+                              print('STEP86_UI_ACTION',action,rid(n),label(n),flush=True)
+                              if action=='search':
+                                  # Search is deemed open only after the real editable input appears.
+                                  time.sleep(2)
+                      time.sleep(2)
+                  except (sp.SubprocessError,ET.ParseError,OSError) as e:
+                      print('STEP86_READINESS_DIAG',type(e).__name__,str(e)[:180],flush=True);time.sleep(3)
+              raise AssertionError('Map/search readiness timeout; see final screen, XML and state history')
+          if __name__=='__main__':run()
+          READINESS_EOF
+          python3 -m py_compile readiness.py
           cat > cb6-diagnostic.sh <<'CB6_DIAGNOSTIC_EOF'
           set -e
           adb root
@@ -383,6 +483,13 @@ jobs:
             trap - EXIT
             set +e
             echo "$rc" > evidence/diagnostic-exit.txt
+            if [ "$rc" != 0 ]; then
+              timeout 12 adb exec-out screencap -p > evidence/failure-final.png 2>/dev/null || true
+              timeout 10 adb shell rm -f /sdcard/step86-failure.xml || true
+              timeout 25 adb shell uiautomator dump /sdcard/step86-failure.xml >/dev/null 2>&1 && timeout 12 adb pull /sdcard/step86-failure.xml evidence/failure-final.xml >/dev/null 2>&1 || true
+              timeout 12 adb shell dumpsys window windows | grep -E 'mCurrentFocus=|mFocusedApp=' > evidence/failure-focus.txt || true
+              if [ -s evidence/view-tree.json ]; then cp evidence/view-tree.json evidence/failure-live-view.json; fi
+            fi
             timeout 20 adb logcat -d -s AndroidRuntime valhalla > evidence/exit-logcat.txt 2>&1
             timeout 15 adb shell cat /data/local/tmp/cb6-frida.log > evidence/frida-server.log 2>&1
             if [ -n "$hook_pid" ]; then kill "$hook_pid" 2>/dev/null || true; fi
@@ -415,9 +522,12 @@ jobs:
           done
           grep -q JNI_HOOK_READY evidence/hook.log || { echo JNI_HOOK_TIMEOUT; exit 1; }
           echo JNI_HOOK_READY | tee evidence/stage.txt
-          python3 -c 'exec("import subprocess as s,time,re,xml.etree.ElementTree as E\ndef adb(*a): return s.check_output([\"adb\",*a])\ndef snap(name):\n    adb(\"shell\",\"uiautomator\",\"dump\",\"/sdcard/window.xml\")\n    adb(\"pull\",\"/sdcard/window.xml\",\"evidence/\"+name+\".xml\")\n    open(\"evidence/\"+name+\".png\",\"wb\").write(adb(\"exec-out\",\"screencap\",\"-p\"))\n    return list(E.parse(\"evidence/\"+name+\".xml\").iter(\"node\"))\ndef tap(n):\n    b=list(map(int,re.findall(r\"\\d+\",n.get(\"bounds\",\"\"))))\n    assert len(b)==4\n    adb(\"shell\",\"input\",\"tap\",str((b[0]+b[2])//2),str((b[1]+b[3])//2))\ndef label(n): return (n.get(\"text\",\"\")+\" \"+n.get(\"content-desc\",\"\")).strip().lower()\ndeadline=time.monotonic()+480\nlast={}\ni=0\nwhile time.monotonic()<deadline:\n    nodes=snap(\"maps\")\n    setup=[n for n in nodes if n.get(\"resource-id\",\"\").endswith(\":id/btn_download_resources\")]\n    search=[n for n in nodes if n.get(\"enabled\")==\"true\" and (n.get(\"resource-id\",\"\").split(\"/\")[-1] in (\"search\",\"btn_search\",\"search_button\",\"search_frame\") or label(n) in (\"search\",\"検索\"))]\n    if not setup and search:\n        tap(search[0])\n        print(\"MAP_READY_SEARCH_OPEN\",flush=True)\n        break\n    candidates=[n for n in nodes if n.get(\"enabled\")==\"true\" and (label(n) in (\"go to map\",\"download\",\"download maps\",\"continue\",\"地図へ\",\"地図に移動\",\"ダウンロード\",\"続行\") or (n in setup and n.get(\"clickable\")==\"true\" and label(n) not in (\"pause\",\"一時停止\")))]\n    for n in candidates:\n        k=(n.get(\"resource-id\"),label(n))\n        if time.monotonic()-last.get(k,-1000)>20:\n            print(\"Setup control:\",n.attrib,flush=True)\n            tap(n)\n            last[k]=time.monotonic()\n            break\n    time.sleep(5)\nelse: raise AssertionError(\"Map/search readiness timeout\")")' || { adb logcat -d -s AndroidRuntime valhalla > evidence/logcat.txt; exit 1; }
-          sleep 5
+          echo MAP_SEARCH_READINESS | tee evidence/stage.txt
+          python3 readiness.py
+          echo FACILITY_SEARCH | tee evidence/stage.txt
+          sleep 2
           python3 facility.py
+          echo ROUTE_READY_TRANSITION | tee evidence/stage.txt
           sleep 10
           adb shell uiautomator dump /sdcard/window.xml
           adb pull /sdcard/window.xml evidence/destination.xml
@@ -478,7 +588,11 @@ jobs:
           adb exec-out screencap -p > evidence/routes.png
           adb logcat -d -s AndroidRuntime valhalla > evidence/logcat.txt
           test -s evidence/jni-packets.jsonl
+          echo MANUAL_PAID_SELECTION | tee evidence/stage.txt
+          touch evidence/enable-live-tree
+          sleep 2
           python3 step75_ui.py
+          echo MANUAL_AND_DRAWING_PASS | tee evidence/stage.txt
           echo 'Step86 missing paid manual selection and map pixels captured'
           CB6_DIAGNOSTIC_EOF
           bash -n cb6-diagnostic.sh
@@ -495,7 +609,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: CB6_STEP86_MANUAL_ONLY_EVIDENCE
+          name: CB6_STEP86_MANUAL_FINAL_EVIDENCE
           path: |
             evidence/apk-sha256.txt
             evidence/identity.json
@@ -509,5 +623,18 @@ jobs:
             evidence/purple-map-evidence.json
             evidence/selection-before.png
             evidence/selection-after.png
+            evidence/selection-before.xml
+            evidence/selection-after.xml
+            evidence/readiness-*.xml
+            evidence/readiness-*.png
+            evidence/readiness-state.json
+            evidence/failure-final.png
+            evidence/failure-final.xml
+            evidence/failure-focus.txt
+            evidence/failure-live-view.json
+            evidence/view-tree-error.txt
+            evidence/routes.png
+            evidence/routes.xml
+            evidence/exit-logcat.txt
           if-no-files-found: error
           retention-days: 7
