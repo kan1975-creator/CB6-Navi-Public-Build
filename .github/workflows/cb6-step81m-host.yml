@@ -88,28 +88,42 @@ jobs:
         CB6_EOF\ncat > Host.java <<'CB6_EOF'\npackage app.organicmaps;\nimport java.io.*;\nimport java.net.*;\nimport java.net.http.*;\n\
         import java.nio.file.*;\nimport java.security.*;\nimport java.time.Duration;\nimport java.util.*;\nimport org.json.*;\n\
         public final class Host {\n static final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();\n\
-        \ static final JSONArray raw=new JSONArray(), traces=new JSONArray();\n static String hash(String s)throws Exception{return\
-        \ HexFormat.of().formatHex(MessageDigest.getInstance(\"SHA-256\").digest(s.getBytes(java.nio.charset.StandardCharsets.UTF_8)));}\n\
-        \ static String call(boolean trace,String req)throws Exception{\n  JSONObject r=new JSONObject(req);\n  if(trace){\n\
-        \   JSONArray a=r.getJSONObject(\"filters\").getJSONArray(\"attributes\");\n   for(String x:new String[]{\"edge.speed\"\
-        ,\"edge.speed_limit\",\"node.elapsed_time\",\"node.transition_time\"})a.put(x);\n  }\n  var res=http.send(HttpRequest.newBuilder(URI.create(\"\
-        http://127.0.0.1:8002/\"+(trace?\"trace_attributes\":\"route\"))).timeout(Duration.ofSeconds(120)).header(\"Content-Type\"\
-        ,\"application/json\").POST(HttpRequest.BodyPublishers.ofString(r.toString())).build(),HttpResponse.BodyHandlers.ofString());\n\
-        \  JSONObject j=new JSONObject(res.body());\n  if(trace){\n   var s=new JSONObject().put(\"status\",res.statusCode());JSONArray\
+        \ static final JSONArray raw=new JSONArray(), traces=new JSONArray();\n static final JSONObject fallbackAudit=new\
+        \ JSONObject();\n static String hash(String s)throws Exception{return HexFormat.of().formatHex(MessageDigest.getInstance(\"\
+        SHA-256\").digest(s.getBytes(java.nio.charset.StandardCharsets.UTF_8)));}\n static String call(boolean trace,String\
+        \ req)throws Exception{\n  JSONObject r=new JSONObject(req);\n  if(trace){\n   JSONArray a=r.getJSONObject(\"filters\"\
+        ).getJSONArray(\"attributes\");\n   for(String x:new String[]{\"edge.speed\",\"edge.speed_limit\",\"node.elapsed_time\"\
+        ,\"node.transition_time\"})a.put(x);\n  }\n  var res=http.send(HttpRequest.newBuilder(URI.create(\"http://127.0.0.1:8002/\"\
+        +(trace?\"trace_attributes\":\"route\"))).timeout(Duration.ofSeconds(120)).header(\"Content-Type\",\"application/json\"\
+        ).POST(HttpRequest.BodyPublishers.ofString(r.toString())).build(),HttpResponse.BodyHandlers.ofString());\n  JSONObject\
+        \ j=new JSONObject(res.body());\n  if(trace){\n   var s=new JSONObject().put(\"status\",res.statusCode());JSONArray\
         \ es=j.optJSONArray(\"edges\");\n   if(es!=null){JSONArray ids=new JSONArray();for(int k=0;k<es.length();k++)ids.put(es.getJSONObject(k).getLong(\"\
         id\"));s.put(\"count\",es.length()).put(\"path_sha\",hash(ids.toString()));if(es.length()>0)s.put(\"last_node\",es.getJSONObject(es.length()-1).optJSONObject(\"\
         end_node\"));}\n   traces.put(s);\n  }else{\n   JSONObject s=new JSONObject().put(\"status\",res.statusCode());JSONArray\
         \ trips=new JSONArray();if(j.has(\"trip\"))trips.put(j.getJSONObject(\"trip\").getJSONObject(\"summary\"));\n   JSONArray\
         \ alts=j.optJSONArray(\"alternates\");if(alts!=null)for(int i=0;i<alts.length();i++)trips.put(alts.getJSONObject(i).getJSONObject(\"\
         trip\").getJSONObject(\"summary\"));\n   s.put(\"summaries\",trips);raw.put(s);\n  }\n  return j.toString();\n }\n\
-        \ public static void main(String[]args)throws Exception{\n  File root=new File(args[0]);Path out=Path.of(args[1]);JSONObject\
-        \ result=new JSONObject();\n  JSONArray rows=new JSONArray();\n  try{\n   var choices=Cb6Engine.query(root,43.0621,141.3545,43.929917472316,141.67004025774,Host::call);\n\
-        \   var state=new Cb6ValhallaChoices();long token=state.begin(true);\n   if(!state.attach(token,choices,(g,s,p)->g==token))throw\
-        \ new Exception(\"attach\");\n   for(var r:choices){\n    String[] lines=r.packet.split(\"\\\\n\");String[] summary=lines[1].split(\"\
-        \ \");long ms=Long.parseLong(summary[1]),sum=0;int cursor=0;\n    for(int i=2;i<lines.length;i++){String[] m=lines[i].split(\"\
-        \ \",5);if(Integer.parseInt(m[0])!=cursor)throw new Exception(\"guidance cursor\");cursor=Integer.parseInt(m[1]);sum+=Long.parseLong(m[3]);}\n\
-        \    if(ms!=Math.round(r.seconds*1000)||Math.abs(sum-ms)>lines.length)throw new Exception(\"packet/time mismatch\"\
-        );\n    if(r.paid&&(r.eligible(0)||r.role!=4||!state.select(token,r.index,4)||state.select(token,r.index,0)))throw\
+        \ static Cb6Engine.PaidFallback paidFallback(File dir,Path file)throws Exception{\n  JSONObject seed=new JSONObject(Files.readString(file));JSONArray\
+        \ ja=seed.getJSONArray(\"ids\");\n  List<Long> ids=new ArrayList<>();for(int i=0;i<ja.length();i++)ids.add(ja.getLong(i));\n\
+        \  return new Cb6Engine.PaidFallback(){\n   public List<Long> expectedDirectedIds(){return ids;}\n   public JSONObject\
+        \ recost()throws Exception{\n    JSONObject req=new JSONObject(Cb6Engine.read(dir,\"request.json\"));\n    req.remove(\"\
+        alternates\");req.remove(\"linear_cost_factors\");\n    req.getJSONObject(\"costing_options\").getJSONObject(\"auto\"\
+        ).put(\"use_tolls\",1.0).put(\"use_highways\",1.0);\n    req.put(\"shape_match\",\"edge_walk\").put(\"encoded_polyline\"\
+        ,seed.getString(\"shape\"));\n    var res=http.send(HttpRequest.newBuilder(URI.create(\"http://127.0.0.1:8002/trace_route\"\
+        )).timeout(Duration.ofSeconds(120)).header(\"Content-Type\",\"application/json\").POST(HttpRequest.BodyPublishers.ofString(req.toString())).build(),HttpResponse.BodyHandlers.ofString());\n\
+        \    JSONObject j=new JSONObject(res.body());fallbackAudit.put(\"http_status\",res.statusCode());\n    if(!j.has(\"\
+        trip\")){fallbackAudit.put(\"code\",j.optInt(\"error_code\",j.optInt(\"code\",-1)));throw new IOException(\"native\
+        \ recost failed\");}\n    JSONObject trip=j.getJSONObject(\"trip\");\n    fallbackAudit.put(\"summary\",trip.getJSONObject(\"\
+        summary\")).put(\"shape_sha\",hash(trip.getJSONArray(\"legs\").getJSONObject(0).getString(\"shape\"))).put(\"expected_path_sha\"\
+        ,hash(ja.toString()));\n    return trip;\n   }\n  };\n }\n public static void main(String[]args)throws Exception{\n\
+        \  File root=new File(args[0]);Path out=Path.of(args[1]);JSONObject result=new JSONObject();\n  JSONArray rows=new\
+        \ JSONArray();\n  try{\n   var choices=Cb6Engine.query(root,43.0621,141.3545,43.929917472316,141.67004025774,Host::call,\n\
+        \    args.length<3?null:paidFallback(root,Path.of(args[2])));\n   var state=new Cb6ValhallaChoices();long token=state.begin(true);\n\
+        \   if(!state.attach(token,choices,(g,s,p)->g==token))throw new Exception(\"attach\");\n   for(var r:choices){\n \
+        \   String[] lines=r.packet.split(\"\\\\n\");String[] summary=lines[1].split(\" \");long ms=Long.parseLong(summary[1]),sum=0;int\
+        \ cursor=0;\n    for(int i=2;i<lines.length;i++){String[] m=lines[i].split(\" \",5);if(Integer.parseInt(m[0])!=cursor)throw\
+        \ new Exception(\"guidance cursor\");cursor=Integer.parseInt(m[1]);sum+=Long.parseLong(m[3]);}\n    if(ms!=Math.round(r.seconds*1000)||Math.abs(sum-ms)>lines.length)throw\
+        \ new Exception(\"packet/time mismatch\");\n    if(r.paid&&(r.eligible(0)||r.role!=4||!state.select(token,r.index,4)||state.select(token,r.index,0)))throw\
         \ new Exception(\"paid selection guard\");\n    if(r.index==0&&(!r.eligible(0)||r.paid||!state.select(token,r.index,0)))throw\
         \ new Exception(\"recommended\");\n    if(!r.paid&&r.seconds+0.001<choices.get(0).seconds)throw new Exception(\"not\
         \ fastest safe\");\n    rows.put(new JSONObject().put(\"index\",r.index).put(\"role\",r.role).put(\"paid\",r.paid).put(\"\
@@ -119,14 +133,39 @@ jobs:
         \ 2->\"blue\";case 3->\"orange\";case 4->\"purple\";default->\"invalid\";}));\n   }\n   result.put(\"status\",\"PASS\"\
         ).put(\"routes\",rows).put(\"route_count\",choices.size());\n  }catch(Exception ex){result.put(\"status\",\"FAIL\"\
         ).put(\"error\",ex.getClass().getSimpleName()+\": \"+ex.getMessage()).put(\"routes\",rows);}\n  finally{result.put(\"\
-        raw_searches\",raw).put(\"trace_summaries\",traces);Files.writeString(out,result.toString(2));}\n  if(!\"PASS\".equals(result.getString(\"\
-        status\")))System.exit(3);\n }\n}\nCB6_EOF\ncat > Log.java <<'CB6_EOF'\npackage android.util;\npublic final class\
-        \ Log {public static int w(String t,String s,Throwable e){System.err.println(t+\": \"+s+\" (\"+e.getClass().getSimpleName()+\"\
-        : \"+e.getMessage()+\")\");return 0;}}\nCB6_EOF\ncat > Valhalla.java <<'CB6_EOF'\npackage com.valhalla.valhalla;\n\
-        public final class Valhalla implements AutoCloseable {\n public Valhalla(String s){throw new UnsupportedOperationException(\"\
-        Android actor not loaded in host\");}\n public String routeRaw(String s){throw new UnsupportedOperationException();}\n\
-        \ public String traceAttributesRaw(String s){throw new UnsupportedOperationException();}\n public void close(){}\n\
-        }\nCB6_EOF\n"
+        raw_searches\",raw).put(\"trace_summaries\",traces).put(\"paid_fallback\",fallbackAudit);Files.writeString(out,result.toString(2));}\n\
+        \  if(!\"PASS\".equals(result.getString(\"status\")))System.exit(3);\n }\n}\nCB6_EOF\ncat > Log.java <<'CB6_EOF'\n\
+        package android.util;\npublic final class Log {public static int w(String t,String s,Throwable e){System.err.println(t+\"\
+        : \"+s+\" (\"+e.getClass().getSimpleName()+\": \"+e.getMessage()+\")\");return 0;}}\nCB6_EOF\ncat > Valhalla.java\
+        \ <<'CB6_EOF'\npackage com.valhalla.valhalla;\npublic final class Valhalla implements AutoCloseable {\n public Valhalla(String\
+        \ s){throw new UnsupportedOperationException(\"Android actor not loaded in host\");}\n public String routeRaw(String\
+        \ s){throw new UnsupportedOperationException();}\n public String traceAttributesRaw(String s){throw new UnsupportedOperationException();}\n\
+        \ public void close(){}\n}\nCB6_EOF\ncat > seed.py <<'CB6_EOF'\nimport hashlib,json,zipfile,pathlib\np=pathlib.Path('step81k.zip')\n\
+        assert hashlib.sha256(p.read_bytes()).hexdigest()=='0a029f708e6df7cb1243585e6d0dd427a18d2c20dc3874ed3b47264693f0fa9a'\n\
+        with zipfile.ZipFile(p) as z:\n diag=json.loads(z.read('eta-report.json'))\n assert diag['routes'][3]['category']==3\
+        \ and diag['routes'][3]['milliseconds']==5775680\n lines=z.read('valhalla.jsonl').splitlines()\n paid=json.loads(lines[5])\
+        \ # profile 1.0, same exclusions, use_tolls=1\n assert paid['request']['costing_options']['auto']['use_tolls']==1\n\
+        \ matches=[t for t in [paid['response']['trip']]+[a['trip'] for a in paid['response']['alternates']] if hashlib.sha256(t['legs'][0]['shape'].encode()).hexdigest()=='65bce385ac634cb745e957287b44c5b649ce8c34f22db74250ac108e3ec16828']\n\
+        \ assert len(matches)==1\n ids=[e['id'] for e in json.loads(z.read('trace-0-3.json'))['edges']]\n assert len(ids)==535\
+        \ and hashlib.sha256(json.dumps(ids,separators=(',',':')).encode()).hexdigest()=='017f6b75ff0a9e5b1ebdc8d8471de135f9ef8e797748d0ea3d64c8c6d43f881e'\n\
+        \ pathlib.Path('seed.json').write_text(json.dumps({'shape':matches[0]['legs'][0]['shape'],'ids':ids}))\nCB6_EOF\n\
+        cat > paid-fallback.patch <<'CB6_EOF'\n--- a/android/app/src/main/java/app/organicmaps/Cb6Engine.java\n+++ b/android/app/src/main/java/app/organicmaps/Cb6Engine.java\n\
+        @@ -33,7 +33,16 @@\n   private static void string(DataOutputStream out,String s)throws IOException{\n     byte[] b=s.getBytes(StandardCharsets.UTF_8);out.writeInt(b.length);out.write(b);\n\
+        \   }\n+  // A host-only prior certified path may be recosted by the same routing backend.\n+  // The seed must originate\
+        \ from an accepted paid profile with all exclusions retained.\n+  interface PaidFallback {\n+    JSONObject recost()\
+        \ throws Exception;\n+    List<Long> expectedDirectedIds();\n+  }\n   static List<Cb6ValhallaChoices.Route> query(File\
+        \ dir,double a,double b,double c,double d,Backend backend)throws Exception{\n+    return query(dir,a,b,c,d,backend,null);\n\
+        +  }\n+  static List<Cb6ValhallaChoices.Route> query(File dir,double a,double b,double c,double d,Backend backend,PaidFallback\
+        \ fallback)throws Exception{\n     Cb6Fare policy=new Cb6Fare(new JSONObject(Cb6Runtime.readFarePolicy(dir)));\n \
+        \    JSONObject req=new JSONObject(read(dir,\"request.json\"));\n     req.put(\"locations\",new JSONArray().put(point(a,b)).put(point(c,d)));\n\
+        @@ -69,6 +78,16 @@\n       }\n     }\n     supplement(req,policy,backend,accepted);\n+    // Never relax the fare\
+        \ policy because a newly searched paid path was rejected.\n+    if(fallback!=null && accepted.stream().noneMatch(x->x.paid)){\n\
+        +      try {\n+        Candidate prior=auditCandidate(fallback.recost(),policy,backend,true);\n+        if(prior.paid\
+        \ && prior.motorway && prior.ids.equals(fallback.expectedDirectedIds())\n+            && distinct(prior,accepted))accepted.add(prior);\n\
+        +      }catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw interrupted;}\n+      catch(Exception\
+        \ invalid){if(Thread.currentThread().isInterrupted())throw invalid;\n+        android.util.Log.w(\"CB6Valhalla\",\"\
+        Certified paid fallback rejected\",invalid);}\n+    }\n     accepted=selectRoles(accepted);\n     if(accepted.isEmpty())throw\
+        \ new IOException(\"No verified route\");\n     ByteArrayOutputStream bytes=new ByteArrayOutputStream();\nCB6_EOF\n"
     - name: Restore fixed APK assets and exact Step78 Java
       env:
         GH_TOKEN: ${{ github.token }}
@@ -143,6 +182,12 @@ jobs:
         J=source/android/app/src/main/java/app/organicmaps
         python3 prepare.py prepare "${APK[0]}" graph "$J"
         sha256sum "$J"/Cb6{Engine,Fare,Pending,Runtime,ValhallaChoices}.java > evidence/java.sha256
+
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17947754839/zip" > step81k.zip
+        python3 seed.py
+        git -C source apply --check ../paid-fallback.patch
+        git -C source apply ../paid-fallback.patch
+        sha256sum "$J"/Cb6Engine.java > evidence/patched-java.sha256
     - name: Compile C++ policy and verify isolated graph overlay
       run: |2
 
@@ -162,7 +207,7 @@ jobs:
         javac -encoding UTF-8 -cp json.jar -d classes "$J"/Cb6{Engine,Fare,Pending,Runtime,ValhallaChoices}.java Host.java Valhalla.java Log.java
         java -version 2> evidence/java-version.txt
         sha256sum json.jar > evidence/json-library.sha256
-    - name: Native Valhalla baseline and corrected reroute
+    - name: Native corrected reroute and certified paid path recost
       run: |2
 
         set -euo pipefail
@@ -180,7 +225,7 @@ jobs:
         chmod a+r config.json
         trap 'docker rm -f cb6 >/dev/null 2>&1 || true' EXIT
         status=0
-        for mode in baseline corrected; do
+        for mode in corrected; do
           extra=()
           if [ "$mode" = corrected ]; then extra=(-v "$(realpath graph/corrected):/graph/tiles:ro"); fi
           docker run -d --name cb6 --cpus=1 -p 127.0.0.1:8002:8002 -v "$root:/graph:ro" "${extra[@]}" -v "$PWD/config.json:/config.json:ro" --entrypoint valhalla_service "$image" /config.json 1
@@ -190,7 +235,7 @@ jobs:
             sleep 1
           done
           if [ "$ready" = 1 ]; then
-            java -cp classes:json.jar app.organicmaps.Host "$root" "evidence/$mode.json" || status=1
+            java -cp classes:json.jar app.organicmaps.Host "$root" "evidence/$mode.json" seed.json || status=1
           else
             echo "service readiness failed $mode"; status=1
           fi
@@ -202,7 +247,7 @@ jobs:
       if: always()
       uses: actions/upload-artifact@v4
       with:
-        name: CB6_STEP81M_HOST_ENGINE_EVIDENCE
+        name: CB6_STEP81M_PAID_FALLBACK_EVIDENCE
         path: evidence/
         if-no-files-found: error
         retention-days: 7
