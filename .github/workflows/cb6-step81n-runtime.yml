@@ -329,6 +329,11 @@ jobs:
         \ for c in calls),'native edge time mismatch')\np('evidence/compare.json').write_text(json.dumps({'status':'PASS','roles':4,'step81m_exact_packet_sha_matches':4,'matched_weight_eta_guidance':4,'paid_seed_same_exclusions':True,'paid_seed_same_directed_ids':535,'paid_seed_source':'fresh\
         \ original-graph same request, not fixed seed file','paid_seed_binding_negative_tests':7,'original_manifest':cache['manifest'],'corrected_cache_recovery':True},indent=2))\n\
         print('PRODUCT_HOST_COMPARE_PASS',[(k,x['seconds']) for k,x in sorted(r.items())])\nCB6_EOF\n"
+    - name: Select exact product JDK21
+      uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '21'
     - name: Restore fixed APK assets and exact product Java
       env:
         GH_TOKEN: ${{ github.token }}
