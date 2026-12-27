@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "scope": "fixed graph 50466133612",
+  "rules": [
+    {
+      "road": "音中道路",
+      "route": "E5",
+      "from": "音威子府IC",
+      "to": "中川IC",
+      "length_km": 19,
+      "fare": "free",
+      "match": {
+        "name": "音中道路",
+        "road_class": 0,
+        "use": 0,
+        "shortcut": false,
+        "link": false
+      },
+      "source": "https://www.hkd.mlit.go.jp/as/release/pm5osg0000000mto-att/fvme8k0000000zwo.pdf",
+      "source_date": "2026-02-26",
+      "source_status": "inherited from prior discussion; source PDF not independently fetched in this turn",
+      "eta_reference_kmh": {
+        "tunnel": 70,
+        "other": 80
+      },
+      "eta_reference_type": "travel speed, not statutory speed limit",
+      "prior_isolated_run": 52053063219,
+      "prior_approved_count": 3
+    }
+  ],
+  "default": "retain unresolved; do not infer fare from raw toll flag"
+}
