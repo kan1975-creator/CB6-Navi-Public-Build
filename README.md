@@ -1,1 +1,1 @@
-Step81N isolated product source integration and host-only verification. No APK builds or deployment.
+Step81O isolated E62 corridor route verification. No APK build or deployment.
