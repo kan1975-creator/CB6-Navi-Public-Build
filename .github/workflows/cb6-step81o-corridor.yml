@@ -190,7 +190,51 @@ jobs:
         \ to be limits.\n  if (e.limit != -1) {\n    if (e.limit >= 1 && e.limit <= 250)\n      return {std::min(old,e.limit),\
         \ old > e.limit ? \"explicit_limit_cap\" : \"explicit_limit_preserved\"};\n    return {old,\"limit_unknown_or_special\"\
         };\n  }\n  if (e.speed_type != 1) return {old,\"tagged_or_unverified_source\"};\n  return {std::min(old,candidate_cap),\
-        \ old > candidate_cap ? \"classified_trunk_cap\" : \"already_below_cap\"};\n}\n}\nCB6_EOF\n"
+        \ old > candidate_cap ? \"classified_trunk_cap\" : \"already_below_cap\"};\n}\n}\nCB6_EOF\ncat > compare_segments.py\
+        \ <<'CB6_EOF'\nimport json, pathlib, zipfile, math, copy, sys, collections\nfrom compare_routes import call,decode,encode,corridor,digest,need,westbound,line_from,factor,point,tile_scan\n\
+        P=pathlib.Path\ndef nodepoint(x,typ='break_through'):\n pts=x['shape'];p=pts[0];q=pts[1]\n lon,lat=p\n heading=(math.degrees(math.atan2((q[0]-p[0])*math.cos(math.radians(lat)),q[1]-p[1]))+360)%360\n\
+        \ return {'lat':lat,'lon':lon,'type':typ,'heading':round(heading),'heading_tolerance':40,'radius':15}\nattrs=['edge.id','edge.length','edge.toll','edge.use','edge.road_class','edge.names','edge.speed','edge.speed_limit','edge.begin_shape_index','edge.end_shape_index','edge.source_percent_along','edge.target_percent_along','node.elapsed_time','node.transition_time']\n\
+        def inspect(label,req,pol,rawdir,seq):\n res=call('route',req)\n if 'trip' not in res:return {'profile':label,'error':res.get('error',res.get('error_code'))}\n\
+        \ t=res['trip'];s=t['summary']\n x={'profile':label,'legs':len(t['legs']),'metres':round(s['length']*1000),'seconds':s.get('time_unweighted'),'weight':s.get('cost'),'raw_time':s.get('time')}\n\
+        \ edges=[];shape=[];leg_results=[];trace_time=0\n for i,leg in enumerate(t['legs']):\n  p=decode(leg['shape'])\n \
+        \ if shape and shape[-1]!=p[0]:\n   x['trace_error']='leg geometry discontinuity';return x\n  base=max(0,len(shape)-1)\n\
+        \  if not shape:shape=p\n  else:shape+=p[1:]\n  tr=call('trace_attributes',{'costing':'auto','shape_match':'edge_walk','encoded_polyline':leg['shape'],'filters':{'action':'include','attributes':attrs}})\n\
+        \  if not tr.get('edges') or tr.get('alternate_paths'):\n   x['trace_error']='leg '+str(i)+': '+str(tr.get('error',tr.get('error_code','ambiguous')));x['leg_results']=leg_results;return\
+        \ x\n  a=tr['edges'];leg_time=a[-1].get('end_node',{}).get('elapsed_time')\n  if leg_time is None:x['trace_error']='no\
+        \ leg elapsed';return x\n  leg_results.append({'leg':i,'edge_count':len(a),'trace_seconds':leg_time,'route_seconds':leg['summary'].get('time_unweighted'),'path_sha':digest(json.dumps([e['id']\
+        \ for e in a],separators=(',',':')).encode())})\n  for e in a:\n   e=copy.deepcopy(e)\n   for k in ('begin_shape_index','end_shape_index'):\n\
+        \    if k in e:e[k]+=base\n   if 'elapsed_time' in e.get('end_node',{}):e['end_node']['elapsed_time']+=trace_time\n\
+        \   if edges and e['id']==edges[-1]['id']:\n    # At splits inside a directed edge only, preserve direction and the\
+        \ complete distance.\n    if e.get('road_class')!=edges[-1].get('road_class') or e.get('use')!=edges[-1].get('use')\
+        \ or e.get('toll')!=edges[-1].get('toll'):\n     x['trace_error']='split metadata mismatch';return x\n    edges[-1]['length']+=e['length'];edges[-1]['end_shape_index']=e.get('end_shape_index');edges[-1]['end_node']=e.get('end_node',{})\n\
+        \   else:edges.append(e)\n  trace_time+=leg_time\n x['leg_results']=leg_results;x['trace_seconds']=round(trace_time,3)\n\
+        \ x['edge_count']=len(edges);x['path_sha']=digest(json.dumps([e['id'] for e in edges],separators=(',',':')).encode())\n\
+        \ x['formal_free_km']=round(sum(e['length'] for e in edges if e['id'] in pol['free']),3)\n x['raw_toll_km']=round(sum(e['length']\
+        \ for e in edges if e['toll']),3)\n x['formal_paid_edges']=sum(e['id'] in pol['paid'] for e in edges);x['formal_partial_edges']=sum(e['id']\
+        \ in pol['partial'] for e in edges)\n groups=[];idx=0\n while idx<len(edges):\n  if not corridor(edges[idx]):idx+=1;continue\n\
+        \  j=idx\n  while idx<len(edges) and corridor(edges[idx]):idx+=1\n  a=edges[j:idx];first=a[0].get('begin_shape_index');last=a[-1].get('end_shape_index')\n\
+        \  groups.append({'count':len(a),'km':round(sum(e['length'] for e in a),3),'formal_free_km':round(sum(e['length']\
+        \ for e in a if e['id'] in pol['free']),3),'new_raw_toll_km':round(sum(e['length'] for e in a if e['toll'] and e['id']\
+        \ not in pol['free']),3),'paid_count':sum(e['id'] in pol['paid'] for e in a),'partial_count':sum(e['id'] in pol['partial']\
+        \ for e in a),'from':shape[first] if first is not None and first<len(shape) else None,'to':shape[last] if last is\
+        \ not None and last<len(shape) else None,'path_sha':digest(json.dumps([e['id'] for e in a],separators=(',',':')).encode())})\n\
+        \ x['e62_groups']=groups;x['e62_mainline_km']=round(sum(z['km'] for z in groups),3)\n x['ic_labels']=list(dict.fromkeys(n\
+        \ for l in t['legs'] for m in l['maneuvers'] for k in ['exit_name_elements','exit_branch_elements','exit_toward_elements']\
+        \ for e in m.get('sign',{}).get(k,[]) for n in [e['text']]))[:25]\n filename=f'segment-{seq}.json';x['trace_file']=filename\n\
+        \ (rawdir/filename).write_text(json.dumps({'edges':edges,'trip':t,'request':req},ensure_ascii=False))\n return x\n\
+        def main():\n root=P('graph/cb6-vh-50466133612');rows,n=tile_scan(root);path=westbound(rows)\n with zipfile.ZipFile('step81k.zip')\
+        \ as z:loc=json.loads(z.read('valhalla.jsonl').splitlines()[1])['request']['locations']\n req=json.loads((root/'request.json').read_text());req['locations']=loc;req['alternates']=0\n\
+        \ pol=json.loads((root/'cb6_fare_policy_50466133612_v2.json').read_text())\n for k in ('free','paid','partial'):pol[k]=set(pol[k])\n\
+        \ line=line_from(path[14:]);tests=[]\n def add(label,points=None,only=False,term=False):\n  r=copy.deepcopy(req);r['linear_cost_factors']=[factor(line,.5)]\n\
+        \  if term:r['linear_cost_factors']=[factor(line_from(path[94:133]),.5),factor(line_from(path[133:]),.05)]\n  if points:r['locations']=points\
+        \ if only else [loc[0]]+points+[loc[1]]\n  tests.append((label,r))\n for label,i in [('fukagawa_west',15),('chippubetsu_area',49),('numata_area',84),('hokuryu_area',96),('horonuka_area',114)]:\n\
+        \  add('break_'+label+'_to_rumoi',[nodepoint(path[i]),nodepoint(path[142])])\n add('break_fukagawa_west_only',[nodepoint(path[15])])\n\
+        \ add('break_numata_only',[nodepoint(path[84])])\n add('terminal_preference_only',term=True)\n # Native mainline boundary\
+        \ proof, NOT a city-to-city ETA or route recommendation.\n add('official_mainline_anchor_test',[nodepoint(path[14],'break'),dict(lat=path[-1]['shape'][-1][1],lon=path[-1]['shape'][-1][0],type='break',radius=15)],only=True)\n\
+        \ add('terminal_mainline_anchor_test',[nodepoint(path[133],'break'),dict(lat=path[-1]['shape'][-1][1],lon=path[-1]['shape'][-1][0],type='break',radius=15)],only=True)\n\
+        \ raw=P('private-traces');raw.mkdir(exist_ok=True)\n out=[]\n for i,(tag,r) in enumerate(tests):\n  x=inspect(tag,r,pol,raw,i);out.append(x);print(tag,x.get('metres'),x.get('seconds'),x.get('e62_mainline_km'),x.get('formal_free_km'),x.get('trace_error',x.get('error')),flush=True)\n\
+        \ P('evidence/segmented-comparison.json').write_text(json.dumps({'candidates':out},ensure_ascii=False,indent=2))\n\
+        if __name__=='__main__':main()\nCB6_EOF\n"
     - name: Restore fixed APK graph and exact official fare implementation
       env:
         GH_TOKEN: ${{ github.token }}
@@ -225,7 +269,7 @@ jobs:
         assert h=='070da8e829b2712f7e200d11f5b2889ed2c0ee4134bbea07210cb1f68b19dc28'
         pathlib.Path('evidence/corrected-manifest.sha256').write_text(h+'\n')
         PY2
-    - name: Native comparison of expanded preferences and actual IC entry routes
+    - name: Native segmented exact edge-walk and terminal preference comparison
       run: |2
 
         set -euo pipefail
@@ -248,7 +292,7 @@ jobs:
          sleep 1
         done
         test "$ready" = 1
-        python3 compare_routes.py
+        python3 compare_segments.py
     - name: Run unchanged formal Java fare audit on every native route candidate
       run: |2
 
@@ -260,7 +304,7 @@ jobs:
         java -cp classes:json.jar app.organicmaps.FareAudit graph/cb6-vh-50466133612/cb6_fare_policy_50466133612_v2.json private-traces evidence/fare-audit.json
         python3 - <<'PY2'
         import json,pathlib
-        p=pathlib.Path('evidence/comparison.json');a=json.loads(p.read_text());b={x['trace_file']:x for x in json.loads(pathlib.Path('evidence/fare-audit.json').read_text())}
+        p=pathlib.Path('evidence/segmented-comparison.json');a=json.loads(p.read_text());b={x['trace_file']:x for x in json.loads(pathlib.Path('evidence/fare-audit.json').read_text())}
         for x in a['candidates']:
          if x.get('trace_file') in b:x.update(b[x['trace_file']])
         p.write_text(json.dumps(a,ensure_ascii=False,indent=2))
@@ -269,7 +313,7 @@ jobs:
       if: always()
       uses: actions/upload-artifact@v4
       with:
-        name: CB6_STEP81O_CORRIDOR_EVIDENCE
+        name: CB6_STEP81O_SEGMENTED_EVIDENCE
         path: evidence/
         if-no-files-found: error
         retention-days: 7
