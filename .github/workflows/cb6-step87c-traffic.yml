@@ -126,7 +126,7 @@ jobs:
               subprocess.run(['docker','pull',IMAGE],check=True)
               subprocess.run(['docker','image','inspect',IMAGE,'--format','{{json .RepoDigests}}'],check=True)
               mounts=['-v',f'{graph}:/graph:ro','-v',f'{work}:/work']
-              subprocess.run(['docker','run','--rm','--network=none',*mounts,'--entrypoint','valhalla_build_extract',IMAGE,'-c','/work/extract.json','-t','-v'],check=True)
+              subprocess.run(['docker','run','--rm','--network=none','--user',f'{os.getuid()}:{os.getgid()}',*mounts,'--entrypoint','valhalla_build_extract',IMAGE,'-c','/work/extract.json','-t','-v'],check=True)
               traffic=Traffic(work/'traffic.tar',graph)
               report.update({'runtime_sha256':RUNTIME_SHA,'artifact_sha256':ARTIFACT_SHA,'tile_count':414,'directed_edges':traffic.edge_count,
                   'traffic_tar_bytes':traffic.path.stat().st_size,'traffic_skeleton_sha256':traffic.baseline_sha,'traffic_header_version':3})
