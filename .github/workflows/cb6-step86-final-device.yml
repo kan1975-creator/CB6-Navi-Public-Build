@@ -297,9 +297,9 @@ jobs:
               packets=[(i,p) for i,p in enumerate(last["packets"]) if p]
               if len(packets)!=4: raise ValueError("Expected four nonempty route packets; got "+str(len(packets)))
               cats={i:int(p.splitlines()[1].split()[2]) for i,p in packets}
-              if sorted(cats.values())!=[0,1,2,3]: raise ValueError("Route category mismatch "+str(cats))
+              if sorted(cats.values())!=[0,0,1,3]: raise ValueError("Route category mismatch "+str(cats))
               if len({p.splitlines()[0] for _,p in packets})!=4: raise ValueError("Duplicate route geometry")
-              if last["mode"]==4 or cats.get(last["pick"]) not in (0,1,2): raise ValueError("Paid/invalid initial recommendation")
+              if last["mode"]==4 or cats.get(last["pick"]) not in (0,1): raise ValueError("Paid/invalid initial recommendation")
               report["four_route_import"]={"status":"PASS","categories":cats,"initial_selected":last["pick"],"initial_mode":last["mode"]}
               events=[last]
               raw=readlines(ev/"valhalla.jsonl")
@@ -310,6 +310,8 @@ jobs:
               if not responses: report["missing"].append("Raw route JSON unavailable")
               if not any(any(f["path"].endswith("/time_unweighted") for f in v["fields"]) for v in report["raw_time_fields"]): report["missing"].append("Raw time_unweighted unavailable")
               report["ui_text"]=[n.get("text") or n.get("content-desc") for n in E.parse(ev/"routes.xml").iter("node") if n.get("text") or n.get("content-desc")]
+              report["ui_four_route_labels"]={label:any(label in txt for txt in report["ui_text"]) for label in ("無料高速道路優先","一般道路①","一般道路②","有料高速")}
+              if not all(report["ui_four_route_labels"].values()): report["errors"].append("Missing four route UI labels")
               root="/data/user/0/jp.cb6.navi/files/cb6-vh-50466133612"
               report["graph_id"]=adb("shell","cat",root+"/graph.id")
               if report["graph_id"]!="50466133612": raise ValueError("Unexpected runtime graph identity")
@@ -335,6 +337,8 @@ jobs:
                           edges=result.get("edges",[])
                           if not edges or result.get("alternate_paths"): raise ValueError("No unique edge_walk")
                           route["edge_count"]=len(edges)
+                          route["raw_toll_flag_count"]=sum(e.get("toll") is True for e in edges)
+                          route["raw_toll_flag_scope"]="OSM/Valhalla flags only, not independent official fare verdict"
                           route["directed_edge_ids_complete"]=all(type(e.get("id")) is int and e["id"]>0 for e in edges)
                           route["edges_with_speed"]=sum(type(e.get("speed")) in (float,int) for e in edges)
                           route["edges_with_length"]=sum(type(e.get("length")) in (float,int) for e in edges)
