@@ -26,6 +26,46 @@
       "eta_reference_type": "travel speed, not statutory speed limit",
       "prior_isolated_run": 52053063219,
       "prior_approved_count": 3
+    },
+    {
+      "road": "道東自動車道",
+      "from": "千歳恵庭JCT",
+      "to": "本別IC",
+      "fare": "paid",
+      "source": "https://www.e-nexco.co.jp/special/hokkaido4lane/map/index.html",
+      "match_type": "section_membership"
+    },
+    {
+      "road": "道東自動車道",
+      "from": "本別JCT",
+      "to": "足寄IC",
+      "fare": "paid",
+      "source": "https://www.e-nexco.co.jp/special/hokkaido4lane/map/index.html",
+      "match_type": "section_membership"
+    },
+    {
+      "road": "道東自動車道",
+      "from": "本別IC",
+      "to": "釧路別保IC",
+      "fare": "free",
+      "source": "https://www.city.kushiro.lg.jp/machi/michikawa/1004401/1004428/1004436.html",
+      "match_type": "section_membership"
+    },
+    {
+      "road": "帯広広尾自動車道",
+      "from": "帯広JCT",
+      "to": "忠類大樹IC",
+      "fare": "free",
+      "source": "https://search.w-nexco.co.jp/mobile/ref_road.php?an=1&s=2&si=1201006&v=1",
+      "section_source": "https://www.hkd.mlit.go.jp/ob/douro_keikaku/douro/fns6al0000004x4m.html",
+      "match_type": "mainline_membership"
+    },
+    {
+      "road": "旭川紋別自動車道",
+      "fare": "free",
+      "source": "https://search.w-nexco.co.jp/mobile/ref_road.php?an=1&s=2&si=1201006&v=1",
+      "match_type": "mainline_membership",
+      "source_limitation": "legacy NEXCO route selector; exact endpoints not established by this source"
     }
   ],
   "default": "retain unresolved; do not infer fare from raw toll flag"
