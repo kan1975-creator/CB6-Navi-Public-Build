@@ -254,27 +254,51 @@ jobs:
         echo '0a029f708e6df7cb1243585e6d0dd427a18d2c20dc3874ed3b47264693f0fa9a  step81k.zip' | sha256sum -c -
         gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17950205561/zip" > step81n.zip
         echo '04d393407753bff3b852838b19a33ef1811d779535139eea5277bce982669183  step81n.zip' | sha256sum -c -
-    - name: Inspect only three overlapping partial IDs
+    - name: Inspect three partial overlaps using verified generic parser
       run: |
         set -euo pipefail
-        python3 - <<'PY'
-        import json,pathlib,re
-        from corridor import tile_scan
+        cat > classify.py <<'PY'
+        import collections,json,pathlib,re,struct
         P=pathlib.Path
         root=P('graph/cb6-vh-50466133612')
+        java=P('source/android/app/src/main/java/app/organicmaps/Cb6Pending.java')
+        ids=set(map(int,re.findall(r'\b(\d+)L\b',java.read_text())))
+        assert len(ids)==4057,len(ids)
         f=json.loads((root/'cb6_fare_policy_50466133612_v2.json').read_text())
-        pending=set(map(int,re.findall(r'\b(\d+)L\b',P('source/android/app/src/main/java/app/organicmaps/Cb6Pending.java').read_text())))
-        target=pending & set(f['partial'])
-        assert len(target)==3,target
-        rows,n=tile_scan(root)
-        hits=[r for r in rows if r['id'] in target]
-        assert len(hits)==3,len(hits)
-        out={'target_count':len(target),'rows':[{k:r[k] for k in ('names','class','use','speed','toll','metres') if k in r} for r in hits],'approved_changes':0}
-        P('evidence/partial-boundary.json').write_text(json.dumps(out,ensure_ascii=False,indent=2))
-        print('PARTIAL_OVERLAP',len(hits))
+        sets={k:set(f[k]) for k in ('free','paid','partial')}
+        sets['access']={i for c in f['access'] for i in c['chain']}
+        ids=ids & sets['partial']
+        assert len(ids)==3
+        rows={};total=0
+        for path in sorted((root/'tiles').rglob('*.gph')):
+         b=path.read_bytes();base=struct.unpack_from('<Q',b,0)[0]&((1<<46)-1);cnt=struct.unpack_from('<Q',b,40)[0];n=(cnt>>21)&((1<<21)-1);total+=n
+         st=272+32*(cnt&((1<<21)-1))+8*(struct.unpack_from('<I',b,48)[0]&((1<<22)-1));info,txt=struct.unpack_from('<II',b,104)
+         assert b[16:31]==b'3.9.3-266e7d5da' and st+48*n<=info<=txt<=len(b)
+         for eid in ids:
+          if eid&((1<<25)-1)!=base:continue
+          i=eid>>25
+          if i>=n:continue
+          w0,w1,w2,w3,w4,w5=struct.unpack_from('<6Q',b,st+48*i);off=info+(w1&((1<<25)-1))+(((w3>>61)&1)<<25)
+          assert off+12<=txt
+          nn=struct.unpack_from('<I',b,off+8)[0]&15;names=[]
+          for j in range(nn):
+           a=struct.unpack_from('<I',b,off+12+4*j)[0]
+           if a>>29&1:continue
+           pos=txt+(a&0xffffff);assert pos<len(b)
+           names.append(b[pos:b.index(0,pos)].decode('utf8',errors='replace'))
+          assert eid not in rows
+          rows[eid]=(tuple(sorted(names)) or ('UNNAMED',),(w2>>54)&7,(w2>>40)&63,bool(w2>>60&1),w2&255,bool(w5>>60&1),bool(w5>>63&1),tuple(k for k,v in sets.items() if eid in v))
+        assert total==2508718,total
+        assert len(rows)==3
+        groups=collections.Counter(rows.values())
+        result=dict(total=total,pending=len(ids),matched=len(rows),missing_count=len(ids-rows.keys()),groups=[dict(names=k[0],road_class=k[1],use=k[2],toll=k[3],speed=k[4],shortcut=k[5],link=k[6],formal=k[7],count=v) for k,v in groups.most_common()],approved_changes=0)
+        P('evidence/partial-boundary.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
+        print('PENDING',len(ids),'MATCHED',len(rows),'MISSING',len(ids-rows.keys()),'GROUPS',len(groups))
         PY
+        python3 -m py_compile classify.py
+        python3 classify.py
         sha256sum evidence/partial-boundary.json > evidence/SHA256SUMS
-    - name: Upload limited boundary evidence
+    - name: Upload aggregate classification only
       uses: actions/upload-artifact@v4
       with:
         name: CB6_STEP81R_PARTIAL_BOUNDARY
