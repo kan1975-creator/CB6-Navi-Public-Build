@@ -1,1 +1,1 @@
-CB6 Step81M isolated host routing audit. No product builds or deployments.
+Step81N isolated product source integration and host-only verification. No APK builds or deployment.
