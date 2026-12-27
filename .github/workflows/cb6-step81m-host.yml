@@ -1,0 +1,208 @@
+name: CB6 Step81M isolated host engine ETA
+'on':
+  push:
+    branches:
+    - cb6-step81m-eta-host-20261227
+    paths:
+    - .github/workflows/cb6-step81m-host.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+    - name: Materialize host-only verification code
+      run: "set -euo pipefail\nmkdir -p evidence\ncat > overlay.cpp <<'CB6_EOF'\n#include \"cb6_eta_speed_policy.hpp\"\n#include\
+        \ <cstdint>\n#include <fstream>\n#include <filesystem>\n#include <iostream>\n#include <vector>\n#include <unordered_set>\n\
+        #include <cstring>\n#include <map>\nnamespace fs=std::filesystem;\nusing U=uint64_t;\ntemplate<class T>T get(const\
+        \ std::vector<unsigned char>& a,size_t i){if(i+sizeof(T)>a.size())throw std::runtime_error(\"bounds\");T v;std::memcpy(&v,a.data()+i,sizeof\
+        \ v);return v;}\nint main(int argc,char**argv){\n if(argc!=4) return 2;\n std::unordered_set<U> protected_ids;std::ifstream\
+        \ protected_file(argv[3]);U id;while(protected_file>>id)protected_ids.insert(id);\n if(protected_ids.empty())throw\
+        \ std::runtime_error(\"missing formal protections\");\n fs::path src=argv[1],dst=argv[2];if(fs::exists(dst)||src==dst)throw\
+        \ std::runtime_error(\"destination exists\");\n unsigned tiles=0,changed_tiles=0;U edges=0,changes=0,protected_count=0,shortcuts=0;\n\
+        \ std::map<int,U> old_speeds;\n for(auto const& f:fs::recursive_directory_iterator(src)){\n  if(!f.is_regular_file()||f.path().extension()!=\"\
+        .gph\")continue;\n  std::ifstream in(f.path(),std::ios::binary);std::vector<unsigned char>b((std::istreambuf_iterator<char>(in)),{});\n\
+        \  if(b.size()<272||std::string((char*)&b[16],15)!=\"3.9.3-266e7d5da\")throw std::runtime_error(\"wrong graph version\"\
+        );\n  U tileid=get<U>(b,0)&((1ULL<<46)-1), counts=get<U>(b,40);\n  U n=(counts>>21)&((1<<21)-1), start=272+32*(counts&((1<<21)-1))+8*(get<uint32_t>(b,48)&((1<<22)-1));\n\
+        \  U info=get<uint32_t>(b,104), endinfo=get<uint32_t>(b,108);\n  if(start+48*n>info||info>endinfo||endinfo>b.size())throw\
+        \ std::runtime_error(\"bad tile layout\");\n  U change=0;\n  for(U i=0;i<n;i++){\n   U pos=start+48*i,w1=get<U>(b,pos+8),w2=get<U>(b,pos+16),w3=get<U>(b,pos+24),w5=get<U>(b,pos+40);\n\
+        \   U eid=tileid|(i<<25); bool prot=protected_ids.count(eid);\n   edges++;protected_count+=prot;shortcuts+=(w5>>60)&1;\n\
+        \   int old=w2&255;\n   if(prot||((w2>>54)&7)!=1||((w2>>40)&63)!=0||((w2>>60)&1)||((w5>>63)&1)||((w5>>60)&1)||old<1||old>250)continue;\n\
+        \   U off=info+(w1&((1ULL<<25)-1))+(((w3>>61)&1)<<25);\n   if(off+12>endinfo)throw std::runtime_error(\"edgeinfo layout\"\
+        );\n   int limit=b[off+6];if(limit==0)limit=-1;\n   cb6::eta::Edge e{int((w2>>54)&7),int((w2>>40)&63),int((w5>>61)&1),old,old,limit,\n\
+        \      prot,bool((w2>>60)&1),bool((w5>>63)&1),bool((w5>>60)&1),bool(((w2>>8)&65535)||((w2>>63)&1))};\n   auto d=cb6::eta::EffectiveSpeed(e,60);\n\
+        \   if(d.speed!=old){if(d.speed>old||d.speed<1)throw std::runtime_error(\"invalid result\");b[pos+16]=d.speed;change++;old_speeds[old]++;}\n\
+        \  }\n  fs::path target=dst/fs::relative(f.path(),src);fs::create_directories(target.parent_path());\n  std::ofstream\
+        \ out(target,std::ios::binary);out.write((char*)b.data(),b.size());if(!out)throw std::runtime_error(\"write failed\"\
+        );\n  tiles++;changed_tiles+=(change>0);changes+=change;\n }\n if(tiles!=414||changes==0)throw std::runtime_error(\"\
+        incomplete overlay\");\n std::cout<<\"{\\\"tiles\\\":\"<<tiles<<\",\\\"edges\\\":\"<<edges<<\",\\\"changed_tiles\\\
+        \":\"<<changed_tiles<<\",\\\"changed_edges\\\":\"<<changes<<\",\\\"protected_edges\\\":\"<<protected_count<<\",\\\"\
+        shortcuts_unchanged\\\":\"<<shortcuts<<\",\\\"protected_ids\\\":\"<<protected_ids.size()<<\",\\\"old_speeds\\\":{\"\
+        ;\n bool first=true;for(auto [s,c]:old_speeds){if(!first)std::cout<<\",\";first=false;std::cout<<\"\\\"\"<<s<<\"\\\
+        \":\"<<c;}std::cout<<\"}}\\n\";\n}\nCB6_EOF\ncat > cb6_eta_speed_policy.hpp <<'CB6_EOF'\n#pragma once\n#include <algorithm>\n\
+        #include <stdexcept>\nnamespace cb6::eta {\nstruct Edge {\n  int road_class, use, speed_type, graph_speed, observed_speed,\
+        \ limit;\n  bool fare_protected, toll, link, shortcut, has_flow;\n};\nstruct Decision { int speed; const char* reason;\
+        \ };\ninline Decision EffectiveSpeed(const Edge& e, int candidate_cap) {\n  if (candidate_cap < 1 || candidate_cap\
+        \ > 250 ||\n      e.observed_speed < 1 || e.observed_speed > 250)\n    throw std::invalid_argument(\"invalid speed\
+        \ or cap\");\n  const int old = e.observed_speed;\n  if (e.fare_protected) return {old,\"fare_protected\"};\n  if\
+        \ (e.road_class != 1 || e.use != 0 || e.toll || e.link || e.shortcut)\n    return {old,\"outside_target\"};\n  if\
+        \ (e.has_flow || e.graph_speed != old) return {old,\"flow_or_runtime_override\"};\n  // Trace's explicit speed limit\
+        \ is metadata, not an observed traffic speed.\n  // -1 denotes absence; other unknown/special values are not assumed\
+        \ to be limits.\n  if (e.limit != -1) {\n    if (e.limit >= 1 && e.limit <= 250)\n      return {std::min(old,e.limit),\
+        \ old > e.limit ? \"explicit_limit_cap\" : \"explicit_limit_preserved\"};\n    return {old,\"limit_unknown_or_special\"\
+        };\n  }\n  if (e.speed_type != 1) return {old,\"tagged_or_unverified_source\"};\n  return {std::min(old,candidate_cap),\
+        \ old > candidate_cap ? \"classified_trunk_cap\" : \"already_below_cap\"};\n}\n}\nCB6_EOF\ncat > prepare.py <<'CB6_EOF'\n\
+        import hashlib,json,pathlib,re,sys,zipfile,shutil,struct\nP=pathlib.Path\ndef sha(p): \n with p.open('rb') as f:return\
+        \ hashlib.file_digest(f,'sha256').hexdigest()\ndef need(b,m):\n if not b:raise ValueError(m)\ndef prepare(apk,root,java):\n\
+        \ need(sha(apk)=='bc82b960976020017c81d53ef8e9ac1aefc764fb26415805f85e0ca0e57bbc6d','APK hash')\n root.mkdir(exist_ok=True)\n\
+        \ runtime=root/'runtime.zip';fare=root/'fare.json'\n with zipfile.ZipFile(apk) as z:\n  for name,p,dig in [('assets/CB6_ARM64_Runtime_50466133612.zip',runtime,'22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05'),('assets/cb6_fare_policy_50466133612_v2.json',fare,'dfd8d14d2ca9d26292a9c6c04b28f4c2c23947e1c916ac3486296cceef5327ea')]:\n\
+        \   with z.open(name) as src,p.open('wb') as dst:shutil.copyfileobj(src,dst)\n   need(sha(p)==dig,'embedded hash')\n\
+        \ with zipfile.ZipFile(runtime) as z:z.extractall(root)\n graph=root/'cb6-vh-50466133612'\n need((graph/'graph.id').read_text().strip()=='50466133612','graph\
+        \ id')\n for line in (graph/'SHA256SUMS').read_text().splitlines():\n  h,n=line.split(maxsplit=1);need(sha(graph/n.strip())==h,'manifest\
+        \ mismatch')\n shutil.copy(fare,graph/'cb6_fare_policy_50466133612_v2.json')\n f=json.loads(fare.read_text());ids=set(f['free']+f['paid']+f['partial'])\n\
+        \ for c in f['access']:ids.update(c['chain'])\n for name,h in [('Cb6Fare.java','aef2a3a80565d20eca10df79bf6c11f8aa2e733e3427ef7d573d319627265b75'),('Cb6Engine.java','9b788be9b0d66658a05624df37e3768015117de9c5f436670879c9042ff2facc')]:need(sha(java/name)==h,'Java\
+        \ proof mismatch')\n for name in ['Cb6Fare.java','Cb6Engine.java','Cb6Pending.java']:\n  ids.update(map(int,re.findall(r'\\\
+        b([0-9]{8,15})L\\b',(java/name).read_text())))\n (root/'protected.txt').write_text(''.join(str(n)+'\\n' for n in sorted(ids)))\n\
+        \ return graph\ndef verify(graph,corrected,report):\n expected=json.loads(report.read_text())\n a=list(sorted((graph/'tiles').rglob('*.gph')));b=list(sorted(corrected.rglob('*.gph')))\n\
+        \ need(len(a)==len(b)==414,'tile count');changes=0;changed_tiles=0\n for p,q in zip(a,b):\n  need(p.relative_to(graph/'tiles')==q.relative_to(corrected),'tile\
+        \ path mismatch')\n  x=p.read_bytes();y=q.read_bytes();need(len(x)==len(y),'tile size mismatch')\n  if x==y:continue\n\
+        \  changed_tiles+=1;counts=struct.unpack_from('<Q',x,40)[0];n=(counts>>21)&((1<<21)-1);start=272+32*(counts&((1<<21)-1))+8*(struct.unpack_from('<I',x,48)[0]&((1<<22)-1));z=bytearray(y)\n\
+        \  for i in range(n):\n   j=start+i*48+16\n   if x[j]!=y[j]:\n    need(0<y[j]<x[j]<=250,'speed change invalid');z[j]=x[j];changes+=1\n\
+        \  need(bytes(z)==x,'non-speed byte difference')\n need(changes==expected['changed_edges'] and changed_tiles==expected['changed_tiles'],'diff\
+        \ count mismatch')\n for line in (graph/'SHA256SUMS').read_text().splitlines():\n  h,n=line.split(maxsplit=1);need(sha(graph/n.strip())==h,'original\
+        \ changed')\n print('BYTE_AUDIT_PASS',changes,changed_tiles,'original manifest unchanged')\nif __name__=='__main__':\n\
+        \ if sys.argv[1]=='prepare': print(prepare(*map(P,sys.argv[2:])))\n else:verify(*map(P,sys.argv[2:]))\nCB6_EOF\ncat\
+        \ > restore_java.py <<'CB6_EOF'\nimport base64,hashlib,io,pathlib,re,subprocess,sys,zipfile\nP=pathlib.Path\nb=P('step67d.zip').read_bytes()\n\
+        assert hashlib.sha256(b).hexdigest()=='4b37b68b99afd9108c0828c51bd2d82dd27c9559adbe006cbe92939ee000eb86'\nwith zipfile.ZipFile(io.BytesIO(b))\
+        \ as z:\n inner=z.read('CB6_Step67D_applied_source.zip');assert hashlib.sha256(inner).hexdigest()==z.read('SHA256SUMS').decode().split()[0]\n\
+        with zipfile.ZipFile(io.BytesIO(inner)) as z:\n for n in z.namelist():\n  if n.startswith('source/') and (n.endswith('/Cb6Engine.java')\
+        \ or n.endswith('/Cb6Fare.java') or n.endswith('/Cb6Pending.java') or n.endswith('/Cb6Runtime.java') or n.endswith('/Cb6ValhallaChoices.java')):z.extract(n)\n\
+        w=P('product-workflow.yml').read_text()\nfor i,(name,strip,expected) in enumerate([\n ('step75-check/engine.patch',2,'5636baf555cf6e9a3835bc5efa0cda1aee19909f9bf374fbb9c50a0ddf67b375'),\n\
+        \ ('step76-check/step76-paid.patch',1,'9aa2e1bb66ec13918c8cb498714e94a916b33507b789c3d0720820455164d092'),\n ('step77-check/step77-common-fare.patch',1,'20405cbe071ddc0696891efb6d30c0489bbae13447946e52443edfff11ac98bb'),\n\
+        \ ('step78-check/step78-common-paid.patch',1,'aad35b042c425b76fadab848f22772a0953771903b06ddf9b8b0d51cebc22906')]):\n\
+        \ matches=[re.search(r\"printf '%s' '([^']+)'\",l) for l in w.splitlines() if l.endswith('> '+name)]\n assert len(matches)==1\
+        \ and matches[0],name\n d=base64.b64decode(matches[0][1]);assert hashlib.sha256(d).hexdigest()==expected,name\n p=P(f'java-patch-{i}').resolve();p.write_bytes(d)\n\
+        \ subprocess.run(['git','apply','--check',f'-p{strip}',str(p)],cwd='source',check=True)\n subprocess.run(['git','apply',f'-p{strip}',str(p)],cwd='source',check=True)\n\
+        CB6_EOF\ncat > Host.java <<'CB6_EOF'\npackage app.organicmaps;\nimport java.io.*;\nimport java.net.*;\nimport java.net.http.*;\n\
+        import java.nio.file.*;\nimport java.security.*;\nimport java.time.Duration;\nimport java.util.*;\nimport org.json.*;\n\
+        public final class Host {\n static final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();\n\
+        \ static final JSONArray raw=new JSONArray(), traces=new JSONArray();\n static String hash(String s)throws Exception{return\
+        \ HexFormat.of().formatHex(MessageDigest.getInstance(\"SHA-256\").digest(s.getBytes(java.nio.charset.StandardCharsets.UTF_8)));}\n\
+        \ static String call(boolean trace,String req)throws Exception{\n  JSONObject r=new JSONObject(req);\n  if(trace){\n\
+        \   JSONArray a=r.getJSONObject(\"filters\").getJSONArray(\"attributes\");\n   for(String x:new String[]{\"edge.speed\"\
+        ,\"edge.speed_limit\",\"node.elapsed_time\",\"node.transition_time\"})a.put(x);\n  }\n  var res=http.send(HttpRequest.newBuilder(URI.create(\"\
+        http://127.0.0.1:8002/\"+(trace?\"trace_attributes\":\"route\"))).timeout(Duration.ofSeconds(120)).header(\"Content-Type\"\
+        ,\"application/json\").POST(HttpRequest.BodyPublishers.ofString(r.toString())).build(),HttpResponse.BodyHandlers.ofString());\n\
+        \  JSONObject j=new JSONObject(res.body());\n  if(trace){\n   var s=new JSONObject().put(\"status\",res.statusCode());JSONArray\
+        \ es=j.optJSONArray(\"edges\");\n   if(es!=null){JSONArray ids=new JSONArray();for(int k=0;k<es.length();k++)ids.put(es.getJSONObject(k).getLong(\"\
+        id\"));s.put(\"count\",es.length()).put(\"path_sha\",hash(ids.toString()));if(es.length()>0)s.put(\"last_node\",es.getJSONObject(es.length()-1).optJSONObject(\"\
+        end_node\"));}\n   traces.put(s);\n  }else{\n   JSONObject s=new JSONObject().put(\"status\",res.statusCode());JSONArray\
+        \ trips=new JSONArray();if(j.has(\"trip\"))trips.put(j.getJSONObject(\"trip\").getJSONObject(\"summary\"));\n   JSONArray\
+        \ alts=j.optJSONArray(\"alternates\");if(alts!=null)for(int i=0;i<alts.length();i++)trips.put(alts.getJSONObject(i).getJSONObject(\"\
+        trip\").getJSONObject(\"summary\"));\n   s.put(\"summaries\",trips);raw.put(s);\n  }\n  return j.toString();\n }\n\
+        \ public static void main(String[]args)throws Exception{\n  File root=new File(args[0]);Path out=Path.of(args[1]);JSONObject\
+        \ result=new JSONObject();\n  JSONArray rows=new JSONArray();\n  try{\n   var choices=Cb6Engine.query(root,43.0621,141.3545,43.929917472316,141.67004025774,Host::call);\n\
+        \   var state=new Cb6ValhallaChoices();long token=state.begin(true);\n   if(!state.attach(token,choices,(g,s,p)->g==token))throw\
+        \ new Exception(\"attach\");\n   for(var r:choices){\n    String[] lines=r.packet.split(\"\\\\n\");String[] summary=lines[1].split(\"\
+        \ \");long ms=Long.parseLong(summary[1]),sum=0;int cursor=0;\n    for(int i=2;i<lines.length;i++){String[] m=lines[i].split(\"\
+        \ \",5);if(Integer.parseInt(m[0])!=cursor)throw new Exception(\"guidance cursor\");cursor=Integer.parseInt(m[1]);sum+=Long.parseLong(m[3]);}\n\
+        \    if(ms!=Math.round(r.seconds*1000)||Math.abs(sum-ms)>lines.length)throw new Exception(\"packet/time mismatch\"\
+        );\n    if(r.paid&&(r.eligible(0)||r.role!=4||!state.select(token,r.index,4)||state.select(token,r.index,0)))throw\
+        \ new Exception(\"paid selection guard\");\n    if(r.index==0&&(!r.eligible(0)||r.paid||!state.select(token,r.index,0)))throw\
+        \ new Exception(\"recommended\");\n    if(!r.paid&&r.seconds+0.001<choices.get(0).seconds)throw new Exception(\"not\
+        \ fastest safe\");\n    rows.put(new JSONObject().put(\"index\",r.index).put(\"role\",r.role).put(\"paid\",r.paid).put(\"\
+        certified\",r.certifiedSection).put(\"unknown\",r.unknown).put(\"metres\",r.metres).put(\"seconds\",r.seconds).put(\"\
+        weight\",r.weight).put(\"jni_milliseconds\",ms).put(\"guidance_sum_ms\",sum).put(\"maneuvers\",lines.length-2).put(\"\
+        shape_sha\",hash(r.shape)).put(\"packet_sha\",hash(r.packet)).put(\"color\",switch(r.role){case 1->\"green\";case\
+        \ 2->\"blue\";case 3->\"orange\";case 4->\"purple\";default->\"invalid\";}));\n   }\n   result.put(\"status\",\"PASS\"\
+        ).put(\"routes\",rows).put(\"route_count\",choices.size());\n  }catch(Exception ex){result.put(\"status\",\"FAIL\"\
+        ).put(\"error\",ex.getClass().getSimpleName()+\": \"+ex.getMessage()).put(\"routes\",rows);}\n  finally{result.put(\"\
+        raw_searches\",raw).put(\"trace_summaries\",traces);Files.writeString(out,result.toString(2));}\n  if(!\"PASS\".equals(result.getString(\"\
+        status\")))System.exit(3);\n }\n}\nCB6_EOF\ncat > Log.java <<'CB6_EOF'\npackage android.util;\npublic final class\
+        \ Log {public static int w(String t,String s,Throwable e){System.err.println(t+\": \"+s+\" (\"+e.getClass().getSimpleName()+\"\
+        : \"+e.getMessage()+\")\");return 0;}}\nCB6_EOF\ncat > Valhalla.java <<'CB6_EOF'\npackage com.valhalla.valhalla;\n\
+        public final class Valhalla implements AutoCloseable {\n public Valhalla(String s){throw new UnsupportedOperationException(\"\
+        Android actor not loaded in host\");}\n public String routeRaw(String s){throw new UnsupportedOperationException();}\n\
+        \ public String traceAttributesRaw(String s){throw new UnsupportedOperationException();}\n public void close(){}\n\
+        }\nCB6_EOF\n"
+    - name: Restore fixed APK assets and exact Step78 Java
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |2
+
+        set -euo pipefail
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17943898258/zip" > apk.zip
+        unzip -q apk.zip -d apk
+        mapfile -t APK < <(find apk -type f -name '*.apk')
+        test "${#APK[@]}" = 1
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17833306869/zip" > step67d.zip
+        gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/cb6-step78-product.yml?ref=91f08652bc1f11e3523a8f8cd7fcb0a62e2a8310" --jq .content | base64 -d > product-workflow.yml
+        python3 restore_java.py
+        J=source/android/app/src/main/java/app/organicmaps
+        python3 prepare.py prepare "${APK[0]}" graph "$J"
+        sha256sum "$J"/Cb6{Engine,Fare,Pending,Runtime,ValhallaChoices}.java > evidence/java.sha256
+    - name: Compile C++ policy and verify isolated graph overlay
+      run: |2
+
+        set -euo pipefail
+        g++ -O2 -Wall -Wextra -Werror -std=c++17 overlay.cpp -o overlay
+        ./overlay graph/cb6-vh-50466133612/tiles graph/corrected graph/protected.txt | tee evidence/overlay.json
+        python3 prepare.py verify graph/cb6-vh-50466133612 graph/corrected evidence/overlay.json | tee evidence/byte-audit.txt
+        g++ --version | head -1 > evidence/compiler.txt
+    - name: Compile exact Java engine with host transport only
+      run: |2
+
+        set -euo pipefail
+        curl --fail --silent --show-error --retry 2 https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o json.jar
+        curl --fail --silent --show-error https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar.sha1 -o json.sha1
+        printf '%s  json.jar\n' "$(cat json.sha1)" | sha1sum -c -
+        J=source/android/app/src/main/java/app/organicmaps
+        javac -encoding UTF-8 -cp json.jar -d classes "$J"/Cb6{Engine,Fare,Pending,Runtime,ValhallaChoices}.java Host.java Valhalla.java Log.java
+        java -version 2> evidence/java-version.txt
+        sha256sum json.jar > evidence/json-library.sha256
+    - name: Native Valhalla baseline and corrected reroute
+      run: |2
+
+        set -euo pipefail
+        image=ghcr.io/valhalla/valhalla@sha256:a447e72541eab1517c78b3f096fd2bd3bbb17b8314c6acb908a15aec913bdefd
+        docker pull "$image"
+        docker image inspect "$image" --format '{{json .RepoDigests}}' > evidence/image.json
+        root="$(realpath graph/cb6-vh-50466133612)"
+        python3 - <<'PY2'
+        import json,pathlib
+        p=pathlib.Path('graph/cb6-vh-50466133612/config.template.json')
+        c=json.loads(p.read_text().replace('__CB6_PRIVATE__','/graph'))
+        c['mjolnir']['tile_dir']='/graph/tiles';c['mjolnir'].pop('tile_extract',None);c['mjolnir']['concurrency']=1
+        pathlib.Path('config.json').write_text(json.dumps(c))
+        PY2
+        chmod a+r config.json
+        trap 'docker rm -f cb6 >/dev/null 2>&1 || true' EXIT
+        status=0
+        for mode in baseline corrected; do
+          extra=()
+          if [ "$mode" = corrected ]; then extra=(-v "$(realpath graph/corrected):/graph/tiles:ro"); fi
+          docker run -d --name cb6 --cpus=1 -p 127.0.0.1:8002:8002 -v "$root:/graph:ro" "${extra[@]}" -v "$PWD/config.json:/config.json:ro" --entrypoint valhalla_service "$image" /config.json 1
+          ready=0
+          for i in $(seq 1 60); do
+            if curl -fsS --max-time 2 http://127.0.0.1:8002/status > "evidence/$mode-status.json"; then ready=1; break; fi
+            sleep 1
+          done
+          if [ "$ready" = 1 ]; then
+            java -cp classes:json.jar app.organicmaps.Host "$root" "evidence/$mode.json" || status=1
+          else
+            echo "service readiness failed $mode"; status=1
+          fi
+          docker rm -f cb6 >/dev/null
+        done
+        python3 prepare.py verify graph/cb6-vh-50466133612 graph/corrected evidence/overlay.json >> evidence/byte-audit.txt
+        exit "$status"
+    - name: Upload sanitized audit outputs
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP81M_HOST_ENGINE_EVIDENCE
+        path: evidence/
+        if-no-files-found: error
+        retention-days: 7
