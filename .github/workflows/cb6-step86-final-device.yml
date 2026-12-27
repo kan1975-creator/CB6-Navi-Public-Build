@@ -171,7 +171,7 @@ jobs:
                   print(msg,flush=True); stopped.set(); return
               v=msg.get('payload',{})
               if v.get('kind')=='ready': ready.set(); return
-              if v.get('kind') in ('valhalla_route','valhalla_hook_inventory'):
+              if v.get('kind') in ('valhalla_route','valhalla_trace','valhalla_hook_inventory','fare_audit','fare_hook_inventory'):
                   # No arbitrary config, tokens, device account data or credentials in artifacts.
                   def redact(x):
                       if isinstance(x,dict):
@@ -220,7 +220,7 @@ jobs:
           Java.perform(function () {
             try {
               const V=Java.use('com.valhalla.valhalla.Valhalla');
-              const names=[...new Set(V.class.getDeclaredMethods().map(m=>String(m.getName())).filter(n=>/^(route|routeRaw|optimizedRoute|optimizedRouteRaw)$/i.test(n)))];
+              const names=[...new Set(V.class.getDeclaredMethods().map(m=>String(m.getName())).filter(n=>/^(route|routeRaw|optimizedRoute|optimizedRouteRaw|traceAttributes|traceAttributesRaw)$/i.test(n)))];
               const hooked=[];
               names.forEach(function(n) {
                 V[n].overloads.forEach(function(ov) {
@@ -234,14 +234,14 @@ jobs:
                       try {
                         const o=JSON.parse(String(a));
                         if (o && typeof o==='object') {
-                          for (const k of ['locations','costing','costing_options','alternates','date_time','units','shape_format','directions_options']) if(k in o) request[k]=o[k];
+                          for (const k of ['locations','costing','costing_options','alternates','date_time','units','shape_format','directions_options','encoded_polyline','shape_match','filters']) if(k in o) request[k]=o[k];
                         }
                       } catch (_) {}
                     }
                     const result=ov.call(this,...args);
                     let response=null;
                     try { response=JSON.parse(String(result)); } catch (_) {}
-                    send({kind:'valhalla_route',method:n,wall_ms:Date.now()-start,request:request,response:response});
+                    send({kind:/^traceAttributes/i.test(n)?'valhalla_trace':'valhalla_route',method:n,wall_ms:Date.now()-start,request:request,response:response});
                     return result;
                   };
                   hooked.push(n+'('+ov.argumentTypes.map(t=>t.className).join(',')+')');
@@ -251,6 +251,31 @@ jobs:
             } catch(e) {send({kind:'valhalla_hook_inventory',methods:[],error:String(e)});}
           });
           
+          Java.perform(function(){
+            try {
+              const Fare=Java.use('app.organicmaps.Cb6Fare');
+              const names=[...new Set(Fare.class.getDeclaredMethods().map(m=>String(m.getName())).filter(n=>/^inspect/.test(n)))];
+              const hooked=[];
+              names.forEach(n=>Fare[n].overloads.forEach(ov=>{
+                if(!ov.returnType.className.endsWith('$Audit')||ov.argumentTypes[0]?.className!=='org.json.JSONArray')return;
+                hooked.push(n);
+                ov.implementation=function(){
+                  const args=Array.prototype.slice.call(arguments);
+                  const result=ov.call(this,...args);
+                  try {
+                    const ids=[];const arr=args[0];
+                    for(let i=0;i<arr.length();i++)ids.push(String(arr.getJSONObject(i).getLong('id')));
+                    const counts={};const allowed=['express','access','ordinary','unknown','paid'];
+                    const fs=result.getClass().getDeclaredFields();
+                    for(const f of fs){const key=String(f.getName());if(allowed.indexOf(key)>=0){f.setAccessible(true);counts[key]=Number(f.getInt(result));}}
+                    send({kind:'fare_audit',method:n,edge_ids:ids,counts:counts});
+                  } catch(e){send({kind:'fare_audit',method:n,error:String(e)});}
+                  return result;
+                };
+              }));
+              send({kind:'fare_hook_inventory',methods:hooked});
+            } catch(e){send({kind:'fare_hook_inventory',methods:[],error:String(e)});}
+          });
           JS
           cat > retrace.js <<'JS'
           rpc.exports = {
@@ -316,8 +341,10 @@ jobs:
               report["graph_id"]=adb("shell","cat",root+"/graph.id")
               if report["graph_id"]!="50466133612": raise ValueError("Unexpected runtime graph identity")
               pid=int(adb("shell","pidof","jp.cb6.navi").split()[0])
-              session=frida.get_usb_device(timeout=15).attach(pid)
-              script=session.create_script(P("retrace.js").read_text()); script.load()
+              traces=[v for v in raw if v.get("kind")=="valhalla_trace" and isinstance(v.get("response"),dict)]
+              audits=[v for v in raw if v.get("kind")=="fare_audit"]
+              report["trace_calls_observed"]=len(traces)
+              report["fare_hook_inventory"]=[v for v in raw if v.get("kind")=="fare_hook_inventory"]
               for j,event in enumerate(events):
                   for i,packet in enumerate(event["packets"]):
                       if not packet: continue
@@ -329,9 +356,10 @@ jobs:
                           metres,millis,category=map(int,lines[1].split())
                           if metres<=0 or millis<=0 or category not in range(4): raise ValueError("Invalid packet metrics/category")
                           route.update(metres=metres,milliseconds=millis,seconds=millis/1000,category=category,mean_kph=round(metres*3600/millis,3),display_minutes=math.floor(millis/60000+0.5))
-                          attrs=["edge.id","edge.length","edge.speed","edge.speed_limit","edge.road_class","edge.use","edge.toll","edge.names","edge.begin_shape_index","edge.end_shape_index","node.elapsed_time","node.transition_time","node.cost","node.transition_cost"]
-                          req={"costing":"auto","shape_match":"edge_walk","encoded_polyline":shape,"filters":{"action":"include","attributes":attrs}}
-                          result=json.loads(script.exports_sync.trace(root+"/config.json",json.dumps(req)))
+                          # Observe the existing product's real trace call, no extra Actor or retrace.
+                          exact=[v["response"] for v in traces if v.get("request",{}).get("encoded_polyline")==shape and v.get("request",{}).get("shape_match")=="edge_walk"]
+                          if not exact: raise ValueError("No exact observed edge_walk for JNI geometry")
+                          result=exact[-1]
                           out=ev/f"trace-{j}-{i}.json"
                           out.write_text(json.dumps(result,ensure_ascii=False))
                           edges=result.get("edges",[])
@@ -339,6 +367,16 @@ jobs:
                           route["edge_count"]=len(edges)
                           route["raw_toll_flag_count"]=sum(e.get("toll") is True for e in edges)
                           route["raw_toll_flag_scope"]="OSM/Valhalla flags only, not independent official fare verdict"
+                          edge_ids=[str(e.get("id")) for e in edges]
+                          matched=[a for a in audits if a.get("edge_ids")==edge_ids and set(a.get("counts",{}))=={"express","access","ordinary","unknown","paid"}]
+                          def valid(a):
+                              c=a["counts"]
+                              return c["unknown"]==0 and ((category==3 and c["paid"]>0) or (category!=3 and c["paid"]==0 and (category!=1 or c["express"]>0)))
+                          verdict=next((a for a in reversed(matched) if valid(a)),None)
+                          if verdict: route["runtime_fare_audit"]={"method":verdict["method"],"counts":verdict["counts"],"status":"PASS"}
+                          else:
+                              route["runtime_fare_audit"]={"status":"NOT_PROVEN","matched_verdicts":[a["counts"] for a in matched]}
+                              report["missing"].append(f"Route {j}/{i}: exact runtime fare verdict unavailable")
                           route["directed_edge_ids_complete"]=all(type(e.get("id")) is int and e["id"]>0 for e in edges)
                           route["edges_with_speed"]=sum(type(e.get("speed")) in (float,int) for e in edges)
                           route["edges_with_length"]=sum(type(e.get("length")) in (float,int) for e in edges)
@@ -391,7 +429,7 @@ jobs:
           report={'status':'FAIL','policy':4,'limits':['JNI selection and four-route import only; independent fare edge classification, map stroke and ETA accuracy require final audit']}
           try:
               d=json.loads((e/'eta-report.json').read_text())
-              assert d['four_route_import']['status']=='PASS' and not d['errors']
+              assert d['four_route_import']['status']=='PASS' and all(d.get('ui_four_route_labels',{}).values())
               assert any(x.get('kind')=='selection_hook' and x.get('methods') for x in events()),'native selection hook missing'
               nodes=snap('before-paid')
               candidates=[n for n in nodes if n.get('package')=='jp.cb6.navi' and n.get('enabled')=='true' and re.search(r'有料高速|paid (highway|expressway)',n.get('text','')+' '+n.get('content-desc',''),re.I)]
@@ -548,8 +586,10 @@ jobs:
           adb exec-out screencap -p > evidence/routes.png
           adb logcat -d -s AndroidRuntime valhalla > evidence/logcat.txt
           test -s evidence/jni-packets.jsonl
-          hook-env/bin/python eta.py
-          python3 manual86.py
+          eta_rc=0; hook-env/bin/python eta.py || eta_rc=$?
+          manual_rc=0; python3 manual86.py || manual_rc=$?
+          printf "eta=%s manual=%s\\n" "$eta_rc" "$manual_rc" > evidence/result-exits.txt
+          test "$eta_rc" = 0 && test "$manual_rc" = 0 || exit 1
           echo 'Step86 four-route JNI evidence and manual selection saved' 
           CB6_DIAGNOSTIC_EOF
           bash -n cb6-diagnostic.sh
@@ -581,5 +621,6 @@ jobs:
             evidence/before-paid.png
             evidence/after-paid.png
             evidence/selection.jsonl
+            evidence/result-exits.txt
           if-no-files-found: error
           retention-days: 7
