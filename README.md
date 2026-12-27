@@ -1,2 +1,2 @@
-# CB6 Step81K isolated diagnostic
-Diagnostic-only branch. No product source, credentials, APK, release, or inherited workflows.
+# Step86 isolated device validation
+Only the dedicated device workflow may be added. No product build or deployment.
