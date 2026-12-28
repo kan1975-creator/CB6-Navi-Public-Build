@@ -203,6 +203,19 @@ jobs:
           def dist(p,q):
               return 111195*math.hypot(p["lat"]-q["lat"],(p["lon"]-q["lon"])*math.cos(math.radians((p["lat"]+q["lat"])/2)))
           
+          def find_refs(obj):
+              if isinstance(obj,dict):
+                  v=obj.get("linear_references")
+                  if isinstance(v,list) and v and all(isinstance(x,str) for x in v): return v
+                  for value in obj.values():
+                      x=find_refs(value)
+                      if x: return x
+              elif isinstance(obj,list):
+                  for e in obj:
+                      x=find_refs(e)
+                      if x: return x
+              return None
+          
           def ids(m): return [int(e["id"]) for e in m.get("edges",[])]
           
           # Same fixed graph, fresh corridor synthetic references, in both travel directions.
@@ -243,9 +256,15 @@ jobs:
           def run():
               for direction,locations in [("outbound",endpoints),("inbound",list(reversed(endpoints)))]:
                   r=service("route",{"locations":locations,"costing":"auto","linear_references":True,"units":"kilometers"})
-                  refs=r["linear_references"]
-                  leg=r["trip"]["legs"][0]
-                  truth=match(leg["shape"],"edge_walk")
+                  refs=find_refs(r)
+                  shape=r["trip"]["legs"][0]["shape"]
+                  if not refs:
+                      osrm=service("route",{"locations":locations,"costing":"auto","linear_references":True,"format":"osrm","shape_format":"polyline6","units":"kilometers"})
+                      refs=find_refs(osrm)
+                      report.setdefault("reference_response",[]).append({"direction":direction,"native_keys":sorted(r.keys()),"trip_keys":sorted(r.get("trip",{}).keys()),"osrm_keys":sorted(osrm.keys()),"osrm_route_keys":sorted(osrm.get("routes",[{}])[0].keys()),"reference_count":len(refs or [])})
+                      shape=osrm["routes"][0]["geometry"]
+                  if not refs: raise RuntimeError("No OpenLR output in native/OSRM serializers")
+                  truth=match(shape,"edge_walk")
                   es=truth["edges"]
                   if len(refs)!=len(es): raise RuntimeError(f"native reference/edge count mismatch {len(refs)} / {len(es)}")
                   for kind in ("motorway","ordinary"):
