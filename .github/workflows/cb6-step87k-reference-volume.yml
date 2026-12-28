@@ -88,22 +88,22 @@ jobs:
               # Single 5-minute observation interval, approximately 35–39 minutes old.
               jst = dt.datetime.now(ZoneInfo("Asia/Tokyo")) - dt.timedelta(minutes=35)
               t = jst.replace(minute=(jst.minute // 5) * 5, second=0, microsecond=0)
-              tc = t.strftime("%Y%m%d%H%M")
+              tc = "202612281955"  # Same observation slot as the first public runner request
               q = {
                   "service":"WFS", "version":"2.0.0", "request":"GetFeature",
                   "typeNames":"t_travospublic_measure_5m", "srsName":"EPSG:4326",
                   "outputFormat":"application/json", "exceptions":"application/json",
-                  "cql_filter":'"道路種別" = \'3\' AND "時間コード" = '+tc+
-                      ' AND BBOX("ジオメトリ",141.30,43.00,141.42,43.11,\'EPSG:4326\')',
+                  "cql_filter":"道路種別=3 AND 時間コード="+tc+
+                      " AND BBOX(ジオメトリ,141.30,43.00,141.42,43.11,'EPSG:4326')",
               }
               # No API key, token, cookies, user GPS, private inputs, or request body.
-              req = urllib.request.Request(BASE+"?"+urllib.parse.urlencode(q), headers={
+              req = urllib.request.Request(BASE+"?"+urllib.parse.urlencode(q, quote_via=urllib.parse.quote), headers={
                   "Accept":"application/json", "User-Agent":"CB6-reference-volume-probe/1.0"
               }, method="GET")
               result = dict(http_status=None, response_received=False, json_parsed=False,
                             feature_collection=False, nonempty=False, schema_valid=False,
                             both_directions_usable=False, credential_free_feature_response=False,
-                            error_category=None, no_credentials_sent=True,
+                            error_category=None, http_error_body_kind=None, no_credentials_sent=True,
                             raw_provider_records_published=False, live_speed_or_closure_used=False)
               try:
                   opener = urllib.request.build_opener(NoRedirect())
@@ -135,6 +135,34 @@ jobs:
                   result["http_status"] = e.code
                   result["response_received"] = True
                   result["error_category"] = "http_error"
+                  # Inspect a bounded error body, never emit it or any provider values.
+                  try:
+                      raw = e.read(65537)
+                      if len(raw) > 65536:
+                          result["http_error_body_kind"] = "error_body_limit"
+                      else:
+                          low = raw.decode("utf-8",errors="replace").lower()
+                          if "could not parse request body into json" in low or "could not parse payload into json" in low:
+                              kind = "request_body_json_parse_error"
+                          elif ("cql" in low or "ecql" in low) and ("parse" in low or "syntax" in low):
+                              kind = "cql_syntax_error"
+                          elif "invalidparametervalue" in low:
+                              kind = "wfs_invalid_parameter"
+                          elif "missingparametervalue" in low:
+                              kind = "wfs_missing_parameter"
+                          elif "operationnotsupported" in low:
+                              kind = "wfs_unsupported_operation"
+                          elif "access denied" in low or "unauthorized" in low or "authentication required" in low:
+                              kind = "access_or_auth_message"
+                          elif "serviceexception" in low or "exceptionreport" in low:
+                              kind = "wfs_exception_other"
+                          elif not raw:
+                              kind = "empty"
+                          else:
+                              kind = "unclassified"
+                          result["http_error_body_kind"] = kind
+                  except Exception:
+                      result["http_error_body_kind"] = "unreadable"
               except urllib.error.URLError:
                   result["error_category"] = "transport_error"
               except (TimeoutError, OSError):
