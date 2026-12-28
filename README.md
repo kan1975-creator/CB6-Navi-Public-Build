@@ -1,1 +1,1 @@
-Isolated synthetic OpenLR direction matching diagnostic. No production data or active changes.
+Step91 isolated synthetic speed and ETA measurements. No production data or active changes.
