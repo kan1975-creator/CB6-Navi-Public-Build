@@ -1,0 +1,153 @@
+name: CB6 Step87K limited public traffic-volume source probe
+'on':
+  push:
+    branches:
+      - cb6-step87k-reference-volume-isolated-20261228
+    paths:
+      - '.github/workflows/cb6-step87k-reference-volume.yml'
+permissions: {}
+jobs:
+  source-probe:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/cb6-step87k-reference-volume-isolated-20261228'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: One bounded official WFS GET; sanitized result only
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          import math
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          from zoneinfo import ZoneInfo
+          
+          BASE = "https://api.jartic-open-traffic.org/geoserver"
+          BBOX = (141.30, 43.00, 141.42, 43.11)
+          MAX_BYTES = 2 * 1024 * 1024
+          
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          
+          def valid_integer(v):
+              return (type(v) is int and v >= 0) or (
+                  isinstance(v, str) and v.isascii() and v.isdigit()
+              )
+          
+          def valid_count(v):
+              return v is None or v == "" or valid_integer(v)
+          
+          def validate(f, time_code):
+              if not isinstance(f, dict) or f.get("type") != "Feature":
+                  return False, False
+              p, g = f.get("properties"), f.get("geometry")
+              if not isinstance(p, dict) or not isinstance(g, dict):
+                  return False, False
+              points = g.get("coordinates")
+              if g.get("type") == "Point":
+                  points = [points]
+              elif g.get("type") != "MultiPoint":
+                  return False, False
+              def point_ok(x):
+                  return (isinstance(x, list) and len(x) >= 2
+                          and all(type(z) in (int, float) and math.isfinite(z) for z in x[:2])
+                          and BBOX[0] <= x[0] <= BBOX[2] and BBOX[1] <= x[1] <= BBOX[3])
+              if not isinstance(points, list) or not points or not all(point_ok(x) for x in points):
+                  return False, False
+              required = ["地方整備局等番号", "開発建設部／都道府県コード", "常時観測点コード",
+                          "収集時間フラグ（5 分間／1 時間）", "観測年月日", "時間帯", "道路種別", "時間コード"]
+              # PDF specifies field names for region/station/observation. Confirm actual required keys
+              # without assuming a particular space/full-width rendering of the collection flag.
+              core = [x for x in required if x not in ("収集時間フラグ（5 分間／1 時間）", "開発建設部／都道府県コード")]
+              if not all(k in p for k in core):
+                  return False, False
+              if str(p["地方整備局等番号"]) != "81" or str(p["道路種別"]) != "3" or not valid_integer(p["常時観測点コード"]):
+                  return False, False
+              if str(p["時間コード"]) != time_code or str(p["観測年月日"]) != time_code[:8]:
+                  return False, False
+              if not valid_integer(p["時間帯"]) or str(p["時間帯"]).zfill(4) != time_code[8:]:
+                  return False, False
+              counts = ("小型交通量", "大型交通量", "車種判別不能交通量")
+              flags = ("停電", "ループ異常", "超音波異常", "欠測")
+              usable = []
+              for direction in ("上り", "下り"):
+                  keys = [direction+"・"+x for x in counts]
+                  fkeys = [direction+"・"+x for x in flags]
+                  if not all(k in p and valid_count(p[k]) for k in keys):
+                      return False, False
+                  if not all(k in p and str(p[k]) in ("0","1") for k in fkeys):
+                      return False, False
+                  usable.append(all(valid_integer(p[k]) for k in keys) and all(str(p[k])=="0" for k in fkeys))
+              return True, all(usable)
+          
+          def probe():
+              # Single 5-minute observation interval, approximately 35–39 minutes old.
+              jst = dt.datetime.now(ZoneInfo("Asia/Tokyo")) - dt.timedelta(minutes=35)
+              t = jst.replace(minute=(jst.minute // 5) * 5, second=0, microsecond=0)
+              tc = t.strftime("%Y%m%d%H%M")
+              q = {
+                  "service":"WFS", "version":"2.0.0", "request":"GetFeature",
+                  "typeNames":"t_travospublic_measure_5m", "srsName":"EPSG:4326",
+                  "outputFormat":"application/json", "exceptions":"application/json",
+                  "cql_filter":'"道路種別" = \'3\' AND "時間コード" = '+tc+
+                      ' AND BBOX("ジオメトリ",141.30,43.00,141.42,43.11,\'EPSG:4326\')',
+              }
+              # No API key, token, cookies, user GPS, private inputs, or request body.
+              req = urllib.request.Request(BASE+"?"+urllib.parse.urlencode(q), headers={
+                  "Accept":"application/json", "User-Agent":"CB6-reference-volume-probe/1.0"
+              }, method="GET")
+              result = dict(http_status=None, response_received=False, json_parsed=False,
+                            feature_collection=False, nonempty=False, schema_valid=False,
+                            both_directions_usable=False, credential_free_feature_response=False,
+                            error_category=None, no_credentials_sent=True,
+                            raw_provider_records_published=False, live_speed_or_closure_used=False)
+              try:
+                  opener = urllib.request.build_opener(NoRedirect())
+                  with opener.open(req, timeout=35) as response:
+                      result["http_status"] = response.status
+                      result["response_received"] = True
+                      payload = response.read(MAX_BYTES+1)
+                  if len(payload) > MAX_BYTES:
+                      result["error_category"] = "response_limit"
+                      return result
+                  obj = json.loads(payload)
+                  result["json_parsed"] = True
+                  if not isinstance(obj, dict) or obj.get("type") != "FeatureCollection" or not isinstance(obj.get("features"), list):
+                      result["error_category"] = "not_feature_collection"
+                      return result
+                  result["feature_collection"] = True
+                  features = obj["features"]
+                  result["nonempty"] = bool(features)
+                  if not features:
+                      result["error_category"] = "empty_feature_collection"
+                      return result
+                  quality = [validate(f,tc) for f in features]
+                  result["schema_valid"] = all(x[0] for x in quality)
+                  result["both_directions_usable"] = any(x[0] and x[1] for x in quality)
+                  result["credential_free_feature_response"] = response.status == 200
+                  if not result["schema_valid"]:
+                      result["error_category"] = "schema_or_scope_mismatch"
+              except urllib.error.HTTPError as e:
+                  result["http_status"] = e.code
+                  result["response_received"] = True
+                  result["error_category"] = "http_error"
+              except urllib.error.URLError:
+                  result["error_category"] = "transport_error"
+              except (TimeoutError, OSError):
+                  result["error_category"] = "transport_error"
+              except (ValueError, UnicodeError):
+                  result["error_category"] = "invalid_json"
+              except Exception:
+                  result["error_category"] = "unexpected_probe_error"
+              return result
+          
+          if __name__ == "__main__":
+              r = probe()
+              print("CB6_STEP87K_RESULT_JSON="+json.dumps(r,sort_keys=True,separators=(",",":")),flush=True)
+              # A nonempty verified public payload is required for a successful run.
+              raise SystemExit(0 if r["http_status"] == 200 and r["schema_valid"] else 1)
+          PY
