@@ -1,1 +1,1 @@
-CB6 Step87E isolated synthetic Mobile diagnostic base. No inherited workflows; no product or private assets.
+CB6 Step87F independent diagnostic base. Only scoped timezone correction; no inherited workflows or private assets.
