@@ -1,21 +1,79 @@
-name: CB6 Step87K limited public traffic-volume source probe
+name: CB6 Step87K fixed graph direction evidence gate
 'on':
   push:
     branches:
       - cb6-step87k-reference-volume-isolated-20261228
     paths:
       - '.github/workflows/cb6-step87k-reference-volume.yml'
-permissions: {}
+permissions:
+  actions: read
+  contents: read
 jobs:
-  source-probe:
+  direction-gate:
     if: github.event.repository.private == false && github.ref == 'refs/heads/cb6-step87k-reference-volume-isolated-20261228'
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 12
     steps:
-      - name: One bounded official WFS GET; sanitized result only
+      - name: Stage existing public runtime graph read-only, exact manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/cb6-87k-graph"
+          cd "$RUNNER_TEMP/cb6-87k-graph"
+          gh api /repos/kan1975-creator/CB6-Navi-Public-Build/actions/artifacts/17473443461/zip > runtime-artifact.zip
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import re
+          import shutil
+          import zipfile
+          
+          w = pathlib.Path.cwd()
+          def sha(p):
+              with p.open("rb") as f:
+                  return hashlib.file_digest(f,"sha256").hexdigest()
+          assert sha(w/"runtime-artifact.zip")=="e87d228187a266714bbc88f97a0ed0e5e8b4ef560ad122ce51adb4d94fefbfad"
+          with zipfile.ZipFile(w/"runtime-artifact.zip") as z:
+              with z.open("runtime.zip") as a,(w/"runtime.zip").open("wb") as b:
+                  shutil.copyfileobj(a,b)
+          assert sha(w/"runtime.zip")=="22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05"
+          root = w/"graph"
+          root.mkdir()
+          with zipfile.ZipFile(w/"runtime.zip") as z:
+              for m in z.infolist():
+                  assert (root/m.filename).resolve().is_relative_to(root)
+                  assert (m.external_attr >> 16) & 0o170000 != 0o120000
+              z.extractall(root)
+          g = root/"cb6-vh-50466133612"
+          assert (g/"graph.id").read_text().strip()=="50466133612"
+          manifest=g/"SHA256SUMS"
+          assert sha(manifest)=="536f103d442544ecc46e9888130446689c019adf075ddad9ae106d07c144f66f"
+          files={}
+          for line in manifest.read_text().splitlines():
+              h,n=line[:64],line[66:]
+              p=(g/n).resolve()
+              assert re.fullmatch(r"[0-9a-f]{64}",h) and p.is_relative_to(g) and n not in files and sha(p)==h
+              files[n]=h
+          assert sum(n.endswith(".gph") for n in files)==414
+          cfg=json.loads((g/"config.template.json").read_text().replace("__CB6_PRIVATE__","/graph"))
+          cfg["mjolnir"].update(tile_dir="/graph/tiles",tile_extract="",traffic_extract="",concurrency=1)
+          if isinstance(cfg["mjolnir"].get("data_processing"),dict):
+              cfg["mjolnir"]["data_processing"]["scan_tar"]=False
+          (w/"locate_config.json").write_text(json.dumps(cfg))
+          print("CB6_STEP87K_FIXED_GRAPH_IDENTITY_PASS",flush=True)
+          PY
+          docker pull ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43
+      - name: Single source retrieval for fixed graph correlation, no direction inference
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/cb6-87k-graph"
           python3 - <<'PY'
           import datetime as dt
           import json
@@ -84,7 +142,7 @@ jobs:
                   usable.append(all(valid_integer(p[k]) for k in keys) and all(str(p[k])=="0" for k in fkeys))
               return True, all(usable)
           
-          def probe():
+          def probe(payload_file=None):
               # Single 5-minute observation interval, approximately 35–39 minutes old.
               jst = dt.datetime.now(ZoneInfo("Asia/Tokyo")) - dt.timedelta(minutes=35)
               t = jst.replace(minute=(jst.minute // 5) * 5, second=0, microsecond=0)
@@ -131,6 +189,8 @@ jobs:
                   result["credential_free_feature_response"] = response.status == 200
                   if not result["schema_valid"]:
                       result["error_category"] = "schema_or_scope_mismatch"
+                  elif payload_file is not None:
+                      payload_file.write_bytes(payload)
               except urllib.error.HTTPError as e:
                   result["http_status"] = e.code
                   result["response_received"] = True
@@ -172,10 +232,84 @@ jobs:
               except Exception:
                   result["error_category"] = "unexpected_probe_error"
               return result
+          import pathlib
+          import subprocess
+          import os
           
-          if __name__ == "__main__":
-              r = probe()
-              print("CB6_STEP87K_RESULT_JSON="+json.dumps(r,sort_keys=True,separators=(",",":")),flush=True)
-              # A nonempty verified public payload is required for a successful run.
-              raise SystemExit(0 if r["http_status"] == 200 and r["schema_valid"] else 1)
+          w=pathlib.Path.cwd()
+          raw=w/"provider.json"
+          r=probe(raw)
+          print("CB6_STEP87K_MATCH_INPUT_JSON="+json.dumps(r,sort_keys=True,separators=(",",":")),flush=True)
+          result=dict(graph_identity=True, locate_execution=False, input_scope_valid=False,
+                      all_input_locations_considered=False, spatial_road_candidate_any=False,
+                      opposite_directed_pair_candidate_any=False,
+                      official_up_down_to_graph_direction_verified=False,
+                      accepted_direction_assignments=0, raw_records_published=False,
+                      routing_or_traffic_write=False, error_category=None)
+          if not r["schema_valid"] or not r["credential_free_feature_response"]:
+              result["error_category"]="provider_payload_not_available"
+          else:
+              result["input_scope_valid"]=True
+              features=json.loads(raw.read_bytes())["features"]
+              coords=[]
+              for f in features:
+                  g=f["geometry"]
+                  pts=[g["coordinates"]] if g["type"]=="Point" else g["coordinates"]
+                  for p in pts:
+                      xy=tuple(p[:2])
+                      if xy not in coords: coords.append(xy)
+              result["all_input_locations_considered"]=len(coords)<=32
+              coords=coords[:32]
+              request={"verbose":True,"costing":"auto","locations":[{"lon":x,"lat":y,"radius":30} for x,y in coords]}
+              config="/work/locate_config.json"
+              image="ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43"
+              cmd=["docker","run","--rm","--network=none","--user",f"{os.getuid()}:{os.getgid()}",
+                  "-v",str(w/"graph/cb6-vh-50466133612")+":/graph:ro",
+                  "-v",str(w)+":/work:ro","--entrypoint","valhalla_service",image,config,"locate",json.dumps(request,separators=(",",":"))]
+              try:
+                  with (w/"locate-output.json").open("wb") as out,(w/"locate-error.log").open("wb") as err:
+                      c=subprocess.run(cmd,stdout=out,stderr=err,timeout=150,check=False)
+                  if c.returncode != 0:
+                      result["error_category"]="locate_nonzero"
+                  else:
+                      rows=json.loads((w/"locate-output.json").read_bytes())
+                      if not isinstance(rows,list) or len(rows)!=len(coords):
+                          result["error_category"]="locate_structure"
+                      else:
+                          result["locate_execution"]=True
+                          for loc in rows:
+                              edges=loc.get("edges") or []
+                              valid=[]
+                              for e in edges:
+                                  graphid=e.get("edge_id") or {}
+                                  attr=e.get("edge") or {}
+                                  clas=attr.get("classification") or {}
+                                  access=attr.get("access") or {}
+                                  info=e.get("edge_info") or {}
+                                  eid=graphid.get("value")
+                                  dist=e.get("distance")
+                                  hd=e.get("heading")
+                                  way=info.get("way_id")
+                                  if not (type(eid) in (int,str) and str(eid).isdigit() and type(dist) in (int,float) and 0<=dist<=30
+                                          and type(hd) in (int,float) and 0<=hd<=360
+                                          and access.get("car") is True and clas.get("use")=="road"
+                                          and clas.get("link") is False and clas.get("internal") is False):
+                                      continue
+                                  valid.append((str(eid),hd,way))
+                              result["spatial_road_candidate_any"] |= bool(valid)
+                              for a in valid:
+                                  for b in valid:
+                                      if a[0]!=b[0] and a[2] is not None and a[2]==b[2] and abs(((a[1]-b[1]+180)%360)-180)>=150:
+                                          result["opposite_directed_pair_candidate_any"]=True
+                          # Provider payload does not establish which graph bearing is its "up".
+                          # No mapping approved solely using proximity or opposing edge geometry.
+              except (ValueError,OSError,subprocess.TimeoutExpired):
+                  result["error_category"]="locate_execution_or_parse"
+          print("CB6_STEP87K_DIRECTION_GATE_JSON="+json.dumps(result,sort_keys=True,separators=(",",":")),flush=True)
+          raise SystemExit(0 if result["locate_execution"] and result["input_scope_valid"] else 1)
           PY
+      - name: Remove ephemeral provider and graph inputs
+        if: always()
+        shell: bash
+        run: |
+          rm -rf -- "$RUNNER_TEMP/cb6-87k-graph"
