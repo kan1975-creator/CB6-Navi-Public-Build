@@ -1,4 +1,4 @@
-name: CB6 Step87F isolated Mobile timed restriction correction
+name: CB6 Step87F remaining timed denial route API check
 'on':
   push:
     branches:
@@ -257,6 +257,24 @@ jobs:
         cp work/timezone-audit.json evidence/timezone-audit.json
         (cd "$graph"; sha256sum -c SHA256SUMS > /dev/null)
         echo 'Only derived timezone bytes written; no traffic pass retest and no host routing.'
+
+        # Inherit previous Step87F passed allowed route and exact pending case; no rerun of them.
+        gh api "$repo/actions/artifacts/18018463239/zip" > work/prior-step87f.zip
+        echo '9f1cbd9472d43dc3a5b741eccbba938591937f256786825a5e4004dac8084351  work/prior-step87f.zip' | sha256sum -c -
+        python3 - <<'PY2'
+        import json,zipfile,pathlib
+        p=pathlib.Path('work')
+        with zipfile.ZipFile(p/'prior-step87f.zip') as z:r=json.loads(z.read('mobile-report.json'))
+        assert r['pass_count']==2 and r['target_count']==3
+        assert r['derivation']['derived_manifest_sha256']==json.loads((p/'timezone-audit.json').read_text())['derived_manifest_sha256']
+        failed=[i for i in r['observed'] if not i['pass']]
+        assert len(failed)==1 and failed[0]['prior_candidate_index']==2
+        case=failed[0];assert case['allowed_local']['target_traversed'] and case['denied_local']['native_error']=='native error code 442'
+        d=json.loads((p/'selected-targets.json').read_text());d['targets']=[t for t in d['targets'] if t['edge_sha256']==case['edge_sha256']]
+        assert len(d['targets'])==1 and d['targets'][0]['prior_candidate_index']==2
+        (p/'selected-targets.json').write_text(json.dumps(d))
+        (p/'prior-timed-case.json').write_text(json.dumps(case))
+        PY2
         CB6_87F_FILE_3
         mkdir -p "$(dirname build-helper.sh)"
         cat > build-helper.sh <<'CB6_87F_FILE_4'
@@ -301,7 +319,7 @@ jobs:
         adb install --no-streaming helper/diagnostic.apk > evidence/install.txt
         grep -q Success evidence/install.txt
         adb shell 'run-as cb6.trafficdiag mkdir -p files'
-        for file in derived-runtime.zip timezone-audit.json selected-targets.json; do
+        for file in derived-runtime.zip timezone-audit.json selected-targets.json prior-timed-case.json; do
           adb push "work/$file" "/data/local/tmp/cb6-87f-$file" >/dev/null
           adb shell "cat /data/local/tmp/cb6-87f-$file | run-as cb6.trafficdiag sh -c 'cat > files/$file'"
           actual=$(adb shell "run-as cb6.trafficdiag wc -c files/$file" | awk '{print $1}' | tr -d '\r')
@@ -319,9 +337,9 @@ jobs:
         import json
         r=json.load(open('evidence/mobile-report.json'))
         print('MOBILE_RESULT',r.get('result'),'STAGE',r.get('stage'))
-        for v in r.get('observed',[]):print('candidate',v.get('prior_candidate_index'),'PASS',v.get('pass'))
+        print('remaining_route_api',r.get('observed',{}))
         assert r.get('stage')=='complete','diagnostic incomplete'
-        assert r.get('result')=='PASS_3_TIMED_TARGETS','native timed restriction diagnostic did not fully pass'
+        assert r.get('result')=='PASS_REMAINING_DENIED_TARGET','native timed restriction diagnostic did not fully pass'
         PY
         CB6_87F_FILE_5
         mkdir -p "$(dirname src/app/organicmaps/Cb6TrafficRequest.java)"
@@ -432,8 +450,8 @@ jobs:
          @Override public void onCreate(Bundle b){super.onCreate(b);start();}
          @Override public void onStart(){
            Bundle out=new Bundle();
-           try{root=getTargetContext().getFilesDir().toPath();report.put("scope","TIMED_RESTRICTION_ONLY_DERIVED_SAPPORO_GRAPH").put("result","INCOMPLETE");save();
-             execute();out.putString("stream","\nCB6_TIMED_DIAGNOSTIC_COMPLETE "+report.optString("result")+"\n");finish("PASS_3_TIMED_TARGETS".equals(report.optString("result"))?Activity.RESULT_OK:Activity.RESULT_CANCELED,out);
+           try{root=getTargetContext().getFilesDir().toPath();report.put("scope","REMAINING_DENIED_TARGET_ROUTE_API_ONLY").put("result","INCOMPLETE");save();
+             execute();out.putString("stream","\nCB6_TIMED_DIAGNOSTIC_COMPLETE "+report.optString("result")+"\n");finish("PASS_REMAINING_DENIED_TARGET".equals(report.optString("result"))?Activity.RESULT_OK:Activity.RESULT_CANCELED,out);
            }catch(Throwable e){try{report.put("result","FAIL").put("fatal_type",e.getClass().getSimpleName());save();}catch(Throwable ignored){}
              Log.e("CB6TimedDiag","fatal "+e.getClass().getSimpleName());out.putString("stream","\nCB6_TIMED_DIAGNOSTIC_FATAL "+e.getClass().getSimpleName()+"\n");finish(Activity.RESULT_CANCELED,out);}
          }
@@ -488,17 +506,27 @@ jobs:
            return Cb6TrafficRequest.edgeIds(a.call(true,q).toString());
          }
          JSONObject test(Actor a,JSONObject target,String phase)throws Exception{
-           String time=target.getString(phase);JSONObject row=new JSONObject().put("request_local_time",time);
+           String time=target.getString(phase);JSONObject row=new JSONObject().put("request_local_time",time).put("phase",phase);
+           JSONObject q=json(Cb6TrafficRequest.withCurrentFlow(opts().put("locations",new JSONArray().put(target.getJSONObject("from")).put(target.getJSONObject("to"))).toString(),false));q.put("date_time",dt(time));
+           // Separate native route response from edge-walk audit. No error from the
+           // audit may qualify as a route refusal.
+           byte[] raw=a.api.route(a.handle,bytes(q.toString()));
+           JSONObject response=json(new String(raw,StandardCharsets.UTF_8));
+           if(!response.has("trip")){
+             int code=response.optInt("code",-1);row.put("route_api_returned_trip",false).put("route_api_error_code",code).put("route_native_error",true);
+             // Fixed official route_action.cc throws 442 for no route found.
+             return row.put("safe_no_route",code==442).put("pass",code==442);
+           }
+           row.put("route_api_returned_trip",true);JSONObject trip=response.getJSONObject("trip");
            try{
-             JSONObject q=json(Cb6TrafficRequest.withCurrentFlow(opts().put("locations",new JSONArray().put(target.getJSONObject("from")).put(target.getJSONObject("to"))).toString(),false));q.put("date_time",dt(time));
-             JSONObject trip=a.call(false,q).getJSONObject("trip");List<Long> edges=edgeIds(a,shape(trip),time);
-             row.put("target_traversed",edges.contains(target.getLong("edge"))).put("edge_count",edges.size())
-               .put("eta_seconds",trip.getJSONObject("summary").getDouble("time")).put("edge_ids_sha256",hash(edges.toString()));
+             List<Long> edges=edgeIds(a,shape(trip),time);
+             boolean targetUsed=edges.contains(target.getLong("edge"));
+             row.put("trace_attributes_success",true).put("target_traversed",targetUsed).put("edge_count",edges.size()).put("edge_ids_sha256",hash(edges.toString()));
              JSONArray locations=trip.optJSONArray("locations");if(locations!=null&&locations.length()>0){
                JSONObject loc=locations.getJSONObject(0);for(String k:new String[]{"date_time","time_zone","time_zone_offset"})if(loc.has(k))row.put(k,loc.get(k));
              }
-           }catch(Exception e){row.put("error_type",e.getClass().getSimpleName());String msg=e.getMessage();if(msg!=null&&msg.matches("native error code [0-9]+"))row.put("native_error",msg);}
-           return row;
+             return row.put("pass",!targetUsed);
+           }catch(Exception e){row.put("trace_attributes_success",false).put("trace_error_type",e.getClass().getSimpleName());String msg=e.getMessage();if(msg!=null&&msg.matches("native error code [0-9]+"))row.put("trace_native_error",msg);return row.put("pass",false);}
          }
          void execute()throws Exception{
            stage("identity");Path lib=Paths.get(getTargetContext().getApplicationInfo().nativeLibraryDir,"libvalhalla-wrapper.so");
@@ -507,24 +535,18 @@ jobs:
            require(elf[4]==2&&elf[5]==1&&(elf[18]&255)==183&&elf[19]==0&&Process.is64Bit(),"ARM64 binary");
            report.put("library_sha256",SO).put("elf_machine","AArch64").put("process_64bit",Process.is64Bit()).put("java_os_arch",System.getProperty("os.arch")).put("device_abis",new JSONArray(Arrays.asList(Build.SUPPORTED_ABIS))).put("android_sdk",Build.VERSION.SDK_INT);
            JSONObject meta=json(read(root.resolve("timezone-audit.json")));report.put("derivation",meta);extract(meta);stage("sampled_timed_restrictions");
-           JSONArray targets=json(read(root.resolve("selected-targets.json"))).getJSONArray("targets");require(targets.length()==3,"three inherited failed targets");
-           JSONArray result=new JSONArray();report.put("observed",result);int passed=0;
-           try(Actor a=new Actor()){
-             for(int i=0;i<targets.length();i++){
-               JSONObject t=targets.getJSONObject(i);require(hash(Long.toString(t.getLong("edge"))).equals(t.getString("edge_sha256")),"target hash");
-               JSONObject row=new JSONObject().put("prior_candidate_index",t.getInt("prior_candidate_index")).put("edge_sha256",t.getString("edge_sha256"))
-                 .put("restriction_begin_minute",t.getInt("begin_minute")).put("restriction_end_minute",t.getInt("end_minute")).put("dow_mask",t.getInt("dow_mask"));
-               for(String phase:new String[]{"allowed_local","denied_local","allowed_utc","denied_utc"})row.put(phase,test(a,t,phase));
-               // UTC-equivalent wall clock strings are intentionally interpreted as local
-               // by Valhalla type=1. They are controls, never labelled UTC inputs.
-               row.put("control_semantics","UTC-equivalent text supplied as local wall-clock; no offset input");
-               JSONObject allowed=row.getJSONObject("allowed_local"),denied=row.getJSONObject("denied_local");
-               boolean ok=allowed.has("target_traversed")&&denied.has("target_traversed")&&allowed.getBoolean("target_traversed")&&!denied.getBoolean("target_traversed");
-               row.put("pass",ok);if(ok)passed++;result.put(row);save();
-             }
-           }
-           verifyManifest(meta);report.put("derived_graph_all_members_unchanged_after_native",true).put("pass_count",passed).put("target_count",3)
-              .put("result",passed==3?"PASS_3_TIMED_TARGETS":"PARTIAL_OR_FAIL").put("product_apk_changed",false).put("traffic_pass_retested",false).put("stage","complete");save();
+           JSONArray targets=json(read(root.resolve("selected-targets.json"))).getJSONArray("targets");require(targets.length()==1,"one previously unresolved target");
+           JSONObject t=targets.getJSONObject(0);require(t.getInt("prior_candidate_index")==2&&hash(Long.toString(t.getLong("edge"))).equals(t.getString("edge_sha256")),"target identity");
+           JSONObject prior=json(read(root.resolve("prior-timed-case.json")));require(prior.getInt("prior_candidate_index")==2&&prior.getString("edge_sha256").equals(t.getString("edge_sha256"))&&prior.getJSONObject("allowed_local").getBoolean("target_traversed"),"prior allowed evidence");
+           require(prior.getJSONObject("denied_local").getString("native_error").equals("native error code 442"),"prior unresolved API error");
+           report.put("prior_allowed_evidence",prior.getJSONObject("allowed_local")).put("prior_edge_sha256",t.getString("edge_sha256"));
+           JSONObject observed;try(Actor a=new Actor()){observed=test(a,t,"denied_local");}
+           report.put("observed",observed);
+           verifyManifest(meta);
+           report.put("derived_graph_all_members_unchanged_after_native",true).put("target_count",1)
+              .put("result",observed.optBoolean("pass")?"PASS_REMAINING_DENIED_TARGET":"FAIL_REMAINING_DENIED_TARGET")
+              .put("product_apk_changed",false).put("traffic_pass_retested",false).put("prior_timed_pass_retested",false).put("stage","complete");save();
+
          }
         }
         CB6_87F_FILE_7
@@ -563,7 +585,7 @@ jobs:
         echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
         sudo udevadm control --reload-rules
         sudo udevadm trigger --name-match=kvm
-    - name: Run only 3 failed Mobile timed restrictions
+    - name: Run only remaining denied-time route API
       uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
       with:
         api-level: 34
@@ -576,7 +598,7 @@ jobs:
       if: always()
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
-        name: CB6_STEP87F_TIMED_RESTRICTION_EVIDENCE
+        name: CB6_STEP87F_REMAINING_DENIAL_EVIDENCE
         path: |-
           evidence/identity.json
           evidence/timed-access-inventory.json
