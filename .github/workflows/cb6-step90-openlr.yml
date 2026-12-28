@@ -1,0 +1,326 @@
+name: CB6 Step90 synthetic directed OpenLR bind
+on:
+  push:
+    branches: [cb6-step90-openlr-isolated-20261229]
+    paths: ['.github/workflows/cb6-step90-openlr.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Restore fixed graph and native blank extract
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p work evidence
+          gh api "$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip" > work/runtime-artifact.zip
+          echo 'e87d228187a266714bbc88f97a0ed0e5e8b4ef560ad122ce51adb4d94fefbfad  work/runtime-artifact.zip' | sha256sum -c -
+          unset GH_TOKEN GITHUB_TOKEN
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import hashlib,json
+          p=Path('work')
+          def sha(f):return hashlib.sha256(f.read_bytes()).hexdigest()
+          with ZipFile(p/'runtime-artifact.zip') as z:(p/'runtime.zip').write_bytes(z.read('runtime.zip'))
+          assert sha(p/'runtime.zip')=='22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05'
+          with ZipFile(p/'runtime.zip') as z:z.extractall(p/'graph')
+          g=p/'graph'/'cb6-vh-50466133612'
+          assert sha(g/'SHA256SUMS')=='536f103d442544ecc46e9888130446689c019adf075ddad9ae106d07c144f66f'
+          assert (g/'graph.id').read_text().strip()=='50466133612'
+          c=json.loads((g/'config.template.json').read_text().replace('__CB6_PRIVATE__','/graph'))
+          c['mjolnir'].update(tile_dir='/graph/tiles',tile_extract='/work/tiles.tar',traffic_extract='/work/traffic-blank.tar',concurrency=1)
+          c['mjolnir']['data_processing']['scan_tar']=False
+          (p/'extract.json').write_text(json.dumps(c))
+          PY
+          graph=$(realpath work/graph/cb6-vh-50466133612)
+          (cd "$graph"; sha256sum -c SHA256SUMS >/dev/null)
+          echo 'FIXED_GRAPH_50466133612_INTEGRITY_OK'
+          image='ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43'
+          docker pull "$image"
+          docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$graph:/graph:ro" -v "$(realpath work):/work" --entrypoint valhalla_build_extract "$image" -c /work/extract.json -t -v
+          test "$(stat -c%s work/traffic-blank.tar)" = 20459520
+          echo 'NATIVE_EXTRACTOR_BLANK_OK'
+      - name: Decode synthetic OpenLR and match native directed graph
+        run: |
+          set -euo pipefail
+          python3 -m venv .venv90
+          .venv90/bin/pip install --disable-pip-version-check --no-deps openlr==1.0.1
+          cat > traffic_binding.py <<'CB6_PY'
+          """Step89 host-only synthetic adapter. Never consumes TomTom responses.
+          Standard matcher output -> validated full directed-edge updates.
+          Does not implement its own OpenLR decoder or graph matcher. No live publishing.
+          """
+          from dataclasses import dataclass
+          import math
+          import struct
+          from typing import Mapping, Sequence
+          
+          GRAPH = "50466133612"
+          MAX_TTL = 900
+          EDGE_MASK = (1 << 46) - 1
+          TILE_MASK = (1 << 25) - 1
+          HEADER, RECORD = 32, 8
+          TRAFFIC_VERSION = 3
+          
+          @dataclass(frozen=True)
+          class Edge:
+              id: int
+              direction_verified: bool
+              full_coverage: bool
+          
+          @dataclass(frozen=True)
+          class Candidate:
+              edges: tuple[Edge, ...]
+              topology_verified: bool
+              reference_points_verified: bool
+          
+          @dataclass(frozen=True)
+          class Update:
+              edge_id: int
+              speed_kmh: float
+              closed: bool
+          
+          def select_synthetic_binding(*, source: str, graph: str, issued: int,
+                                       expires: int, now: int, speed: float,
+                                       closed: bool, candidates: Sequence[Candidate],
+                                       tile_counts: Mapping[int, int]) -> tuple[Update, ...]:
+              """Only accepts a uniquely verified complete path from a standard matcher.
+              Flags must be established by that matcher, not inferred from tag presence.
+              All incomplete/ambiguous paths return no updates (offline fallback).
+              """
+              if source != "SYNTHETIC_TEST_ONLY" or graph != GRAPH:
+                  return ()
+              if not (0 < issued <= now < expires and expires-issued <= MAX_TTL):
+                  return ()
+              if type(closed) is not bool or type(speed) not in (int, float) or not math.isfinite(speed):
+                  return ()
+              if not (0 <= speed <= 252) or (not closed and speed < 2):
+                  return ()
+              # Reject ambiguity rather than selecting the most optimistic path.
+              if len(candidates) != 1:
+                  return ()
+              c=candidates[0]
+              if not c.topology_verified or not c.reference_points_verified or not c.edges:
+                  return ()
+              ids=[]
+              for e in c.edges:
+                  if (type(e.id) is not int or not 0 <= e.id <= EDGE_MASK
+                          or not e.direction_verified or not e.full_coverage):
+                      return ()
+                  tid=e.id & TILE_MASK
+                  index=e.id >> 25
+                  if index >= tile_counts.get(tid,0) or tid & 7 > 2 or e.id in ids:
+                      return ()
+                  ids.append(e.id)
+              return tuple(Update(e,speed,closed) for e in ids)
+          
+          def encode_full_edge(update: Update) -> bytes:
+              """Valhalla v3 TrafficSpeed: 7-bit speeds in 2 km/h units.
+              Entire edge only, first breakpoint 255; no invented partial speed or incident.
+              Explicit full closure maps to zero. Missing/zero nonclosure is out of scope.
+              """
+              if (type(update.closed) is not bool or type(update.speed_kmh) not in (int,float)
+                      or not math.isfinite(update.speed_kmh) or not 0 <= update.speed_kmh <= 252
+                      or (not update.closed and update.speed_kmh < 2)):
+                  raise ValueError("invalid speed or unconfirmed closure")
+              speed=0 if update.closed else int(update.speed_kmh / 2)
+              # overall, speed1; unused second and third speeds are unknown (127).
+              return struct.pack("<Q", speed | (speed<<7) | (127<<14) | (127<<21) | (255<<28))
+          
+          def apply_synthetic_tile(tile: bytes, updates: Sequence[Update], *, source: str) -> bytes:
+              """Copy-on-write for a pre-existing STANDARD empty v3 synthetic traffic tile.
+              No archive writer/index recreation or live mutation. The existing Step87
+              validated archive/publisher is the future integration boundary.
+              """
+              if source != "SYNTHETIC_TEST_ONLY":
+                  raise ValueError("live source blocked")
+              if len(tile)<HEADER:
+                  raise ValueError("short tile")
+              tid, _, count, version, spare1, spare2=struct.unpack_from("<QQIIII",tile)
+              if version!=TRAFFIC_VERSION or spare1 or spare2 or len(tile)!=HEADER+count*RECORD:
+                  raise ValueError("invalid v3 tile")
+              if tid > TILE_MASK or tid & 7 > 2:
+                  raise ValueError("invalid tile id")
+              out=bytearray(tile)
+              used=set()
+              for u in updates:
+                  if type(u.edge_id) is not int or not 0<=u.edge_id<=EDGE_MASK or (u.edge_id&TILE_MASK)!=tid:
+                      raise ValueError("invalid directed edge tile")
+                  i=u.edge_id>>25
+                  if i>=count or i in used:
+                      raise ValueError("invalid/duplicate directed edge")
+                  used.add(i)
+                  pos=HEADER+i*RECORD
+                  if (struct.unpack_from("<Q",tile,pos)[0]>>28)&255:
+                      raise ValueError("nonempty traffic record; use fresh template")
+                  out[pos:pos+RECORD]=encode_full_edge(u)
+              return bytes(out)
+          CB6_PY
+          cat > match.py <<'CB6_PY'
+          """New synthetic round-trip test: native Valhalla encoder + standard OpenLR
+          physical decoder + native Meili match. Not a cross-map production decoder."""
+          import collections
+          import hashlib
+          import json
+          import math
+          import os
+          from pathlib import Path
+          import struct
+          import subprocess
+          import tarfile
+          import time
+          import openlr
+          from traffic_binding import Edge, Candidate, select_synthetic_binding, apply_synthetic_tile
+          
+          W=Path("work").resolve()
+          G=W/"graph"/"cb6-vh-50466133612"
+          E=Path("evidence")
+          E.mkdir(exist_ok=True)
+          IMAGE="ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43"
+          SOURCE="SYNTHETIC_TEST_ONLY"
+          def service(action, req, config="extract.json"):
+              p=subprocess.run(["docker","run","--rm","--network=none","--user",f"{os.getuid()}:{os.getgid()}","-v",f"{G}:/graph:ro","-v",f"{W}:/work","--entrypoint","valhalla_service",IMAGE,"/work/"+config,action,json.dumps(req,separators=(",",":"))],capture_output=True,text=True,timeout=60)
+              try:
+                  result=json.loads(p.stdout.strip())
+              except json.JSONDecodeError:
+                  raise RuntimeError(f"{action} exit={p.returncode} no JSON stdout; stderr tail={p.stderr[-1000:]}")
+              if p.returncode or "error" in result:
+                  raise RuntimeError(f"{action} error {result.get('error',p.returncode)}")
+              return result
+          
+          def match(shape, mode, config="extract.json"):
+              req={"costing":"auto","shape_match":mode,"units":"kilometers",
+                   "filters":{"action":"include","attributes":["edge.id","edge.road_class","edge.length","edge.speed","edge.source_percent_along","edge.target_percent_along","matched.point","matched.type","matched.edge_index","matched.distance_along_edge","matched.distance_from_trace_point"]}}
+              if isinstance(shape,str): req["encoded_polyline"]=shape
+              else: req.update(shape=shape,best_paths=3,trace_options={"search_radius":15,"gps_accuracy":5})
+              return service("trace_attributes",req,config)
+          
+          def dist(p,q):
+              return 111195*math.hypot(p["lat"]-q["lat"],(p["lon"]-q["lon"])*math.cos(math.radians((p["lat"]+q["lat"])/2)))
+          
+          def ids(m): return [int(e["id"]) for e in m.get("edges",[])]
+          
+          # Same fixed graph, fresh corridor synthetic references, in both travel directions.
+          # Route encoder output is isolated ground truth; decoded LRP points are the only matching input.
+          endpoints=[{"lat":43.078723,"lon":141.4245194},{"lat":43.62344,"lon":141.94148}]
+          report={"source":SOURCE,"graph":"50466133612","decoder":"openlr 1.0.1 (Apache-2.0)","matcher":"native Valhalla Meili map_snap","scope":"same-graph roundtrip; not production cross-map dereferencing","cases":[],"accepted":[],"errors":[]}
+          def save():
+              (E/"step90-result.json").write_text(json.dumps(report,indent=2,sort_keys=True))
+              print("STEP90_RESULT "+json.dumps(report,separators=(",",":"),sort_keys=True),flush=True)
+          def attempt(ref, expected, road, direction):
+              lr=openlr.binary_decode(ref)
+              if len(lr.points)!=2 or lr.poffs!=0 or lr.noffs!=0: return None
+              points=[{"lat":p.lat,"lon":p.lon} for p in lr.points]
+              if not 120<=dist(*points)<=850: return None
+              case={"direction":direction,"road_class":road,"expected_id":expected,"reference_sha256":hashlib.sha256(ref.encode()).hexdigest(),"reference_points":2,"zero_offsets":True}
+              try:
+                  m=match(points,"map_snap")
+                  primary=ids(m)
+                  paths=[primary]+[ids(a) for a in m.get("alternate_paths",[])]
+                  different=[p for p in paths if p!=primary]
+                  mp=m.get("matched_points",[])
+                  case.update(matched_ids=primary,alternative_count=len(paths)-1,distinct_alternatives=len(different),matched_point_count=len(mp))
+                  if len(mp)==2:
+                      fractions=[p.get("distance_along_edge") for p in mp]
+                      distances=[p.get("distance_from_trace_point") for p in mp]
+                      case.update(fractions=fractions,distances_m=distances)
+                  else: fractions=[]; distances=[]
+                  ok=primary==[expected] and not different and len(mp)==2 and all(p.get("edge_index")==0 for p in mp) and all(isinstance(x,(int,float)) for x in fractions+distances) and fractions[0]<=0.025 and fractions[1]>=0.975 and max(distances)<=4 and m["edges"][0].get("road_class")==road
+                  case["accepted"]=ok
+              except Exception as exc:
+                  case.update(accepted=False,error=str(exc)[:500])
+              report["cases"].append(case)
+              if case["accepted"]:
+                  report["accepted"].append(case)
+                  return case
+              return None
+          
+          def run():
+              for direction,locations in [("outbound",endpoints),("inbound",list(reversed(endpoints)))]:
+                  r=service("route",{"locations":locations,"costing":"auto","linear_references":True,"units":"kilometers"})
+                  refs=r["linear_references"]
+                  leg=r["trip"]["legs"][0]
+                  truth=match(leg["shape"],"edge_walk")
+                  es=truth["edges"]
+                  if len(refs)!=len(es): raise RuntimeError(f"native reference/edge count mismatch {len(refs)} / {len(es)}")
+                  for kind in ("motorway","ordinary"):
+                      count=0
+                      for ref,e in zip(refs[1:-1],es[1:-1]):
+                          road=e.get("road_class")
+                          if (kind=="motorway" and road!="motorway") or (kind=="ordinary" and road not in ("trunk","primary","secondary","tertiary")): continue
+                          if not .15<=e.get("length",0)<=.85: continue
+                          before=len(report["cases"])
+                          a=attempt(ref,int(e["id"]),road,direction)
+                          count+=len(report["cases"])-before
+                          if a or count>=8: break
+                  print("STEP90_DIRECTION "+direction+" "+str(len(report["accepted"])),flush=True)
+              accepted=report["accepted"]
+              if not accepted: raise RuntimeError("No independently matched full edge")
+              # Native blank archive; do not regenerate graph or archive structure.
+              blank=(W/"traffic-blank.tar").read_bytes()
+              patched=bytearray(blank)
+              members={}
+              counts={}
+              with tarfile.open(W/"traffic-blank.tar","r:") as t:
+                  for member in t.getmembers():
+                      if not member.isfile() or not member.name.endswith(".gph"): continue
+                      head=blank[member.offset_data:member.offset_data+32]
+                      tid,_,n,ver,sp1,sp2=struct.unpack("<QQIIII",head)
+                      assert ver==3 and member.size==32+n*8 and not sp1 and not sp2
+                      members[tid]=member; counts[tid]=n
+              assert len(members)==414 and sum(counts.values())==2508718
+              now=int(time.time())
+              grouped=collections.defaultdict(list)
+              for a in accepted:
+                  edge_id=a["expected_id"]
+                  updates=select_synthetic_binding(source=SOURCE,graph="50466133612",issued=now,expires=now+300,now=now,speed=18 if a["direction"]=="outbound" else 28,closed=False,candidates=[Candidate((Edge(edge_id,True,True),),True,True)],tile_counts=counts)
+                  assert len(updates)==1
+                  grouped[edge_id&((1<<25)-1)].extend(updates)
+              records=[]
+              changed_ranges=set()
+              for tid,updates in grouped.items():
+                  m=members[tid]; offset=m.offset_data
+                  new=apply_synthetic_tile(blank[offset:offset+m.size],updates,source=SOURCE)
+                  patched[offset:offset+m.size]=new
+                  for u in updates:
+                      pos=offset+32+(u.edge_id>>25)*8
+                      changed_ranges.update(range(pos,pos+8))
+                      records.append({"edge_id":u.edge_id,"speed_kmh":u.speed_kmh,"record_offset":pos})
+                      bits=struct.unpack_from("<Q",patched,pos)[0]
+                      assert (bits&127)*2==u.speed_kmh and (bits>>28)&255==255
+              differences={i for i,(a,b) in enumerate(zip(blank,patched)) if a!=b}
+              assert differences and differences<=changed_ranges
+              assert len(blank)==len(patched)==20459520
+              (W/"traffic-synthetic.tar").write_bytes(patched)
+              report["traffic_archive"]={"records":records,"tiles":len(members),"edge_count":sum(counts.values()),"bytes":len(patched),"changed_bytes":len(differences),"outside_selected_records_unchanged":True,"sha256":hashlib.sha256(patched).hexdigest(),"native_blank_sha256":hashlib.sha256(blank).hexdigest()}
+              config=json.loads((W/"extract.json").read_text())
+              config["mjolnir"]["traffic_extract"]="/work/traffic-synthetic.tar"
+              (W/"synthetic.json").write_text(json.dumps(config))
+              # New native runtime call with patched archive; only synthetic fixture, not old PASS rerun.
+              r=service("route",{"locations":endpoints,"costing":"auto","units":"kilometers","date_time":{"type":0},"costing_options":{"auto":{"speed_types":["current","freeflow","constrained"]}}},"synthetic.json")
+              report["runtime"]={"route_success":r["trip"]["status"]==0,"archive_configured":True,"speed_consumption_proven":False,"note":"successful native routing with patched extract does not alone prove live speed use"}
+              report["coverage_complete"]=len(accepted)==4 and len({a["expected_id"] for a in accepted})==4
+              if not report["coverage_complete"]: raise RuntimeError("Partial directional road-class coverage; inspect evidence")
+          try:
+              run()
+          except Exception as exc:
+              report["errors"].append(str(exc))
+              save()
+              raise
+          else:
+              save()
+          CB6_PY
+          .venv90/bin/python match.py
+      - name: Save only diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cb6-step90-directed-binding-audit
+          path: evidence/step90-result.json
+          retention-days: 3
+          if-no-files-found: warn
