@@ -17,7 +17,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p work evidence
-          gh api "$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip" > work/runtime-artifact.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip" > work/runtime-artifact.zip
           echo 'e87d228187a266714bbc88f97a0ed0e5e8b4ef560ad122ce51adb4d94fefbfad  work/runtime-artifact.zip' | sha256sum -c -
           unset GH_TOKEN GITHUB_TOKEN
           python3 - <<'PY'
