@@ -1,0 +1,594 @@
+name: CB6 Step87F isolated Mobile timed restriction correction
+'on':
+  push:
+    branches:
+    - cb6-step87f-timed-isolated-20261228
+    paths:
+    - .github/workflows/cb6-step87f-timed.yml
+permissions:
+  actions: read
+  contents: read
+jobs:
+  mobile-only:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/cb6-step87f-timed-isolated-20261228'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+    - name: Generate independent source-only diagnostic
+      run: |
+        set -euo pipefail
+        mkdir -p evidence
+        mkdir -p "$(dirname AndroidManifest.xml)"
+        cat > AndroidManifest.xml <<'CB6_87F_FILE_0'
+        <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cb6.trafficdiag">
+         <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28"/>
+         <application android:debuggable="true" android:extractNativeLibs="true" android:label="CB6 timed diagnostic"/>
+         <instrumentation android:name="app.organicmaps.MobileTimedDiag" android:targetPackage="cb6.trafficdiag"/>
+        </manifest>
+        CB6_87F_FILE_0
+        mkdir -p "$(dirname timed_inventory.py)"
+        cat > timed_inventory.py <<'CB6_87F_FILE_1'
+        """Read existing Valhalla 3.6.3 graph tiles; derive private diagnostic points only.
+        Fixed layout from official NodeInfo/DirectedEdge/AccessRestriction/TimeDomain/GraphTileHeader.
+        No routing, OSM download, graph writes or public raw candidate output.
+        """
+        import argparse,struct,pathlib,collections,datetime,json,math
+        parser=argparse.ArgumentParser();parser.add_argument('graph',type=pathlib.Path);parser.add_argument('output',type=pathlib.Path);args=parser.parse_args()
+        MASK=(1<<25)-1; MASK46=(1<<46)-1; MASK21=(1<<21)-1
+        def q(b,o):return struct.unpack_from('<Q',b,o)[0]
+        class Tile:
+         def __init__(self,p):
+          self.path=p;self.b=p.read_bytes();b=self.b;self.id=q(b,0)&MASK
+          self.nodes=q(b,40)&MASK21;self.edges=(q(b,40)>>21)&MASK21
+          self.start=272+32*self.nodes+8*(struct.unpack_from('<I',b,48)[0]&((1<<22)-1))
+          self.accessstart=self.start+48*self.edges+8*self.edges*(q(b,0)>>63)
+          self.restrictions=q(b,72)&0xffffff
+          self.lon,self.lat=struct.unpack_from('<ff',b,8)
+          assert self.accessstart+16*self.restrictions<=len(b)
+         def node(self,i):
+          assert 0<=i<self.nodes
+          n=q(self.b,272+32*i);m=q(self.b,272+32*i+8)
+          lat=self.lat+(n&((1<<22)-1))*1e-6+((n>>22)&15)*1e-7
+          lon=self.lon+((n>>26)&((1<<22)-1))*1e-6+((n>>48)&15)*1e-7
+          return {'lat':lat,'lon':lon},m&MASK21,(m>>21)&127
+         def edge(self,i):
+          assert 0<=i<self.edges
+          p=self.start+48*i; b=self.b
+          return q(b,p)&MASK46,(q(b,p+24)&1)!=0,(q(b,p+24)>>12&1)!=0,(q(b,p+32)>>32)&0xffffff
+        tiles={}
+        for p in (args.graph/'tiles').rglob('*.gph'):
+         t=Tile(p);tiles[t.id]=t
+        assert len(tiles)==414
+        counts=collections.Counter(); timed_auto=[]; candidates=[]
+        for tid,t in tiles.items():
+         for pos in range(t.accessstart,t.accessstart+16*t.restrictions,16):
+          d,v=struct.unpack_from('<QQ',t.b,pos);idx=d&((1<<22)-1);typ=(d>>22)&63;modes=(d>>28)&4095
+          assert idx<t.edges and typ<=30
+          counts[typ]+=1
+          if typ not in (6,7) or not modes&1:continue
+          edge=tid|(idx<<25);timed_auto.append(edge)
+          # Simple, real timed-denied auto restriction on Monday with no date-range fields.
+          dow=(v>>1)&127;begin=((v>>8)&31)*60+((v>>13)&63);end=((v>>31)&31)*60+((v>>36)&63)
+          if typ!=7 or tid&7!=2 or (d>>40)&1 or (dow and not dow&2) or begin==end or (v>>19&4095) or (v>>42&4095):continue
+          # Select well-inside and outside periods, separated from transitions.
+          active=lambda m:(begin<=m<end if begin<end else m>=begin or m<end)
+          inside=next((m for m in range(60,1381,60) if all(active((m+x)%1440) for x in (-30,0,30))),None)
+          outside=next((m for m in range(60,1381,60) if not any(active((m+x)%1440) for x in (-30,0,30))),None)
+          if inside is None or outside is None:continue
+          target,forward,reverse,length=t.edge(idx)
+          if not forward or length<25 or length>800:continue
+          start_idx=next((i for i in range(t.nodes) if (lambda n:n[1]<=idx<n[1]+n[2])(t.node(i))),None)
+          if start_idx is None:continue
+          end_tile=tiles.get(target&MASK);end_idx=target>>25
+          if end_tile is None or end_idx>=end_tile.nodes:continue
+          a,first,cnt=t.node(start_idx);b,efirst,ecnt=end_tile.node(end_idx)
+          start_id=tid|(start_idx<<25)
+          # Extend route past the restricted edge where possible. Reverse access on the
+          # adjacent edge supplies a potential arrival, forward access a departure.
+          def coord(node):
+           ti=tiles.get(node&MASK);ni=node>>25
+           return ti.node(ni)[0] if ti is not None and ni<ti.nodes else None
+          ins=[];outs=[]
+          for i in range(first,first+cnt):
+           if i==idx:continue
+           dst,fw,rev,ln=t.edge(i)
+           if dst!=target and rev and 20<=ln<=500 and coord(dst):ins.append((abs(ln-100),coord(dst)))
+          for i in range(efirst,efirst+ecnt):
+           dst,fw,rev,ln=end_tile.edge(i)
+           if dst!=start_id and fw and 20<=ln<=500 and coord(dst):outs.append((abs(ln-100),coord(dst)))
+          if not ins or not outs:continue
+          a=min(ins,key=lambda x:x[0])[1];b=min(outs,key=lambda x:x[0])[1]
+          if a==b:continue
+          def stamp(m,delta=0):return (datetime.datetime(2026,12,28)+datetime.timedelta(minutes=m+delta)).strftime('%Y-%m-%dT%H:%M')
+          candidates.append({'edge':edge,'from':a,'to':b,'denied_local':stamp(inside),'allowed_local':stamp(outside),'denied_utc':stamp(inside,-540),'allowed_utc':stamp(outside,-540),'edge_length_m':length,'begin_minute':begin,'end_minute':end,'dow_mask':dow})
+        # Diversity in time window, then favor road segments with long enough geometry.
+        candidates.sort(key=lambda x:(x['begin_minute'],abs(x['edge_length_m']-100)))
+        selected=[];seen=set()
+        for item in candidates:
+         k=(item['begin_minute'],item['end_minute'])
+         if k not in seen:selected.append(item);seen.add(k)
+        for item in candidates:
+         if item not in selected:selected.append(item)
+         if len(selected)>=6:break
+        out={'inventory':{'tiles':len(tiles),'access_type_counts':dict(counts),'timed_auto_records':len(timed_auto),'timed_unique_edges':len(set(timed_auto)),'eligible_targets':len(candidates),'selected_targets':len(selected)},'targets':selected[:6]}
+        args.output.write_text(json.dumps(out))
+        print(json.dumps(out['inventory']))  # no IDs or coordinates
+        CB6_87F_FILE_1
+        mkdir -p "$(dirname patch_timezone.py)"
+        cat > patch_timezone.py <<'CB6_87F_FILE_2'
+        """Only derive a diagnostic graph in the inland central Sapporo test envelope.
+        Valhalla fixed core NodeInfo::set_timezone and DateTime timezone table:
+        timezone low 9 bits in 2nd uint64 bits 40..48, ext bit 62 of 3rd word.
+        Asia/Tokyo = 227; write only nodes with original TZ=0 in local scope.
+        No global assignment, no original graph writes, no topology/road mutation.
+        """
+        import argparse,collections,hashlib,json,pathlib,shutil,struct,zipfile
+        P=pathlib.Path
+        MASK21=(1<<21)-1;MASK9=511<<40;INDEX=227
+        # Conservative inland urban envelope around the three prior failed Sapporo tests.
+        # This is a diagnostic geographic scope, not a national boundary definition.
+        BOX=(43.02,43.07,141.33,141.39)
+        def q(b,off):return struct.unpack_from('<Q',b,off)[0]
+        def sha(b):return hashlib.sha256(b).hexdigest()
+        def shaf(p):
+         with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+        def coords(b,off,base_lon,base_lat):
+         n=q(b,off)
+         return (base_lat+(n&((1<<22)-1))*1e-6+((n>>22)&15)*1e-7,
+                 base_lon+((n>>26)&((1<<22)-1))*1e-6+((n>>48)&15)*1e-7)
+        def inside(lat,lon):return BOX[0]<=lat<=BOX[1] and BOX[2]<=lon<=BOX[3]
+        def main():
+         ap=argparse.ArgumentParser();ap.add_argument('original',type=P);ap.add_argument('derived',type=P);ap.add_argument('prior_report',type=P);ap.add_argument('candidates',type=P);ap.add_argument('selected',type=P);ap.add_argument('audit',type=P);ap.add_argument('--zip',type=P);a=ap.parse_args()
+         orig=a.original.resolve();dst=a.derived.resolve()
+         assert orig!=dst and orig not in dst.parents and dst not in orig.parents and not dst.exists()
+         assert (orig/'graph.id').read_text().strip()=='50466133612'
+         manifest=(orig/'SHA256SUMS').read_text().splitlines()
+         original={}
+         for row in manifest:
+          if not row.strip():continue
+          digest,name=row[:64],row[66:];f=(orig/name).resolve();assert f.is_relative_to(orig) and shaf(f)==digest
+          original[name]=digest
+         assert len([n for n in original if n.endswith('.gph')])==414
+         prior=json.loads(a.prior_report.read_text())['results']['time_restrictions_probe']['observed']
+         failed={x['edge_sha256']:x for x in prior if x['allowed_local'].get('target_traversed') is True and x['denied_local'].get('target_traversed') is True}
+         assert len(failed)==3
+         candidates=json.loads(a.candidates.read_text())
+         selected=[]
+         for x in candidates['targets']:
+          h=sha(str(x['edge']).encode())
+          if h not in failed:continue
+          old=failed[h]
+          assert all(x[k]==old[phase]['request_time'] for k,phase in [('allowed_local','allowed_local'),('denied_local','denied_local'),('allowed_utc','allowed_utc'),('denied_utc','denied_utc')])
+          assert x['begin_minute']==old['restriction_begin_minute'] and x['end_minute']==old['restriction_end_minute'] and x['dow_mask']==old['dow_mask']
+          assert all(inside(x[y]['lat'],x[y]['lon']) for y in ('from','to'))
+          selected.append({**x,'prior_candidate_index':old['candidate_index'],'edge_sha256':h})
+         assert len(selected)==3 and {x['edge_sha256'] for x in selected}==set(failed)
+         selected.sort(key=lambda x:x['prior_candidate_index'])
+         a.selected.write_text(json.dumps({'targets':selected}))
+         shutil.copytree(orig,dst,copy_function=shutil.copy2)
+         changed={};nodes=0;edges=0;patch_count=0;outside=0;prior_tz=collections.Counter();revisions=collections.Counter();target_nodes={};target_ids={x['edge'] for x in selected}
+         for name,expected in original.items():
+          if not name.endswith('.gph'):continue
+          b=(orig/name).read_bytes();assert sha(b)==expected and len(b)>=272
+          revisions[b[16:32].rstrip(b'\x00').decode('ascii')]+=1
+          n=q(b,40)&MASK21;e=(q(b,40)>>21)&MASK21;nodes+=n;edges+=e
+          assert 272+32*n<=len(b)
+          base_lon,base_lat=struct.unpack_from('<ff',b,8)
+          tid=q(b,0)&((1<<25)-1);buf=bytearray(b);modified=[]
+          for i in range(n):
+           off=272+32*i;m=q(b,off+8);ext=q(b,off+16)>>62&1
+           tz=((m>>40)&511)|(ext<<9);prior_tz[tz]+=1
+           lat,lon=coords(b,off,base_lon,base_lat)
+           if not inside(lat,lon):outside+=1;continue
+           assert tz==0
+           struct.pack_into('<Q',buf,off+8,(m&~MASK9)|(INDEX<<40));modified.append(off+8)
+           first=m&MASK21;cnt=(m>>21)&127
+           for idx in range(first,first+cnt):
+            eid=tid|(idx<<25)
+            if eid in target_ids:target_nodes[eid]=True
+          if modified:
+           new=bytes(buf)
+           # Inverse exact compare proves only the chosen timezone bits changed.
+           for off in modified:
+            assert (q(buf,off)>>40&511)==INDEX
+            struct.pack_into('<Q',buf,off,q(buf,off)&~MASK9)
+           assert bytes(buf)==b
+           (dst/name).write_bytes(new);changed[name]={'sha256':sha(new),'nodes':len(modified)}
+           patch_count+=len(modified)
+         assert nodes==1044026 and edges==2508718 and prior_tz=={0:1044026}
+         assert patch_count>0 and outside+patch_count==nodes and set(target_nodes)==target_ids
+         assert revisions=={'3.9.3-266e7d5da':414}
+         # Verify all original assets byte-identical after deriving copy and all derived files.
+         new_manifest=[]
+         for name,digest in original.items():
+          assert shaf(orig/name)==digest
+          want=changed.get(name,{}).get('sha256',digest);assert shaf(dst/name)==want
+          new_manifest.append(want+'  '+name)
+         (dst/'SHA256SUMS').write_text('\n'.join(new_manifest)+'\n')
+         inventory={'result':'PASS_DERIVED_BYTES_ONLY','graph_id':'50466133612','original_manifest_sha256':shaf(orig/'SHA256SUMS'),'derived_manifest_sha256':shaf(dst/'SHA256SUMS'),'tiles':414,'nodes':nodes,'directed_edges':edges,'original_timezone_zero_nodes':prior_tz[0],'patched_nodes':patch_count,'unchanged_outside_nodes':outside,'patched_tiles':len(changed),'target_count':len(selected),'selected_target_edge_hashes':[x['edge_sha256'] for x in selected],'original_all_manifest_members_unchanged':True,'derived_only_timezone_bits_changed':True,'scope':'inland central Sapporo diagnostic bounding rectangle only; not country-wide','tokyo_timezone_index':INDEX,'graph_revision':dict(revisions)}
+         if a.zip:
+          with zipfile.ZipFile(a.zip,'w',zipfile.ZIP_DEFLATED,compresslevel=4) as z:
+           for f in sorted(dst.rglob('*')):
+            z.write(f,dst.name+'/'+f.relative_to(dst).as_posix())
+          with zipfile.ZipFile(a.zip) as z:assert z.testzip() is None
+          inventory['derived_runtime_zip_sha256']=shaf(a.zip)
+         a.audit.write_text(json.dumps(inventory,indent=2)+'\n');print(json.dumps(inventory))
+        if __name__=='__main__':main()
+        CB6_87F_FILE_2
+        mkdir -p "$(dirname stage.sh)"
+        cat > stage.sh <<'CB6_87F_FILE_3'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        mkdir -p work/graph evidence helper/lib/arm64-v8a
+        repo=/repos/kan1975-creator/CB6-Navi-Public-Build
+        gh api "$repo/actions/artifacts/17970248194/zip" > work/product.zip
+        echo '7e5a9848bb9e90cd86fe9d6b7366f64ccc56fbd8b854281625e743e61f242385  work/product.zip' | sha256sum -c -
+        gh api "$repo/actions/artifacts/17473443461/zip" > work/runtime-artifact.zip
+        echo 'e87d228187a266714bbc88f97a0ed0e5e8b4ef560ad122ce51adb4d94fefbfad  work/runtime-artifact.zip' | sha256sum -c -
+        python3 - <<'PY'
+        import hashlib,zipfile,pathlib,json
+        p=pathlib.Path('work')
+        def sha(p):
+         with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+        with zipfile.ZipFile(p/'product.zip') as z:
+         apks=[n for n in z.namelist() if n.endswith('.apk')]
+         assert len(apks)==1
+         with z.open(apks[0]) as src,(p/'existing.apk').open('wb') as dst:
+          import shutil; shutil.copyfileobj(src,dst)
+        assert sha(p/'existing.apk')=='76a08a86ff9bef9cfea45ab13d644f15eb1cb00fbdd8fd9abe79201c30540bee'
+        lib=pathlib.Path('helper/lib/arm64-v8a/libvalhalla-wrapper.so')
+        with zipfile.ZipFile(p/'existing.apk') as z:lib.write_bytes(z.read('lib/arm64-v8a/libvalhalla-wrapper.so'))
+        assert sha(lib)=='8dcd3ba147a8bb6dd0863ed521e5ad9c3cbaa794224a2a5b7c577c96f02abcc0'
+        with zipfile.ZipFile(p/'runtime-artifact.zip') as z:(p/'runtime.zip').write_bytes(z.read('runtime.zip'))
+        assert sha(p/'runtime.zip')=='22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05'
+        with zipfile.ZipFile(p/'runtime.zip') as z:z.extractall(p/'graph')
+        identity={'apk_artifact':17970248194,'apk_sha256':sha(p/'existing.apk'),'native_sha256':sha(lib),'runtime_artifact':17473443461,'runtime_sha256':sha(p/'runtime.zip'),'scope':'derived timezone only; no product build'}
+        pathlib.Path('evidence/identity.json').write_text(json.dumps(identity,indent=2))
+        PY
+        graph=$(realpath work/graph/cb6-vh-50466133612)
+        test "$(cat "$graph/graph.id")" = 50466133612
+        (cd "$graph"; sha256sum -c SHA256SUMS > /dev/null)
+        python3 timed_inventory.py "$graph" work/timed_targets.json > evidence/timed-access-inventory.json
+        gh api "$repo/actions/artifacts/18018096387/zip" > work/prior-result.zip
+        echo '4c1a98bba0d7edd8ad167d5cfa8a734bae3722e1a0aede42c57cfb86824d6548  work/prior-result.zip' | sha256sum -c -
+        unzip -p work/prior-result.zip mobile-report.json > work/prior-mobile-report.json
+        mkdir -p work/derived
+        python3 patch_timezone.py "$graph" work/derived/cb6-vh-50466133612 work/prior-mobile-report.json work/timed_targets.json work/selected-targets.json work/timezone-audit.json --zip work/derived-runtime.zip
+        cp work/timezone-audit.json evidence/timezone-audit.json
+        (cd "$graph"; sha256sum -c SHA256SUMS > /dev/null)
+        echo 'Only derived timezone bytes written; no traffic pass retest and no host routing.'
+        CB6_87F_FILE_3
+        mkdir -p "$(dirname build-helper.sh)"
+        cat > build-helper.sh <<'CB6_87F_FILE_4'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+        MANAGER=$(find "$SDK/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -1)
+        test -x "$MANAGER"
+        "$MANAGER" 'platforms;android-35' 'build-tools;35.0.0'
+        JAR="$SDK/platforms/android-35/android.jar"
+        BT="$SDK/build-tools/35.0.0"
+        mkdir -p helper/classes helper/dex
+        mapfile -t sources < <(find src -name '*.java' | sort)
+        javac -source 8 -target 8 -cp "$JAR" -d helper/classes "${sources[@]}"
+        mapfile -t classes < <(find helper/classes -name '*.class' | sort)
+        "$BT/d8" --lib "$JAR" --min-api 26 --output helper/dex "${classes[@]}"
+        "$BT/aapt" package -f -M AndroidManifest.xml -I "$JAR" -F helper/unsigned.apk
+        (cd helper/dex && zip -q ../unsigned.apk classes.dex)
+        (cd helper && zip -q unsigned.apk lib/arm64-v8a/libvalhalla-wrapper.so)
+        "$BT/zipalign" -f 4 helper/unsigned.apk helper/aligned.apk
+        keytool -genkeypair -keystore helper/diagnostic.jks -storepass android -keypass android -alias diag -dname CN=CB6-Diagnostic-Only -keyalg RSA -validity 30
+        "$BT/apksigner" sign --ks helper/diagnostic.jks --ks-pass pass:android --key-pass pass:android --out helper/diagnostic.apk helper/aligned.apk
+        "$BT/apksigner" verify helper/diagnostic.apk
+        unzip -p helper/diagnostic.apk lib/arm64-v8a/libvalhalla-wrapper.so | sha256sum | grep -q '^8dcd3ba147a8bb6dd0863ed521e5ad9c3cbaa794224a2a5b7c577c96f02abcc0 '
+        printf 'Diagnostic helper only; original product APK unmodified.\n' > evidence/helper-build.txt
+        CB6_87F_FILE_4
+        mkdir -p "$(dirname run-device.sh)"
+        cat > run-device.sh <<'CB6_87F_FILE_5'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        collect(){
+          set +e
+          adb shell 'run-as cb6.trafficdiag cat files/report.json' > evidence/mobile-report.json
+          adb logcat -d -s CB6TimedDiag:V AndroidRuntime:E > evidence/mobile-logcat.txt
+          adb shell dumpsys package cb6.trafficdiag | grep -E 'primaryCpuAbi=|secondaryCpuAbi=' > evidence/package-abi.txt
+        }
+        trap collect EXIT
+        adb wait-for-device
+        adb shell getprop ro.product.cpu.abilist > evidence/device-abi.txt
+        grep -q arm64-v8a evidence/device-abi.txt
+        adb shell getprop ro.dalvik.vm.native.bridge > evidence/native-bridge.txt
+        adb install --no-streaming helper/diagnostic.apk > evidence/install.txt
+        grep -q Success evidence/install.txt
+        adb shell 'run-as cb6.trafficdiag mkdir -p files'
+        for file in derived-runtime.zip timezone-audit.json selected-targets.json; do
+          adb push "work/$file" "/data/local/tmp/cb6-87f-$file" >/dev/null
+          adb shell "cat /data/local/tmp/cb6-87f-$file | run-as cb6.trafficdiag sh -c 'cat > files/$file'"
+          actual=$(adb shell "run-as cb6.trafficdiag wc -c files/$file" | awk '{print $1}' | tr -d '\r')
+          test "$actual" = "$(stat -c%s "work/$file")"
+          adb shell rm -f "/data/local/tmp/cb6-87f-$file"
+        done
+        adb logcat -c
+        set +e
+        timeout 1000 adb shell am instrument -w -r cb6.trafficdiag/app.organicmaps.MobileTimedDiag > evidence/instrument.txt 2>&1
+        status=$?
+        set -e
+        echo "$status" > evidence/instrument-exit.txt
+        collect
+        python3 - <<'PY'
+        import json
+        r=json.load(open('evidence/mobile-report.json'))
+        print('MOBILE_RESULT',r.get('result'),'STAGE',r.get('stage'))
+        for v in r.get('observed',[]):print('candidate',v.get('prior_candidate_index'),'PASS',v.get('pass'))
+        assert r.get('stage')=='complete','diagnostic incomplete'
+        assert r.get('result')=='PASS_3_TIMED_TARGETS','native timed restriction diagnostic did not fully pass'
+        PY
+        CB6_87F_FILE_5
+        mkdir -p "$(dirname src/app/organicmaps/Cb6TrafficRequest.java)"
+        cat > src/app/organicmaps/Cb6TrafficRequest.java <<'CB6_87F_FILE_6'
+        package app.organicmaps;
+
+        import java.io.IOException;
+        import java.util.*;
+        import org.json.*;
+
+        // Only used when an explicit validated traffic snapshot exists.
+        final class Cb6TrafficRequest {
+          private static JSONArray flow(){return new JSONArray().put("freeflow").put("constrained").put("predicted").put("current");}
+          static String withCurrentFlow(String request,boolean fixedPath)throws JSONException,IOException {
+            JSONObject r=new JSONObject(request);
+            r.put("date_time",new JSONObject().put("type",0)); // "current"; engine resolves TZ, not a fabricated JST timestamp
+            JSONObject cost=r.optJSONObject("costing_options");
+            if(cost==null){cost=new JSONObject();r.put("costing_options",cost);}
+            JSONObject auto=cost.optJSONObject("auto");
+            if(auto==null){auto=new JSONObject();cost.put("auto",auto);}
+            auto.put("speed_types",flow()).put("ignore_closures",false);
+            JSONArray recost=r.optJSONArray("recostings");
+            if(recost!=null)for(int i=0;i<recost.length();i++){
+              JSONObject c=recost.getJSONObject(i);
+              if("auto".equals(c.optString("costing"))&&"unweighted".equals(c.optString("name")))
+                c.put("speed_types",flow()).put("ignore_closures",false);
+            }
+            if(fixedPath){
+              if(!"edge_walk".equals(r.optString("shape_match"))||!r.has("encoded_polyline"))
+                throw new IOException("Fixed path requires edge_walk");
+              // RouteMatcher on zero-timezone graphs may produce a static primary time.
+              // TripLegBuilder performs named recosting with its own valid TimeInfo.
+              // Keep identical path geometry; do not let recorded GPS timestamps set ETA.
+              boolean named=false;
+              if(recost!=null)for(int i=0;i<recost.length();i++){
+                JSONObject c=recost.getJSONObject(i);
+                named|="unweighted".equals(c.optString("name"))&&"auto".equals(c.optString("costing"));
+              }
+              if(!named)throw new IOException("Named ETA recost required");
+              r.put("use_timestamps",false);r.remove("begin_time");r.remove("durations");
+            }
+            return r.toString();
+          }
+          static List<Long> edgeIds(String response)throws JSONException,IOException {
+            JSONArray e=new JSONObject(response).getJSONArray("edges");
+            if(e.length()==0)throw new IOException("Empty traffic edge audit");
+            List<Long> result=new ArrayList<>(e.length());
+            for(int i=0;i<e.length();i++)result.add(e.getJSONObject(i).getLong("id"));
+            return result;
+          }
+          private static double time(JSONObject o)throws JSONException,IOException {
+            double t=o.getDouble("time_unweighted");
+            if(!Double.isFinite(t)||t<0||t>604800)throw new IOException("Invalid named ETA recost");
+            return t;
+          }
+          // Preserve the original payload. Accept the standard named recost only when
+          // its trip, leg and maneuver times agree; never substitute interpolated times.
+          static void requireRecost(JSONObject trip)throws JSONException,IOException {
+            double summary=time(trip.getJSONObject("summary"));
+            JSONArray legs=trip.getJSONArray("legs");
+            if(!(summary>0)||legs.length()!=1)throw new IOException("Missing named ETA");
+            JSONObject leg=legs.getJSONObject(0);double legTime=time(leg.getJSONObject("summary"));
+            JSONArray moves=leg.getJSONArray("maneuvers");
+            double total=0;for(int i=0;i<moves.length();i++)total+=time(moves.getJSONObject(i));
+            if(moves.length()==0||Math.abs(summary-legTime)>.005||
+                Math.abs(summary-total)>.005+.001*moves.length())
+              throw new IOException("Inconsistent named ETA recost");
+          }
+        }
+        CB6_87F_FILE_6
+        mkdir -p "$(dirname src/app/organicmaps/MobileTimedDiag.java)"
+        cat > src/app/organicmaps/MobileTimedDiag.java <<'CB6_87F_FILE_7'
+        package app.organicmaps;
+        import android.app.Activity;
+        import android.app.Instrumentation;
+        import android.os.Bundle;
+        import android.os.Build;
+        import android.os.Process;
+        import android.util.Log;
+        import java.io.*;
+        import java.nio.*;
+        import java.nio.file.*;
+        import java.nio.charset.StandardCharsets;
+        import java.security.MessageDigest;
+        import java.util.*;
+        import java.util.zip.*;
+        import org.json.*;
+        import com.valhalla.valhalla.ValhallaKotlin;
+
+        public final class MobileTimedDiag extends Instrumentation {
+         static final String SO="8dcd3ba147a8bb6dd0863ed521e5ad9c3cbaa794224a2a5b7c577c96f02abcc0";
+         static final String GRAPH="50466133612";
+         Path root,graph;
+         JSONObject report=new JSONObject();
+         static void require(boolean b,String m)throws IOException{if(!b)throw new IOException(m);}
+         static byte[] bytes(String s){return s.getBytes(StandardCharsets.UTF_8);}
+         static String read(Path p)throws IOException{return new String(Files.readAllBytes(p),StandardCharsets.UTF_8);}
+         static JSONObject json(String s)throws JSONException{return new JSONObject(s);}
+         static String hex(byte[] b){return String.format(Locale.ROOT,"%064x",new java.math.BigInteger(1,b));}
+         static String hash(String s)throws Exception{return hex(MessageDigest.getInstance("SHA-256").digest(bytes(s)));}
+         static String sha(Path p)throws Exception{
+           MessageDigest m=MessageDigest.getInstance("SHA-256");
+           try(InputStream in=Files.newInputStream(p)){byte[] buf=new byte[65536];for(int n;(n=in.read(buf))!=-1;)m.update(buf,0,n);}
+           return hex(m.digest());
+         }
+         void save()throws Exception{Files.write(root.resolve("report.json"),bytes(report.toString(2)+"\n"));}
+         void stage(String s)throws Exception{report.put("stage",s);save();Log.i("CB6TimedDiag","stage="+s);}
+         @Override public void onCreate(Bundle b){super.onCreate(b);start();}
+         @Override public void onStart(){
+           Bundle out=new Bundle();
+           try{root=getTargetContext().getFilesDir().toPath();report.put("scope","TIMED_RESTRICTION_ONLY_DERIVED_SAPPORO_GRAPH").put("result","INCOMPLETE");save();
+             execute();out.putString("stream","\nCB6_TIMED_DIAGNOSTIC_COMPLETE "+report.optString("result")+"\n");finish("PASS_3_TIMED_TARGETS".equals(report.optString("result"))?Activity.RESULT_OK:Activity.RESULT_CANCELED,out);
+           }catch(Throwable e){try{report.put("result","FAIL").put("fatal_type",e.getClass().getSimpleName());save();}catch(Throwable ignored){}
+             Log.e("CB6TimedDiag","fatal "+e.getClass().getSimpleName());out.putString("stream","\nCB6_TIMED_DIAGNOSTIC_FATAL "+e.getClass().getSimpleName()+"\n");finish(Activity.RESULT_CANCELED,out);}
+         }
+         int verifyManifest(JSONObject meta)throws Exception{
+           require(sha(graph.resolve("SHA256SUMS")).equals(meta.getString("derived_manifest_sha256")),"derived manifest mismatch");
+           int tiles=0;for(String row:Files.readAllLines(graph.resolve("SHA256SUMS"),StandardCharsets.UTF_8)){
+             if(row.trim().isEmpty())continue;
+             Path f=graph.resolve(row.substring(66)).normalize();require(f.startsWith(graph),"manifest path");
+             require(row.substring(0,64).equals(sha(f)),"derived member SHA mismatch");
+             if(f.toString().endsWith(".gph"))tiles++;
+           }
+           require(tiles==414,"tile count");return tiles;
+         }
+         void extract(JSONObject meta)throws Exception{
+           Path runtime=root.resolve("derived-runtime.zip");require(sha(runtime).equals(meta.getString("derived_runtime_zip_sha256")),"derived archive SHA mismatch");
+           graph=root.resolve("cb6-vh-"+GRAPH);
+           try(ZipInputStream z=new ZipInputStream(Files.newInputStream(runtime))){
+             for(ZipEntry e;(e=z.getNextEntry())!=null;){
+               Path dest=root.resolve(e.getName()).normalize();require(dest.startsWith(graph),"unexpected archive member");
+               if(e.isDirectory())Files.createDirectories(dest);else{Files.createDirectories(dest.getParent());Files.copy(z,dest,StandardCopyOption.REPLACE_EXISTING);}
+               z.closeEntry();
+             }
+           }
+           require(GRAPH.equals(read(graph.resolve("graph.id")).trim()),"graph id");report.put("verified_derived_tiles",verifyManifest(meta));
+         }
+         class Actor implements AutoCloseable{
+           final ValhallaKotlin api=new ValhallaKotlin();final long handle;
+           Actor()throws Exception{
+             JSONObject config=json(read(graph.resolve("config.template.json")).replace("__CB6_PRIVATE__",graph.toString()));
+             JSONObject m=config.getJSONObject("mjolnir");m.remove("tile_extract");m.remove("tile_url");m.remove("traffic_extract");
+             m.put("tile_dir",graph.resolve("tiles").toString()).put("concurrency",1);
+             Path p=root.resolve("config-timed.json");Files.write(p,bytes(config.toString()));
+             handle=api.createActor(p.toString(),null);require(handle!=0,"native actor");
+           }
+           JSONObject call(boolean trace,JSONObject q)throws Exception{
+             byte[] request=bytes(q.toString());byte[] answer=trace?api.traceAttributes(handle,request):api.route(handle,request);
+             JSONObject o=json(new String(answer,StandardCharsets.UTF_8));
+             if(o.has("code")&&!o.has("trip")&&!o.has("edges"))throw new IOException("native error code "+o.optInt("code"));
+             return o;
+           }
+           public void close(){api.deleteActor(handle);}
+         }
+         static JSONObject opts()throws Exception{
+           return new JSONObject().put("costing","auto").put("units","kilometers").put("costing_options",new JSONObject().put("auto",new JSONObject()))
+             .put("recostings",new JSONArray().put(new JSONObject().put("costing","auto").put("name","unweighted")));
+         }
+         static JSONObject dt(String value)throws JSONException{return new JSONObject().put("type",1).put("value",value);}
+         static String shape(JSONObject t)throws Exception{JSONArray legs=t.getJSONArray("legs");require(legs.length()==1,"one leg");return legs.getJSONObject(0).getString("shape");}
+         static List<Long> edgeIds(Actor a,String shape,String time)throws Exception{
+           JSONObject q=json(Cb6TrafficRequest.withCurrentFlow(opts().put("shape_match","edge_walk").put("encoded_polyline",shape).toString(),true));
+           q.remove("recostings");q.put("date_time",dt(time));q.put("filters",new JSONObject().put("action","include").put("attributes",new JSONArray().put("edge.id")));
+           return Cb6TrafficRequest.edgeIds(a.call(true,q).toString());
+         }
+         JSONObject test(Actor a,JSONObject target,String phase)throws Exception{
+           String time=target.getString(phase);JSONObject row=new JSONObject().put("request_local_time",time);
+           try{
+             JSONObject q=json(Cb6TrafficRequest.withCurrentFlow(opts().put("locations",new JSONArray().put(target.getJSONObject("from")).put(target.getJSONObject("to"))).toString(),false));q.put("date_time",dt(time));
+             JSONObject trip=a.call(false,q).getJSONObject("trip");List<Long> edges=edgeIds(a,shape(trip),time);
+             row.put("target_traversed",edges.contains(target.getLong("edge"))).put("edge_count",edges.size())
+               .put("eta_seconds",trip.getJSONObject("summary").getDouble("time")).put("edge_ids_sha256",hash(edges.toString()));
+             JSONArray locations=trip.optJSONArray("locations");if(locations!=null&&locations.length()>0){
+               JSONObject loc=locations.getJSONObject(0);for(String k:new String[]{"date_time","time_zone","time_zone_offset"})if(loc.has(k))row.put(k,loc.get(k));
+             }
+           }catch(Exception e){row.put("error_type",e.getClass().getSimpleName());String msg=e.getMessage();if(msg!=null&&msg.matches("native error code [0-9]+"))row.put("native_error",msg);}
+           return row;
+         }
+         void execute()throws Exception{
+           stage("identity");Path lib=Paths.get(getTargetContext().getApplicationInfo().nativeLibraryDir,"libvalhalla-wrapper.so");
+           require(SO.equals(sha(lib)),"existing library SHA mismatch");byte[] elf=new byte[20];
+           try(InputStream in=Files.newInputStream(lib)){require(in.read(elf)==20,"ELF header");}
+           require(elf[4]==2&&elf[5]==1&&(elf[18]&255)==183&&elf[19]==0&&Process.is64Bit(),"ARM64 binary");
+           report.put("library_sha256",SO).put("elf_machine","AArch64").put("process_64bit",Process.is64Bit()).put("java_os_arch",System.getProperty("os.arch")).put("device_abis",new JSONArray(Arrays.asList(Build.SUPPORTED_ABIS))).put("android_sdk",Build.VERSION.SDK_INT);
+           JSONObject meta=json(read(root.resolve("timezone-audit.json")));report.put("derivation",meta);extract(meta);stage("sampled_timed_restrictions");
+           JSONArray targets=json(read(root.resolve("selected-targets.json"))).getJSONArray("targets");require(targets.length()==3,"three inherited failed targets");
+           JSONArray result=new JSONArray();report.put("observed",result);int passed=0;
+           try(Actor a=new Actor()){
+             for(int i=0;i<targets.length();i++){
+               JSONObject t=targets.getJSONObject(i);require(hash(Long.toString(t.getLong("edge"))).equals(t.getString("edge_sha256")),"target hash");
+               JSONObject row=new JSONObject().put("prior_candidate_index",t.getInt("prior_candidate_index")).put("edge_sha256",t.getString("edge_sha256"))
+                 .put("restriction_begin_minute",t.getInt("begin_minute")).put("restriction_end_minute",t.getInt("end_minute")).put("dow_mask",t.getInt("dow_mask"));
+               for(String phase:new String[]{"allowed_local","denied_local","allowed_utc","denied_utc"})row.put(phase,test(a,t,phase));
+               // UTC-equivalent wall clock strings are intentionally interpreted as local
+               // by Valhalla type=1. They are controls, never labelled UTC inputs.
+               row.put("control_semantics","UTC-equivalent text supplied as local wall-clock; no offset input");
+               JSONObject allowed=row.getJSONObject("allowed_local"),denied=row.getJSONObject("denied_local");
+               boolean ok=allowed.has("target_traversed")&&denied.has("target_traversed")&&allowed.getBoolean("target_traversed")&&!denied.getBoolean("target_traversed");
+               row.put("pass",ok);if(ok)passed++;result.put(row);save();
+             }
+           }
+           verifyManifest(meta);report.put("derived_graph_all_members_unchanged_after_native",true).put("pass_count",passed).put("target_count",3)
+              .put("result",passed==3?"PASS_3_TIMED_TARGETS":"PARTIAL_OR_FAIL").put("product_apk_changed",false).put("traffic_pass_retested",false).put("stage","complete");save();
+         }
+        }
+        CB6_87F_FILE_7
+        mkdir -p "$(dirname src/com/valhalla/valhalla/ValhallaKotlin.java)"
+        cat > src/com/valhalla/valhalla/ValhallaKotlin.java <<'CB6_87F_FILE_8'
+        package com.valhalla.valhalla;
+        import com.valhalla.valhalla.http.ValhallaHttpClient;
+        // Exact fixed 0.6.2 JNI descriptors. No engine is compiled.
+        public final class ValhallaKotlin {
+         static { System.loadLibrary("valhalla-wrapper"); }
+         public native long createActor(String configPath, ValhallaHttpClient client);
+         public native void deleteActor(long handle);
+         public native byte[] route(long handle,byte[] request);
+         public native byte[] traceRoute(long handle,byte[] request);
+         public native byte[] traceAttributes(long handle,byte[] request);
+        }
+        CB6_87F_FILE_8
+        mkdir -p "$(dirname src/com/valhalla/valhalla/http/ValhallaHttpClient.java)"
+        cat > src/com/valhalla/valhalla/http/ValhallaHttpClient.java <<'CB6_87F_FILE_9'
+        package com.valhalla.valhalla.http;
+        // Descriptor-only declaration. Null passed; no network callback is used.
+        public interface ValhallaHttpClient {}
+        CB6_87F_FILE_9
+        bash -n stage.sh build-helper.sh run-device.sh
+        python3 -m py_compile timed_inventory.py patch_timezone.py
+        echo "a96ae53fba4661184b9d7ac7c368efd76e4fe8abf37e54338e3615190f9213c3  src/app/organicmaps/Cb6TrafficRequest.java" | sha256sum -c -
+    - name: Stage immutable runtime and derive scoped timezone correction only
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: bash stage.sh
+    - name: Compile separate diagnostic helper (no product build)
+      run: bash build-helper.sh
+    - name: Enable KVM (same proven free device environment)
+      run: |
+        set -euo pipefail
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+    - name: Run only 3 failed Mobile timed restrictions
+      uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+      with:
+        api-level: 34
+        target: google_apis
+        arch: x86_64
+        cores: 2
+        emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096
+        script: bash run-device.sh
+    - name: Upload only aggregate timed restriction evidence
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: CB6_STEP87F_TIMED_RESTRICTION_EVIDENCE
+        path: |-
+          evidence/identity.json
+          evidence/timed-access-inventory.json
+          evidence/timezone-audit.json
+          evidence/helper-build.txt
+          evidence/device-abi.txt
+          evidence/native-bridge.txt
+          evidence/install.txt
+          evidence/package-abi.txt
+          evidence/instrument-exit.txt
+          evidence/instrument.txt
+          evidence/mobile-report.json
+          evidence/mobile-logcat.txt
+        if-no-files-found: warn
+        retention-days: 7
