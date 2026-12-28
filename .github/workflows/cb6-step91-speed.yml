@@ -361,9 +361,9 @@ jobs:
               report["fixture"]={"record_ids":sorted(TARGET),"blank_sha256":sha(blank),"synthetic_sha256":sha(patched),"changed_bytes":len(diffs),"prior_blank_sha256_equal":sha(blank)==F["archive"]["native_blank_sha256"],"prior_synthetic_sha256_equal":sha(patched)==F["archive"]["sha256"]}
           def opts(current=True):
               return {"costing":"auto","units":"kilometers","date_time":{"type":0},"costing_options":{"auto":{"speed_types":["current"] if current else []}}}
-          def trace(shape,config="extract.json",current=True):
+          def trace(shape,config="extract.json",current=True,mode="edge_walk"):
               req=opts(current)
-              req.update(shape_match="edge_walk",encoded_polyline=shape,filters={"action":"include","attributes":["shape","edge.id","edge.road_class","edge.speed","edge.speeds_faded","edge.speeds_non_faded","edge.length","edge.begin_shape_index","edge.end_shape_index","node.elapsed_time","shape_attributes.time","shape_attributes.length","shape_attributes.speed"]})
+              req.update(shape_match=mode,encoded_polyline=shape,filters={"action":"include","attributes":["shape","edge.id","edge.road_class","edge.speed","edge.speeds_faded","edge.speeds_non_faded","edge.length","edge.begin_shape_index","edge.end_shape_index","node.elapsed_time","shape_attributes.time","shape_attributes.length","shape_attributes.speed"]})
               return service("trace_attributes",req,config)
           def polyline(s):
               coords=[];i=0;lat=lon=0
@@ -397,7 +397,7 @@ jobs:
               if r["trip"]["status"]!=0: raise RuntimeError("route not successful")
               return r["trip"]
           def pathinfo(trip,config,current=True):
-              t=trace(trip["legs"][0]["shape"],config,current)
+              t=trace(trip["legs"][0]["shape"],config,current,"walk_or_snap")
               return {"time_s":trip["summary"]["time"],"length_km":trip["summary"]["length"],"edge_ids":[int(e["id"]) for e in t["edges"]],"attrs":t}
           def metric(t,edge_id):
               hits=[e for e in t["edges"] if int(e["id"])==edge_id]
@@ -436,10 +436,14 @@ jobs:
                   c={"edge_id":eid,"direction":DIRECTION[eid],"target_speed_kmh":r["speed_kmh"]}
                   try:
                       locs=[point_at(geometry[eid],f) for f in (.15,.85)]
-                      a=pathinfo(route(locs),"extract.json")
-                      b=pathinfo(route(locs,"synthetic.json"),"synthetic.json")
+                      ra=route(locs)
+                      rb=route(locs,"synthetic.json")
+                      rn=route(locs,"synthetic.json",False)
+                      c["raw_route_summaries"]=[{k:x["summary"][k] for k in ("time","length")} for x in (ra,rb,rn)]
+                      a=pathinfo(ra,"extract.json")
+                      b=pathinfo(rb,"synthetic.json")
                       # Current disabled on patched archive is the independent negative control.
-                      n=pathinfo(route(locs,"synthetic.json",False),"synthetic.json",False)
+                      n=pathinfo(rn,"synthetic.json",False)
                       c.update(baseline=compact(a,eid),traffic=compact(b,eid),traffic_disabled=compact(n,eid),eta_delta_s=b["time_s"]-a["time_s"])
                       same=all(x["edge_ids"]==[eid] for x in (a,b,n))
                       raw=curr(c["traffic"]["edge"])
@@ -458,7 +462,7 @@ jobs:
           except Exception as exc:
               report["errors"].append(str(exc));save();raise
           else:save()
-          
+
           CB6_END
           python3 measure.py
       - name: Save diagnostic evidence only
