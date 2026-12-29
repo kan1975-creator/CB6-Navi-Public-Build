@@ -1,0 +1,44 @@
+name: CB6 Step103B incident request correction
+on:
+  push:
+    branches: [cb6-step103b-live-isolated-20261229]
+    paths: ['.github/workflows/cb6-step103b-details.yml']
+permissions:
+  contents: read
+concurrency:
+  group: cb6-step103b-details-once
+  cancel-in-progress: false
+jobs:
+  details:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-22.04
+    timeout-minutes: 3
+    steps:
+      - name: Correct incident detail header; one new request only
+        env:
+          TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime,json,os,urllib.request,urllib.parse,urllib.error
+          k=os.environ.pop("TOMTOM_API_KEY","")
+          if not k:raise SystemExit("missing secret")
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):return None
+          url="https://api.tomtom.com/maps/orbis/traffic/incidents/details?"+urllib.parse.urlencode({"bbox":"141.27080,43.00870,141.43080,43.12870","timeValidity":"present"})
+          req=urllib.request.Request(url,headers={"TomTom-Api-Key":k,"TomTom-Api-Version":"2","Attributes":"incidents(properties(iconCategory))","Accept":"application/json","Accept-Encoding":"identity"})
+          summary={"requests":1,"cap":1,"raw_saved":False,"key_logged":False,"schema_ok":False}
+          try:
+              with urllib.request.build_opener(NoRedirect()).open(req,timeout=15) as r:
+                  summary["http_status"]=r.status
+                  raw=r.read(2*1024*1024+1)
+                  if len(raw)>2*1024*1024:raise ValueError("body too large")
+                  a=json.loads(raw)["incidents"]
+                  assert isinstance(a,list)
+                  summary.update(schema_ok=True,incident_count=len(a),category_values_present=sum(isinstance(v.get("properties",{}).get("iconCategory"),(str,int)) for v in a))
+          except urllib.error.HTTPError as e:summary["http_status"]=e.code
+          except Exception as e:summary["error_class"]=type(e).__name__
+          print("STEP103B_DETAILS_RESULT "+json.dumps(summary,sort_keys=True),flush=True)
+          if not summary["schema_ok"]:raise SystemExit(1)
+          PY
