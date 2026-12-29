@@ -1,0 +1,28 @@
+name: Step97 public TomTom terms document locator
+on:
+  push:
+    branches: [cb6-tomtom-free-isolated-20261229]
+    paths: ['.github/workflows/cb6-terms97.yml']
+permissions: {}
+jobs:
+  references:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Identify official public document links only
+        run: |
+          set -eu
+          timeout 75 google-chrome --headless --disable-gpu --virtual-time-budget=22000 --dump-dom https://docs.tomtom.com/legal/terms-and-conditions > page.html 2>/dev/null
+          python3 - <<'PY'
+          import re,urllib.parse as u,html
+          raw=html.unescape(open('page.html').read())
+          print('rendered size',len(raw))
+          urls=set()
+          for link in re.findall(r'(?:href|src|data)="([^"]+)"',raw):
+              a=u.urlparse(u.urljoin("https://docs.tomtom.com/legal/terms-and-conditions",link))
+              if a.scheme=='https' and (a.hostname or '').endswith('.tomtom.com') and re.search('terms|legal|pdf|contract|license',a.path,re.I) and not a.path.endswith(('.js','.css')):
+                  urls.add('https://'+a.hostname+a.path)
+          for v in sorted(urls)[:30]:print(v[:250])
+          print('visible headings', [re.sub('<[^>]+>','',v)[:85] for v in re.findall(r'<h[1-3][^>]*>(.*?)</h[1-3]>',raw,re.S)][:20])
+          PY
