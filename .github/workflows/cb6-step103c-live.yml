@@ -1,0 +1,117 @@
+name: CB6 Step103C standard OpenLR real ETA
+on:
+  push:
+    branches: [cb6-step103b-live-isolated-20261229]
+    paths: ['.github/workflows/cb6-step103c-live.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: cb6-step103c-live-once
+  cancel-in-progress: false
+jobs:
+  live:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-22.04
+    timeout-minutes: 22
+    steps:
+      - name: Generate ephemeral private host matcher recipient
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/103c-keys" "$RUNNER_TEMP/103c-cert"
+          openssl req -x509 -newkey rsa:3072 -nodes -keyout "$RUNNER_TEMP/103c-keys/input.pem" -out "$RUNNER_TEMP/103c-cert/public.pem" -subj "/CN=CB6-Step103C-$GITHUB_RUN_ID/" -days 2 >/dev/null 2>&1
+          echo "$GITHUB_RUN_ID" > "$RUNNER_TEMP/103c-cert/run-id.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP103C_INPUT_CERT
+          path: ${{ runner.temp }}/103c-cert/
+          retention-days: 1
+      - name: Restore encrypted private matcher and harness
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/103c-keys"
+          for n in $(seq 1 90); do
+            if gh api "repos/$GITHUB_REPOSITORY/contents/step103c/private-host.cms.b64?ref=cb6-step103b-live-isolated-20261229" --jq .content 2>/dev/null | base64 -d > "$d/input.b64" && test -s "$d/input.b64"; then break; fi
+            sleep 5
+          done
+          base64 -d "$d/input.b64" > "$d/input.cms"
+          openssl cms -decrypt -binary -inform DER -in "$d/input.cms" -recip "$RUNNER_TEMP/103c-cert/public.pem" -inkey "$d/input.pem" -out "$d/kit.zip"
+          echo "55685a98b113a83faa56aaf25d78ac7f9e756a7b48c4756df29049bdddc6452e  $d/kit.zip" | sha256sum -c -
+          mkdir -p private
+          python3 - "$d/kit.zip" <<'PY'
+          import zipfile,sys
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert set(z.namelist())=={"Cb6OpenLr103C.java","Cb6Refresh100.java","Host103C.java","pom.xml","live.py"}
+              z.extractall("private")
+          PY
+          rm -rf "$d"
+          echo STEP103C_PRIVATE_MATCHER_AUTHENTICATED
+      - name: Compile standard OpenLR Java binary decoder integration
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p private/classes private/lib
+          (cd private; mvn -q -B dependency:copy-dependencies -DoutputDirectory=lib -DincludeScope=runtime > maven.log 2>&1) || { echo STEP103C_DEPENDENCY_FAILED; exit 1; }
+          if ! javac -cp 'private/lib/*' -d private/classes private/*.java > private/javac.log 2>&1; then
+            # Only compiler error type and line numbers; no private source text.
+            grep -E 'error:|symbol:|location:' private/javac.log | sed -E 's@private/@@g' | head -30
+            exit 1
+          fi
+          echo STEP103C_SHARED_MATCHER_COMPILE_PASS
+      - name: Restore already verified fixed graph and native traffic template
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip" > work/runtime-artifact.zip
+          echo 'e87d228187a266714bbc88f97a0ed0e5e8b4ef560ad122ce51adb4d94fefbfad  work/runtime-artifact.zip' | sha256sum -c -
+          unset GH_TOKEN GITHUB_TOKEN
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import hashlib,json
+          p=Path('work')
+          def sha(f):return hashlib.sha256(f.read_bytes()).hexdigest()
+          with ZipFile(p/'runtime-artifact.zip') as z:(p/'runtime.zip').write_bytes(z.read('runtime.zip'))
+          assert sha(p/'runtime.zip')=='22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05'
+          with ZipFile(p/'runtime.zip') as z:z.extractall(p/'graph')
+          g=p/'graph'/'cb6-vh-50466133612'
+          assert sha(g/'SHA256SUMS')=='536f103d442544ecc46e9888130446689c019adf075ddad9ae106d07c144f66f'
+          assert (g/'graph.id').read_text().strip()=='50466133612'
+          c=json.loads((g/'config.template.json').read_text().replace('__CB6_PRIVATE__','/graph'))
+          c['mjolnir'].update(tile_dir='/graph/tiles',tile_extract='/work/tiles.tar',traffic_extract='/work/traffic-blank.tar',concurrency=1)
+          c['mjolnir']['data_processing']['scan_tar']=False
+          (p/'extract.json').write_text(json.dumps(c))
+          PY
+          graph=$(realpath work/graph/cb6-vh-50466133612)
+          (cd "$graph"; sha256sum -c SHA256SUMS >/dev/null)
+          image='ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43'
+          docker pull "$image"
+          docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$graph:/graph:ro" -v "$(realpath work):/work" --entrypoint valhalla_build_extract "$image" -c /work/extract.json -t -v
+          test "$(stat -c%s work/traffic-blank.tar)" = 20459520
+          python3 -m venv .venv103
+          .venv103/bin/pip install --disable-pip-version-check openlr==1.0.1 mapbox-vector-tile==2.1.0
+      - name: One new vector request and real native ETA / automatic replan
+        env:
+          TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          image='ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43'
+          graph=$(realpath work/graph/cb6-vh-50466133612)
+          docker run -d --name cb6-103c-valhalla --network=none --user "$(id -u):$(id -g)" -v "$graph:/graph:ro" -v "$(realpath work):/work" --entrypoint sleep "$image" infinity >/dev/null
+          trap 'docker rm -f cb6-103c-valhalla >/dev/null 2>&1 || true; rm -rf private; rm -f work/live-session.json work/traffic-live-session.tar' EXIT
+          .venv103/bin/python private/live.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CB6_STEP103C_AGGREGATE_RESULT
+          path: work/step103c-report.json
+          if-no-files-found: ignore
+          retention-days: 7
