@@ -1,0 +1,24 @@
+name: CB6 TomTom offline allowance simulation
+on:
+  push:
+    branches: [cb6-tomtom-free-isolated-20261229]
+    paths: ['.github/workflows/cb6-free-traffic.yml']
+permissions:
+  contents: read
+jobs:
+  offline:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Compile planner and test count limits without provider calls
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for name in Cb6TomTomFree TestFree; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/traffic/$name.java?ref=6fc98c6a6ddf84b3ebe7cf4eefafed35b12dbade" --jq .content | base64 -d > "$name.java"
+          done
+          unset GH_TOKEN
+          javac --release 8 -d . *.java
+          java app.organicmaps.TestFree
