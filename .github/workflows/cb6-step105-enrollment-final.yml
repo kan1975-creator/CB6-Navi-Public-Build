@@ -1,0 +1,132 @@
+name: CB6 Step105 final nonblocking enrollment Java only
+'on':
+  push:
+    branches:
+    - cb6-step103b-live-isolated-20261229
+    paths:
+    - .github/workflows/cb6-step105-enrollment-final.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compile:
+    if: github.ref == 'refs/heads/cb6-step103b-live-isolated-20261229'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+    - name: Generate ephemeral input certificate
+      run: |
+        set -euo pipefail
+        umask 077
+        mkdir -p "$RUNNER_TEMP/cert" "$RUNNER_TEMP/private"
+        openssl req -x509 -newkey rsa:3072 -nodes -keyout "$RUNNER_TEMP/private/key.pem" -out "$RUNNER_TEMP/cert/input-public.pem" -subj "/CN=CB6-Step105-final-$GITHUB_RUN_ID/" -days 2 >/dev/null 2>&1
+        printf '%s\n' "$GITHUB_RUN_ID" > "$RUNNER_TEMP/cert/run-id.txt"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP105_FINAL_INPUT_CERT
+        path: ${{ runner.temp }}/cert/
+        retention-days: 1
+    - name: Receive only four encrypted Java files
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        umask 077
+        t="$RUNNER_TEMP/private"
+        for n in $(seq 1 120);do
+          if gh api "repos/$GITHUB_REPOSITORY/contents/step105/final-java-input.cms.b64?ref=cb6-step103b-live-isolated-20261229" --jq .content 2>/dev/null | base64 -d > "$t/input.b64" && test -s "$t/input.b64"; then break;fi
+          sleep 10
+        done
+        base64 -d "$t/input.b64" > "$t/input.cms"
+        openssl cms -decrypt -binary -inform DER -in "$t/input.cms" -recip "$RUNNER_TEMP/cert/input-public.pem" -inkey "$t/key.pem" -out "$t/kit.zip"
+        echo '628cd16439f609cb30cc34330470805e68719a9363db54ab5fe60285f1f358a6  '"$t/kit.zip" | sha256sum -c -
+        python3 - <<'PY'
+        import os,zipfile,hashlib
+        from pathlib import Path
+        t=Path(os.environ["RUNNER_TEMP"])/"private"
+        with zipfile.ZipFile(t/"kit.zip") as z:
+          assert set(z.namelist())=={"Cb6TomTomEnrollment105.java","Cb6TomTomKey103.java","Cb6TomTomFree.java","Cb6Provision105.java"}
+          assert hashlib.sha256(z.read("Cb6TomTomEnrollment105.java")).hexdigest()=="c5298adbce03e357a43725fa268bcee9cb382e94be4e3ca87ea86016329e6e54"
+          z.extractall(t/"src")
+        PY
+        rm "$t/key.pem" "$t/input.cms" "$t/input.b64" "$t/kit.zip"
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: 17
+    - uses: android-actions/setup-android@v3
+    - name: Compile final exact enrollment classes against Android 35
+      id: java
+      run: |
+        set -euo pipefail
+        umask 077
+        sdkmanager "platforms;android-35" >/dev/null
+        t="$RUNNER_TEMP/private"
+        mkdir -p "$t/classes"
+        set +e
+        javac -source 17 -target 17 -classpath "$ANDROID_HOME/platforms/android-35/android.jar" -d "$t/classes" "$t/src/"*.java > "$t/compile.log" 2>&1
+        res=$?
+        set -e
+        printf '%s\n' "$res" > "$t/compile.exit"
+        test "$res" = 0
+        javap -p -v -classpath "$t/classes" app.organicmaps.Cb6TomTomEnrollment105 > "$t/enrollment-javap.txt"
+        python3 - <<'PY'
+        import os,json,re
+        from pathlib import Path
+        t=Path(os.environ["RUNNER_TEMP"])/"private";s=(t/"enrollment-javap.txt").read_text()
+        m=re.search(r"  boolean enabled\(\);\n\s+descriptor:.*\n\s+flags: ([^\n]*)",s)
+        assert m and "ACC_SYNCHRONIZED" not in m.group(1)
+        (t/"result.json").write_text(json.dumps({"compile":"PASS","android_sdk":35,"enabled_method_not_synchronized":True,"source_sha256":"c5298adbce03e357a43725fa268bcee9cb382e94be4e3ca87ea86016329e6e54","apk_build":False,"provider_requests":0})+"\n")
+        PY
+    - name: Encrypt diagnostics and remove inputs
+      if: always()
+      run: |
+        set -euo pipefail
+        umask 077
+        t="$RUNNER_TEMP/private"
+        mkdir -p "$RUNNER_TEMP/proof"
+        cat > "$t/result-recipient.pem" <<'CERT'
+        -----BEGIN CERTIFICATE-----
+        MIIEIzCCAougAwIBAgIUSGEnm0lUXikdDnHQgnIQP0kq0oEwDQYJKoZIhvcNAQEL
+        BQAwITEfMB0GA1UEAwwWQ0I2LVN0ZXAxMDUtSmF2YS1Qcm9vZjAeFw0yNjEyMjkx
+        MzA2MDVaFw0yNzAxMDExMzA2MDVaMCExHzAdBgNVBAMMFkNCNi1TdGVwMTA1LUph
+        dmEtUHJvb2YwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQCsKvRNCbjb
+        4KmZ5j3yY+L27XPQ8udewz3QvqzAPjtegbbqPmkAsrA8MmqXVcVqcUqIs+LFMB3C
+        X2gdHxFPjqZcEULNSrMqnnlSlfC+041h+sqwa2W5DeoWPtHrayNDf4kO4k+HT9bx
+        tVpz19cXmt1S7SX2Kjr1jwwkGQovNX7s3ZAAbOaAD++qBPPzU8FUfYrAxKBPg63F
+        JBtrASwZ9ONmQE36d1GJjn8uE2Yv9wR4XPAIODMlHnlPxoInHQwm70poWCyklOHp
+        Ov/9G4eTr8d8ORwyW5yeiyF1mnyO34tMOv8Tv3Dks3KpfmkHKn15JHuQRv7naxCL
+        rZKXn5BvIP6uhcCBweWqVi1EsaoT5dKa48Iyz6wIkfdQrjwXuimoyNW9xB0JVxr8
+        dH5Z/zon7AAfOBgVbGQllt33ABeCEK767Hw9SIbOdtTjaFoq8z9EjZrvVPvzfwjF
+        Pzkc2dq5YHYWGZv218c24nOvm/I7x+Rr7OvfDa3gGMCsZeQvU06JJscCAwEAAaNT
+        MFEwHQYDVR0OBBYEFGg+L2DfvCf3BIktce9yrvVKdnqDMB8GA1UdIwQYMBaAFGg+
+        L2DfvCf3BIktce9yrvVKdnqDMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQEL
+        BQADggGBAHAVp/u6GD28trVypkCrwS93ngJAxtIvgWAR5Ya2LAJU70hsIJeHQ6PC
+        6SBIkq705OcMWgS4+8ajqR3faY98iUnmSCo2zbuAAIjvfzW9o5WPsR1z4QVB/XTo
+        UG1PwJnTV4eaSNfwXmaZ0DgwS6yTZRcIRpLtllz6yTbnlT0vzLQb+v1s78FWZw5i
+        UUFMMJt8SZxP897RkHql3xrUNeJogA1EH0Pd4L5a9jmrYkmzgLo7dUZqugF8JfpW
+        /CnQmotoqFQjhIaUBx+H4R7XAr4G7Mtft5BgPzSYteJOnaqDZIQGGt5X6lBuG+Eq
+        ErDd7vYjwdBedSiVP/NLyV5B7npz7hRRNV7sKMQlAphmj2a1HyPGmkQLcyz72ttO
+        GQ/AJJXxpdHEdPZmIJz9A71xQ9vleZCRCvMZG4FKI0G6VG3Ai4csn1HQkNwDTxPF
+        TE2pbvLG+bjvxeoxzDryXO3+wqZ+ACWf+luPUjeFAr0/z7UEYwggdzxxcglPwZ9l
+        nseNFOwIVQ==
+        -----END CERTIFICATE-----
+        CERT
+        python3 - <<'PY'
+        import os,zipfile
+        from pathlib import Path
+        t=Path(os.environ["RUNNER_TEMP"])/"private"
+        with zipfile.ZipFile(t/"evidence.zip","w",zipfile.ZIP_DEFLATED) as z:
+          for n in ["compile.log","compile.exit","result.json"]:
+            if (t/n).is_file():z.write(t/n,n)
+        PY
+        openssl cms -encrypt -binary -aes-256-gcm -in "$t/evidence.zip" -outform DER -out "$RUNNER_TEMP/proof/result.cms" "$t/result-recipient.pem"
+        (cd "$RUNNER_TEMP/proof";sha256sum result.cms > SHA256SUMS)
+        rm -rf "$t"
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: CB6_STEP105_FINAL_JAVA_EVIDENCE
+        path: ${{ runner.temp }}/proof/
+        retention-days: 7
+        if-no-files-found: error
