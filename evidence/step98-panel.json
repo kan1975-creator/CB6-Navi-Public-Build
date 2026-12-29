@@ -1,0 +1,15 @@
+{
+  "source": "7d6b6f52a6abedb9053abf502d5f9678e67e3fbc",
+  "workflow": "9dd07cc2693fe54916a94655cdfe7ade64188457",
+  "run": 52471119853,
+  "job": 162322783205,
+  "artifact": 18122513980,
+  "sha256": "a8624cc1862dcfd12fd7caf98669cf30f6e571615bc0ca0347b318fe010a9a70",
+  "lines": [
+    "Android classpath /usr/local/lib/android/sdk/platforms/android-37.2/android.jar",
+    "模擬交通情報　周辺　通行止め　事故　速度低下",
+    "PASS MVT display, deduplication, expiry, generation, stale callback, speed boundary, offline, malformed input"
+  ],
+  "scope": "Android compile and JVM fixture display model only. No APK, device rendering, live feed or route integration. Relative speed below 0.8 is a display heuristic. Route generation must increase on route replacement.",
+  "step96": "Unchanged"
+}
