@@ -1,0 +1,178 @@
+name: CB6 Step100 binding
+on:
+  push:
+    branches: [cb6-step100-product-isolated-20261229]
+    paths: ['.github/workflows/cb6-step100-binding.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  isolated:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Source only and isolated measurements
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17833306869/zip" > step67d.zip
+          echo '4b37b68b99afd9108c0828c51bd2d82dd27c9559adbe006cbe92939ee000eb86  step67d.zip' | sha256sum -c -
+          j=android/app/src/main/java/app/organicmaps
+          mkdir -p "$j"
+          unzip -p step67d.zip CB6_Step67D_applied_source.zip > src.zip
+          unzip -p src.zip "source/$j/MwmActivity.java" > "$j/MwmActivity.java"
+          echo '0d83b05070c7f8c7eb18f108d7fd846829ae032a00292a0842f35d5dd9d27fbd  '$j/MwmActivity.java | sha256sum -c -
+          cat > select.patch <<'END'
+          --- a/android/app/src/main/java/app/organicmaps/MwmActivity.java
+          +++ b/android/app/src/main/java/app/organicmaps/MwmActivity.java
+          @@ -2238,7 +2238,7 @@
+                 {
+                   int policy = Integer.parseInt(f[0]);
+                   int index = Integer.parseInt(f[1]);
+          -        if (policy < 0 || policy >= labels.length) continue;
+          +        if (policy < 0 || policy >= labels.length || index < 0) continue;
+                   android.widget.Button b = new android.widget.Button(this);
+                   b.setAllCaps(false);
+                   b.setTextSize(13);
+          @@ -2260,7 +2260,9 @@
+                         Double.parseDouble(f[3])/1000.0,
+                         Math.round(Double.parseDouble(f[4])/60.0), toll, ic));
+                     if(f.length<9)continue;
+          -          b.setTextColor(colors[Integer.parseInt(f[8])]);
+          +          int role = Integer.parseInt(f[8]);
+          +          if (role < 1 || role >= colors.length) continue;
+          +          b.setTextColor(colors[role]);
+                     b.setOnClickListener(v -> {
+                       if (token != mValhallaChoices.token() || external != mValhallaChoices.ready() ||
+                           !RoutingController.get().isPlanning()) return;
+          END
+          git apply select.patch
+          echo '0a952ff8b517bd6765e76575a45474cba2faa9575bfb5d69c79e582b5f414e7c  '$j/MwmActivity.java | sha256sum -c -
+          unzip -p src.zip "source/$j/Cb6ValhallaChoices.java" > "$j/Cb6ValhallaChoices.java"
+          for n in Cb6Panel98 Cb6TrafficLabel98 Cb6Orbis97 Cb6Incident97 Cb6TomTomFree; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/traffic/$n.java?ref=7d6b6f52a6abedb9053abf502d5f9678e67e3fbc" --jq .content | base64 -d > "$j/$n.java"
+          done
+          mkdir -p step100 step99
+          for file in step99/apply99.py step99/Cb6Status99.java step100/Cb6Refresh100.java step100/Cb6Auto100.java step100/apply100.py; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/$file?ref=73247dce50be294eaadec13a7feb35098bdc7f39" --jq .content | base64 -d > "$file"
+          done
+          cp step99/*.java step100/*.java "$j/"
+          unset GH_TOKEN
+          ctrl=android/sdk/src/main/java/app/organicmaps/sdk/routing/RoutingController.java
+          mkdir -p "$(dirname "$ctrl")"
+          curl --fail --retry 2 -sSL https://raw.githubusercontent.com/comaps/comaps/7113ccb5f086183f8884b2aa4e58c987466b6704/$ctrl -o "$ctrl"
+          curl --retry 2 -fsS https://raw.githubusercontent.com/mapbox/vector-tile-spec/master/2.1/vector_tile.proto -o vector_tile.proto
+          test "$(git hash-object vector_tile.proto)" = ef3d870421398df47d7f72338881ecf9c155a4c2
+          base=https://repo.maven.apache.org/maven2/com/google/protobuf
+          v=3.25.5
+          curl --retry 2 -fsS "$base/protoc/$v/protoc-$v-linux-x86_64.exe" -o protoc
+          curl --retry 2 -fsS "$base/protobuf-javalite/$v/protobuf-javalite-$v.jar" -o lite.jar
+          chmod +x protoc
+          ./protoc --java_out=lite:. vector_tile.proto
+          sdk=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
+          test -f "$sdk"
+          echo "Android classpath $sdk"
+          python3 - "$ctrl" <<'PY'
+          from pathlib import Path
+          import sys
+          f=Path(sys.argv[1])
+          s=f.read_text()
+          assert s.count("  private void build()\n  {")==1
+          f.write_text(s.replace("  private void build()\n  {","  // This starts a fresh planning generation from current position, preserving the\n  // mobile policy in MwmActivity.onStartRouteBuilding(). No auto-follow of the old route.\n  private void cb6ReplanFromCurrentPosition()\n  {\n    if (!isNavigating() || !isVehicleRouterType()) return;\n    final MapObject destination = getEndPoint();\n    final MapObject current = mCb6LocationHelper == null ? null : mCb6LocationHelper.getMyPosition();\n    setState(State.PREPARE);\n    cancelNavigation(false);\n    startPlanning();\n    if (mContainer != null) { mContainer.updateMenu(); mContainer.onResetToPlanningState(); }\n    if (destination == null || current == null || MapObject.same(current, destination)) {\n      setBuildState(BuildState.NONE);\n      updatePlan();\n      return;\n    }\n    setPointsInternal(current, destination);\n    build();\n  }\n\n  private void build()\n  {"))
+          PY
+          # Contract anchors available without the private build package.
+          cat > "$j/Cb6Engine.java" <<'ENG'
+          final Cb6TrafficArchive.Snapshot traffic=selected;
+          File cfg=Cb6EtaCache.config(dir,corrected,traffic);
+          ENG
+          cat > "$j/Cb6Runtime.java" <<'RT'
+          return Cb6TrafficArchive.publishSynthetic(original,corrected,seed,input,
+                    digest,issued,expires,System.currentTimeMillis()/1000);
+          RT
+          cat > "$j/Cb6EtaCache.java" <<'CACHE'
+          cb6-eta60-fare84-tz87-50466133612-v3
+          verifyCache(stage,source);
+          verifyOne(cache.resolve("seed"),source,SEED);
+          new Path[]{cache,cache.resolve("seed")}
+          paths.add(root.resolve("SHA256SUMS"));
+          CACHE
+          echo '"cb6-traffic-"+GRAPH+"-tz87"' > "$j/Cb6TrafficArchive.java"
+          python3 step99/apply99.py "$j"
+          python3 step100/apply100.py .
+          mkdir -p check
+          cat > check/Parse.java <<'JAVA'
+          import javax.tools.*;
+          import com.sun.source.util.JavacTask;
+          import java.util.*;
+          class Parse {
+           public static void main(String[] args) throws Exception {
+            JavaCompiler c=ToolProvider.getSystemJavaCompiler();
+            try(StandardJavaFileManager f=c.getStandardFileManager(null,null,null)){
+              JavacTask t=(JavacTask)c.getTask(null,f,d->{if(d.getKind()==Diagnostic.Kind.ERROR)throw new Error(d.toString());},Arrays.asList("-proc:none"),null,f.getJavaFileObjects(args));
+              t.parse();
+            }
+           }
+          }
+          JAVA
+          java check/Parse.java "$j/MwmActivity.java" "$ctrl"
+          
+          python3 - "$j" "$ctrl" <<'PY'
+          from pathlib import Path
+          import sys,hashlib
+          j=Path(sys.argv[1]);c=Path(sys.argv[2]).read_text();a=(j/'MwmActivity.java').read_text()
+          def digest(s):return hashlib.sha256(s.encode()).hexdigest()
+          print('UI100',digest(a),digest(c))
+          assert 'Cb6Auto100.EVENTS.attach(cb6Auto100);' in a and 'Cb6Auto100.EVENTS.detach(cb6Auto100);' in a
+          assert 'Cb6Auto100.EVENTS.published' in (j/'Cb6Runtime.java').read_text()
+          assert 'Cb6Hierarchy100.stage' in (j/'Cb6EtaCache.java').read_text()
+          body=c[c.index('  public boolean cb6TrafficReplan100'):c.index('  private void cb6ReplanFromCurrentPosition')]
+          Path('RoutingController.java').write_text("""package app.organicmaps.sdk.routing;
+          import app.organicmaps.sdk.Framework;
+          public class RoutingController {
+           static final RoutingController r=new RoutingController();
+           public static RoutingController get(){return r;}
+           public boolean isNavigating(){return true;}
+           public boolean isVehicleRouterType(){return true;}
+           static class MapObject {static boolean same(MapObject a,MapObject b){return a==b;}}
+           static class Helper {MapObject getMyPosition(){return new MapObject();}}
+           Helper mCb6LocationHelper=new Helper();
+           MapObject getEndPoint(){return new MapObject();}
+           public int calls;
+           private void cb6ReplanFromCurrentPosition(){calls++;}
+          """+body+"}")
+          PY
+          cat > Framework.java <<'JAVA'
+          package app.organicmaps.sdk;
+          public class Framework {
+           public static boolean pending;
+           public static long nativeCb6SelectionVersion(){return 42;}
+           public static boolean nativeCb6DirectPending(){return pending;}
+          }
+          JAVA
+          cat > Integration.java <<'JAVA'
+          package app.organicmaps;
+          import app.organicmaps.sdk.*;
+          import app.organicmaps.sdk.routing.*;
+          import java.util.*;
+          class Integration {
+           public static void main(String[] args){
+             Cb6Auto100 listener=new Cb6Auto100();
+             RoutingController c=RoutingController.get();
+             Framework.pending=true;
+             if(listener.rebuild(42))throw new AssertionError("pending");
+             Framework.pending=false;
+             if(listener.rebuild(41))throw new AssertionError("stale");
+             Deque<Runnable> queue=new ArrayDeque<>();
+             Cb6Refresh100 bus=new Cb6Refresh100(()->150L,queue::add);
+             bus.attach(listener);
+             bus.published(String.join("",Collections.nCopies(64,"a")),240L);
+             while(!queue.isEmpty())queue.remove().run();
+             if(c.calls!=1)throw new AssertionError();
+             System.out.println("BIND100 PASS controller entry calls="+c.calls+" pending and stale blocked");
+           }
+          }
+          JAVA
+          javac --release 8 -proc:none -cp "lite.jar:$sdk" -d check vector_tile/VectorTile.java "$j"/Cb6{Auto100,Refresh100,Status99,Panel98,TrafficLabel98,Orbis97,Incident97,TomTomFree}.java RoutingController.java Framework.java Integration.java
+          java -cp "check:lite.jar:$sdk" app.organicmaps.Integration
