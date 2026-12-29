@@ -1,0 +1,40 @@
+name: Step98 Android traffic label and offline MVT integration
+on:
+  push:
+    branches: [cb6-tomtom-free-isolated-20261229]
+    paths: ['.github/workflows/cb6-panel98.yml']
+permissions:
+  contents: read
+jobs:
+  panel:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Compile display adapter against Android and test with synthetic PBF
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for n in Cb6Panel98 Cb6TrafficLabel98 TestPanel98 Cb6Orbis97 Cb6Incident97 Cb6TomTomFree; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/traffic/$n.java?ref=7d6b6f52a6abedb9053abf502d5f9678e67e3fbc" --jq .content | base64 -d > "$n.java"
+          done
+          unset GH_TOKEN
+          curl --retry 2 -fsS https://raw.githubusercontent.com/mapbox/vector-tile-spec/master/2.1/vector_tile.proto -o vector_tile.proto
+          test "$(git hash-object vector_tile.proto)" = ef3d870421398df47d7f72338881ecf9c155a4c2
+          base=https://repo.maven.apache.org/maven2/com/google/protobuf
+          v=3.25.5
+          curl --retry 2 -fsS "$base/protoc/$v/protoc-$v-linux-x86_64.exe" -o protoc
+          curl --retry 2 -fsS "$base/protobuf-javalite/$v/protobuf-javalite-$v.jar" -o lite.jar
+          chmod +x protoc
+          ./protoc --java_out=lite:. vector_tile.proto
+          sdk=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
+          test -f "$sdk"
+          echo "Android classpath $sdk"
+          javac --release 8 -proc:none -cp "lite.jar:$sdk" -d . vector_tile/VectorTile.java *.java
+          java -cp .:lite.jar app.organicmaps.TestPanel98 | tee evidence.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: CB6_STEP98_PANEL
+          path: evidence.txt
+          retention-days: 3
