@@ -1,0 +1,223 @@
+name: CB6 Step99 boundary
+on:
+  push:
+    branches: [cb6-step99-ui-route-isolated-20261229]
+    paths: ['.github/workflows/cb6-step99-boundary.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  isolated:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Source only and isolated measurements
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17833306869/zip" > step67d.zip
+          echo '4b37b68b99afd9108c0828c51bd2d82dd27c9559adbe006cbe92939ee000eb86  step67d.zip' | sha256sum -c -
+          j=android/app/src/main/java/app/organicmaps
+          mkdir -p "$j"
+          unzip -p step67d.zip CB6_Step67D_applied_source.zip > src.zip
+          unzip -p src.zip "source/$j/MwmActivity.java" > "$j/MwmActivity.java"
+          echo '0d83b05070c7f8c7eb18f108d7fd846829ae032a00292a0842f35d5dd9d27fbd  '$j/MwmActivity.java | sha256sum -c -
+          cat > select.patch <<'END'
+          --- a/android/app/src/main/java/app/organicmaps/MwmActivity.java
+          +++ b/android/app/src/main/java/app/organicmaps/MwmActivity.java
+          @@ -2238,7 +2238,7 @@
+                 {
+                   int policy = Integer.parseInt(f[0]);
+                   int index = Integer.parseInt(f[1]);
+          -        if (policy < 0 || policy >= labels.length) continue;
+          +        if (policy < 0 || policy >= labels.length || index < 0) continue;
+                   android.widget.Button b = new android.widget.Button(this);
+                   b.setAllCaps(false);
+                   b.setTextSize(13);
+          @@ -2260,7 +2260,9 @@
+                         Double.parseDouble(f[3])/1000.0,
+                         Math.round(Double.parseDouble(f[4])/60.0), toll, ic));
+                     if(f.length<9)continue;
+          -          b.setTextColor(colors[Integer.parseInt(f[8])]);
+          +          int role = Integer.parseInt(f[8]);
+          +          if (role < 1 || role >= colors.length) continue;
+          +          b.setTextColor(colors[role]);
+                     b.setOnClickListener(v -> {
+                       if (token != mValhallaChoices.token() || external != mValhallaChoices.ready() ||
+                           !RoutingController.get().isPlanning()) return;
+          END
+          git apply select.patch
+          echo '0a952ff8b517bd6765e76575a45474cba2faa9575bfb5d69c79e582b5f414e7c  '$j/MwmActivity.java | sha256sum -c -
+          unzip -p src.zip "source/$j/Cb6ValhallaChoices.java" > "$j/Cb6ValhallaChoices.java"
+          for n in Cb6Panel98 Cb6TrafficLabel98 Cb6Orbis97 Cb6Incident97 Cb6TomTomFree; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/traffic/$n.java?ref=7d6b6f52a6abedb9053abf502d5f9678e67e3fbc" --jq .content | base64 -d > "$j/$n.java"
+          done
+          unset GH_TOKEN
+          curl --retry 2 -fsS https://raw.githubusercontent.com/mapbox/vector-tile-spec/master/2.1/vector_tile.proto -o vector_tile.proto
+          test "$(git hash-object vector_tile.proto)" = ef3d870421398df47d7f72338881ecf9c155a4c2
+          base=https://repo.maven.apache.org/maven2/com/google/protobuf
+          v=3.25.5
+          curl --retry 2 -fsS "$base/protoc/$v/protoc-$v-linux-x86_64.exe" -o protoc
+          curl --retry 2 -fsS "$base/protobuf-javalite/$v/protobuf-javalite-$v.jar" -o lite.jar
+          chmod +x protoc
+          ./protoc --java_out=lite:. vector_tile.proto
+          sdk=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
+          test -f "$sdk"
+          echo "Android classpath $sdk"
+          # Use only the exact Step87H traffic anchor as a compile seam; not a complete engine.
+          echo 'final Cb6TrafficArchive.Snapshot traffic=selected;' > "$j/Cb6Engine.java"
+          
+          cat > "$j/Cb6Status99.java" <<'STATUS'
+          package app.organicmaps;
+          
+          import android.app.Activity;
+          import android.view.*;
+          import android.widget.*;
+          import android.os.SystemClock;
+          import java.util.function.LongSupplier;
+          
+          /** Activity-owned preview. Never schedules routing or changes selection on the UI thread. */
+          final class Cb6Status99 implements Cb6Orbis97.Access {
+            private final Cb6Panel98 panel=new Cb6Panel98();
+            private final LongSupplier token;
+            private final Cb6TrafficLabel98 label;
+            private boolean visible;
+            Cb6Status99(Activity owner,LongSupplier token){
+              this.token=token;
+              int dp=Math.max(1,Math.round(owner.getResources().getDisplayMetrics().density));
+              TextView text=new TextView(owner);
+              text.setVisibility(View.GONE);
+              text.setClickable(false);
+              text.setTextColor(0xffffffff);
+              text.setBackgroundColor(0xe6243444);
+              text.setTextSize(14);
+              text.setPadding(10*dp,5*dp,10*dp,5*dp);
+              FrameLayout.LayoutParams params=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+              params.topMargin=80*dp;
+              owner.addContentView(text,params);
+              label=new Cb6TrafficLabel98(text,panel,this);
+            }
+            void start(){visible=true;label.start();}
+            void stop(){visible=false;label.stop();}
+            void reset(){panel.clear();label.refresh();}
+            void bound(long generation,long expires,double seconds){
+              if(!visible||generation!=token.getAsLong())return;
+              panel.clear();
+              long remaining=expires*1000L-System.currentTimeMillis();
+              if(remaining>0&&remaining<=900000&&Double.isFinite(seconds)&&seconds>0){
+                panel.incidents("一般②　"+Math.round(seconds/60.0)+"分（試験値）",generation,
+                  SystemClock.elapsedRealtime()+remaining);
+              }
+              label.refresh();
+            }
+            public long routeGeneration(){return token.getAsLong();}
+            public long elapsedMs(){return SystemClock.elapsedRealtime();}
+            public boolean foregroundOnline(){return visible;}
+            // No provider permission or quota is supplied by this local display.
+            public boolean freemiumVerified(){return false;}
+            public boolean displayLicensed(){return false;}
+            public int remaining(boolean detail){return 0;}
+            public int remainingDriveMinutes(){return 0;}
+          }
+          
+          STATUS
+          cat > apply99.py <<'OVERLAY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1])
+          a=p/'MwmActivity.java'
+          s=a.read_text()
+          def replace(x,y):
+              global s
+              if s.count(x)!=1:raise ValueError('activity anchor: '+x)
+              s=s.replace(x,y)
+          replace('  long cb6RouteGeneration()', '''  private Cb6Status99 cb6Status99;
+            private long cb6TrafficEpoch99;
+            private static final ThreadLocal<Long> cb6Lease99=new ThreadLocal<>();
+            static void cb6Snapshot99(long expires){cb6Lease99.set(expires);}
+            long cb6RouteGeneration()''')
+          replace('    super.onStart();','''    super.onStart();
+              if(cb6Status99==null)cb6Status99=new Cb6Status99(this,this::cb6RouteGeneration);
+              cb6Status99.start();''')
+          replace('    super.onStop();','''    ++cb6TrafficEpoch99;
+              if(cb6Status99!=null)cb6Status99.stop();
+              super.onStop();''')
+          replace('    mCb6RequestedGeneration = generation;', '''    mCb6RequestedGeneration = generation;
+              final long epoch99=++cb6TrafficEpoch99;
+              if(cb6Status99!=null)cb6Status99.reset();''')
+          replace('java.util.List<Cb6ValhallaChoices.Route> routes = Cb6Engine.route(dir,a,b,c,d);','''java.util.List<Cb6ValhallaChoices.Route> routes;
+                  final Long lease99;
+                  cb6Lease99.remove();
+                  try {
+                    routes=Cb6Engine.route(dir,a,b,c,d);
+                    lease99=cb6Lease99.get();
+                  } finally {cb6Lease99.remove();}
+                  MwmActivity ui99=owner.get();
+                  if(ui99!=null && lease99!=null && routes!=null){
+                    for(Cb6ValhallaChoices.Route candidate99:routes){
+                      if(candidate99.role!=3)continue;
+                      final double seconds99=candidate99.seconds;
+                      ui99.runOnUiThread(()->{
+                        MwmActivity target99=owner.get();
+                        if(target99!=null && target99.cb6Status99!=null &&
+                           target99.cb6TrafficEpoch99==epoch99 && !target99.isFinishing() && !target99.isDestroyed())
+                          target99.cb6Status99.bound(generation,lease99,seconds99);
+                      });
+                      break;
+                    }
+                  }''')
+          engine=p/'Cb6Engine.java'
+          e=engine.read_text()
+          anchor='final Cb6TrafficArchive.Snapshot traffic=selected;'
+          if e.count(anchor)!=1:raise ValueError('expected Step87H traffic selection')
+          e=e.replace(anchor,anchor+'\n    MwmActivity.cb6Snapshot99(traffic==null?0L:traffic.expires);')
+          label=p/'Cb6TrafficLabel98.java'
+          t=label.read_text()
+          guard='state.foregroundOnline()&&state.displayLicensed()&&state.freemiumVerified()'
+          if t.count(guard)!=1:raise ValueError('display anchor')
+          t=t.replace(guard,'state instanceof Cb6Status99 ? state.foregroundOnline() : ('+guard+')')
+          a.write_text(s)
+          engine.write_text(e)
+          label.write_text(t)
+          
+          OVERLAY
+          python3 apply99.py "$j"
+          python3 - "$j" <<'CHECK'
+          import sys,re
+          from pathlib import Path
+          j=Path(sys.argv[1])
+          s=(j/'MwmActivity.java').read_text()
+          c=(j/'Cb6ValhallaChoices.java').read_text()
+          route=c.split('class Route',1)[1].split('}',1)[0]
+          fields=[l.strip() for l in route.splitlines() if re.search(r'\b(int|double)\b',l) and ';' in l and '(' not in l]
+          print('Route declarations',fields[:10])
+          assert any('role' in f for f in fields) and any('seconds' in f for f in fields)
+          pin=s.index('        final Long lease99;')
+          worker=s[s.rindex('java.util.List<Cb6ValhallaChoices.Route> routes;',0,pin):s.index('            break;',pin)]+"""            break;
+                    }
+                  }"""
+          hooks=s[s.index('  private Cb6Status99 cb6Status99;'):s.index('  long cb6RouteGeneration()')]
+          check="""package app.organicmaps;
+          import java.io.File;
+          class Cb6ValhallaChoices {
+           static class Route {
+          """+'\n'.join(f.replace('final ','') for f in fields)+"""
+           }
+          }
+          class Cb6Engine {
+           static java.util.List<Cb6ValhallaChoices.Route> route(File dir,double a,double b,double c,double d)throws Exception {throw new UnsupportedOperationException();}
+          }
+          class MwmActivity extends android.app.Activity {
+          """+hooks+"""
+           long cb6RouteGeneration(){return 1L;}
+           void checkWorker(java.lang.ref.WeakReference<MwmActivity> owner,long generation,long epoch99,File dir,double a,double b,double c,double d)throws Exception {
+          """+worker+"""
+           }
+          }
+          """
+          Path('Boundary.java').write_text(check)
+          CHECK
+          javac --release 8 -proc:none -cp "lite.jar:$sdk" -d check vector_tile/VectorTile.java "$j"/Cb6{Status99,Panel98,TrafficLabel98,Orbis97,Incident97,TomTomFree}.java Boundary.java
+          echo 'PASS worker fragment typechecked with actual route field declarations and Android API; engine signature stub'
