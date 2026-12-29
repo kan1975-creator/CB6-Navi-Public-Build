@@ -1,0 +1,23 @@
+{
+  "run": 52469169433,
+  "job": 162316387600,
+  "source": "6fc98c6a6ddf84b3ebe7cf4eefafed35b12dbade",
+  "test": "offline Java only",
+  "fixed_tiles": 25,
+  "days": 31,
+  "hours_per_day": 2,
+  "vector_requests_simulated": 40920,
+  "details_simulated": 744,
+  "requests_to_tomtom": 0,
+  "limits_local": {
+    "vectors": 180000,
+    "details": 2250
+  },
+  "requirements": [
+    "Freemium only; verify remaining account totals before provisioning. No automatic rollover. Single writer.",
+    "Use only permitted APIs and purposes. No live traffic conversion or routing enabled.",
+    "Supply a valid current corridor, ordered tiles and updated remaining counts. Stop dispatch when inactive."
+  ],
+  "apk_changed": false,
+  "active_changed": false
+}
