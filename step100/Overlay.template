@@ -1,0 +1,73 @@
+package app.organicmaps;
+import java.io.*;
+import java.util.*;
+import java.util.zip.GZIPInputStream;
+import java.nio.*;
+import java.nio.file.*;
+import java.security.*;
+import java.nio.charset.StandardCharsets;
+
+final class Cb6Hierarchy100 {
+  private static final String DATA=String.join("",@DATA@);
+  private static final Map<String,byte[]> changes=new TreeMap<>();
+  static {
+    try(InputStream in=new GZIPInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(DATA)))){
+      ByteArrayOutputStream out=new ByteArrayOutputStream();
+      byte[] b=new byte[8192];
+      for(int n;(n=in.read(b))!=-1;)out.write(b,0,n);
+      byte[] raw=out.toByteArray();
+      String hash=String.format(Locale.ROOT,"%064x",new java.math.BigInteger(1,MessageDigest.getInstance("SHA-256").digest(raw)));
+      if(!hash.equals("@SHA@"))throw new IOException("table hash");
+      int count=0;
+      for(String line:new String(raw,StandardCharsets.US_ASCII).split("\n")){
+        String[] pair=line.split(" ");
+        byte[] bytes=Base64.getDecoder().decode(pair[1]);
+        if(changes.put(pair[0],bytes)!=null||bytes.length%6!=0)throw new IOException("bad table");
+        count+=bytes.length/6;
+      }
+      if(count!=29273)throw new IOException("incomplete table");
+    }catch(Exception ex){throw new ExceptionInInitializerError(ex);}
+  }
+  static byte[] change(String name,byte[] data,boolean reverse)throws IOException{
+    byte[] pairs=changes.get(name);
+    if(pairs==null)return data;
+    byte[] dst=data.clone();
+    ByteBuffer b=ByteBuffer.wrap(pairs).order(ByteOrder.LITTLE_ENDIAN);
+    int prev=-1;
+    while(b.hasRemaining()){
+      int off=b.getInt();byte old=b.get(),next=b.get();
+      if(off<=prev||off>=dst.length||dst[off]!=(reverse?next:old))throw new IOException("speed guard "+name);
+      dst[off]=reverse?old:next;prev=off;
+    }
+    return dst;
+  }
+  static void stage(Path root,Set<String> names)throws IOException{
+    if(!names.containsAll(changes.keySet()))throw new IOException("missing tiles");
+    for(String name:names){
+      Path dest=root.resolve("view100").resolve(name);
+      Files.createDirectories(dest.getParent());
+      Path input=root.resolve(name);
+      if(changes.containsKey(name)){
+        Files.write(dest,change(name,Files.readAllBytes(input),false),StandardOpenOption.CREATE_NEW);
+      }else{
+        try{Files.createLink(dest,input);}
+        catch(UnsupportedOperationException|IOException noLink){Files.copy(input,dest);}
+      }
+    }
+    Files.copy(root.resolve("SHA256SUMS"),root.resolve("view100/SHA256SUMS.base"));
+  }
+  static void verify(Path root,Set<String> names)throws IOException{
+    if(!names.containsAll(changes.keySet()))throw new IOException("missing tiles");
+    Path v=root.resolve("view100");
+    if(!Files.isDirectory(v,LinkOption.NOFOLLOW_LINKS))throw new IOException("view");
+    try(java.util.stream.Stream<Path> walk=Files.walk(v.resolve("tiles"))){
+      if(walk.filter(p->!Files.isDirectory(p,LinkOption.NOFOLLOW_LINKS)).count()!=names.size())throw new IOException("unexpected entries");
+    }
+    for(String name:names){
+      Path a=root.resolve(name),b=v.resolve(name);
+      if(!Files.isRegularFile(b,LinkOption.NOFOLLOW_LINKS)||!b.toRealPath().equals(b.toAbsolutePath()))throw new IOException("unsafe view");
+      if(!changes.containsKey(name)&&Files.isSameFile(a,b))continue;
+      if(!Arrays.equals(Files.readAllBytes(a),change(name,Files.readAllBytes(b),true)))throw new IOException("view changed");
+    }
+  }
+}
