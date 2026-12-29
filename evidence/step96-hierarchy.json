@@ -1,0 +1,29 @@
+{
+  "step": 96,
+  "base": "357652d6fc8fa33ac5ac901e1ce5f7319c258ba0",
+  "commit": "a6c4b453845a71a27cd9aa7c076c8b447b5e142e",
+  "run": 52468567415,
+  "job": 162314454005,
+  "artifact": 18122887030,
+  "digest": "sha256:f88a707eda7cacfab136b34d9a35485710ded327dc10904ab002c261ac7db238",
+  "source_runtime_sha256": "22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05",
+  "reference": "valhalla/valhalla@266e7d5da src/baldr/shortcut_recovery.h, Python field reader",
+  "result": {
+    "graph": 50466133612,
+    "payload_sha256": "effb41edfb54fb35953328f59cd7bcefaab7b9d2805a08968770932f1d7c4e5d",
+    "targets": 28253,
+    "inspected": 941,
+    "recovered": 941,
+    "unique_shortcuts": 941,
+    "errors": {},
+    "unchanged_shortcut_with_positive_component_delta": 941,
+    "scope": "Structural expansion and static speed delta only. No route ETA or engine cost claim.",
+    "rows_sha256": "851a4425fa45ec9b683292c5a0ce9d742b3a2a04a2c1155cb0e66070b41cc84e"
+  },
+  "structural_coverage": "PASS",
+  "static_time_delta_consistency": "MISMATCH: unchanged shortcut speeds versus slower expanded paths",
+  "engine_hierarchy_cost": "UNMEASURED",
+  "ordinary2_candidate_eta": "UNMEASURED",
+  "apk_rebuilt": false,
+  "active_changed": false
+}
