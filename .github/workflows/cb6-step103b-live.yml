@@ -1,0 +1,185 @@
+name: CB6 Step103B bounded real traffic connection
+on:
+  push:
+    branches: [cb6-step103b-live-isolated-20261229]
+    paths: ['.github/workflows/cb6-step103b-live.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: cb6-step103b-live-once
+  cancel-in-progress: false
+jobs:
+  live:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - name: Restore already verified fixed graph and native traffic template
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip" > work/runtime-artifact.zip
+          echo 'e87d228187a266714bbc88f97a0ed0e5e8b4ef560ad122ce51adb4d94fefbfad  work/runtime-artifact.zip' | sha256sum -c -
+          unset GH_TOKEN GITHUB_TOKEN
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import hashlib,json
+          p=Path('work')
+          def sha(f):return hashlib.sha256(f.read_bytes()).hexdigest()
+          with ZipFile(p/'runtime-artifact.zip') as z:(p/'runtime.zip').write_bytes(z.read('runtime.zip'))
+          assert sha(p/'runtime.zip')=='22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05'
+          with ZipFile(p/'runtime.zip') as z:z.extractall(p/'graph')
+          g=p/'graph'/'cb6-vh-50466133612'
+          assert sha(g/'SHA256SUMS')=='536f103d442544ecc46e9888130446689c019adf075ddad9ae106d07c144f66f'
+          assert (g/'graph.id').read_text().strip()=='50466133612'
+          c=json.loads((g/'config.template.json').read_text().replace('__CB6_PRIVATE__','/graph'))
+          c['mjolnir'].update(tile_dir='/graph/tiles',tile_extract='/work/tiles.tar',traffic_extract='/work/traffic-blank.tar',concurrency=1)
+          c['mjolnir']['data_processing']['scan_tar']=False
+          (p/'extract.json').write_text(json.dumps(c))
+          PY
+          graph=$(realpath work/graph/cb6-vh-50466133612)
+          (cd "$graph"; sha256sum -c SHA256SUMS >/dev/null)
+          image='ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43'
+          docker pull "$image"
+          docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$graph:/graph:ro" -v "$(realpath work):/work" --entrypoint valhalla_build_extract "$image" -c /work/extract.json -t -v
+          test "$(stat -c%s work/traffic-blank.tar)" = 20459520
+          python3 -m venv .venv103
+          .venv103/bin/pip install --disable-pip-version-check openlr==1.0.1 mapbox-vector-tile==2.1.0
+      - name: Two requests maximum; in-memory provider display and conservative native match
+        env:
+          TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'rm -f work/traffic-live-session.tar work/live-session.json' EXIT
+          .venv103/bin/python - <<'PY'
+          import collections, hashlib, json, math, os, pathlib, struct, subprocess, tarfile, time, urllib.request, urllib.parse, urllib.error
+          import openlr, mapbox_vector_tile
+          # The account key stays exclusively in a header and this job's memory.
+          key=os.environ.pop("TOMTOM_API_KEY","")
+          if not key: raise SystemExit("STEP103B missing secret")
+          W=pathlib.Path("work").resolve(); G=W/"graph"/"cb6-vh-50466133612"
+          IMAGE="ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43"
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          counts=collections.Counter()
+          status={}; attempts=0; stopped=False
+          def get(path,params,accept):
+              global attempts,stopped
+              if attempts>=2 or stopped: return None,0
+              attempts+=1
+              request=urllib.request.Request("https://api.tomtom.com/maps/orbis/traffic/"+path+"?"+urllib.parse.urlencode(params),headers={"TomTom-Api-Key":key,"TomTom-Api-Version":"2","Accept":accept,"Accept-Encoding":"identity"})
+              try:
+                  with opener.open(request,timeout=15) as res:
+                      data=res.read(8*1024*1024+1)
+                      if len(data)>8*1024*1024: return None,0
+                      return data,res.status
+              except urllib.error.HTTPError as e:
+                  if e.code in (401,403,429): stopped=True
+                  return None,e.code
+              except Exception: return None,0
+          def tile(lat,lon,z=14):
+              n=2**z
+              return z,int((lon+180)/360*n),int((1-math.asinh(math.tan(math.radians(lat)))/math.pi)/2*n)
+          def coord(p,z,x,y,extent):
+              n=2**z
+              return {"lon":(x+p[0]/extent)/n*360-180,"lat":math.degrees(math.atan(math.sinh(math.pi*(1-2*(y+p[1]/extent)/n))))}
+          def dist(a,b):
+              return 111195*math.hypot(a["lat"]-b["lat"],(a["lon"]-b["lon"])*math.cos(math.radians((a["lat"]+b["lat"])/2)))
+          def service(action,req,config="extract.json"):
+              p=subprocess.run(["docker","run","--rm","--network=none","--user",f"{os.getuid()}:{os.getgid()}","-v",f"{G}:/graph:ro","-v",f"{W}:/work","--entrypoint","valhalla_service",IMAGE,"/work/"+config,action,json.dumps(req,separators=(",",":"))],capture_output=True,text=True,timeout=35)
+              if p.returncode: raise ValueError("native rejected")
+              r=json.loads(p.stdout)
+              if "error" in r: raise ValueError("native rejected")
+              return r
+          def match(shape):
+              attr=["edge.id","edge.road_class","edge.length","edge.speed","edge.source_percent_along","edge.target_percent_along","matched.point","matched.type","matched.edge_index","matched.distance_along_edge","matched.distance_from_trace_point"]
+              return service("trace_attributes",{"costing":"auto","shape_match":"map_snap","units":"kilometers","shape":shape,"best_paths":3,"trace_options":{"search_radius":15,"gps_accuracy":5},"filters":{"action":"include","attributes":attr}})
+          def full(m):
+              es=m.get("edges",[]); pts=m.get("matched_points",[])
+              if len(es)!=1 or len(pts)<2 or any(a.get("edge_index")!=0 for a in pts):return None
+              ids=[int(e["id"]) for e in es]
+              if any([int(e["id"]) for e in a.get("edges",[])]!=ids for a in m.get("alternate_paths",[])):return None
+              if not (pts[0].get("distance_along_edge",1)<=.025 and pts[-1].get("distance_along_edge",0)>=.975):return None
+              if any(p.get("distance_from_trace_point",99)>4 for p in pts):return None
+              return es[0]
+          z,x,y=tile(43.0687,141.3508)
+          attrs="tags(road_category,absolute_speed,relative_speed,part_of_two_way_road,road_closure,openlr,left_hand_traffic)"
+          data,status["flow"]=get(f"flow/vector/tile/{z}/{x}/{y}",{"attributes":attrs},"application/vnd.mapbox-vector-tile")
+          selected=None; display_mask=set()
+          if data is not None and status["flow"]==200:
+              tiles=mapbox_vector_tile.decode(data,default_options={"y_coord_down":True})
+              for layer in tiles.values():
+                  for f in layer.get("features",[]):
+                      counts["flow_features"]+=1
+                      p=f.get("properties",{}); g=f.get("geometry",{})
+                      if p.get("road_closure") is True: display_mask.add("closed")
+                      rel=p.get("relative_speed")
+                      if type(rel) in (int,float) and 0<=rel<.8: display_mask.add("slow")
+                      ref=p.get("openlr"); speed=p.get("absolute_speed")
+                      if not isinstance(ref,str) or type(speed) not in (int,float) or not math.isfinite(speed) or not 2<=speed<=252 or p.get("road_closure") is True: continue
+                      if g.get("type")!="LineString" or not 2<=len(g.get("coordinates",[]))<=128:continue
+                      try:
+                          lr=openlr.binary_decode(ref)
+                          if len(lr.points)!=2 or lr.poffs!=0 or lr.noffs!=0:continue
+                          lrp=[{"lat":a.lat,"lon":a.lon} for a in lr.points]
+                          if not 120<=dist(*lrp)<=850:continue
+                          shape=[coord(v,z,x,y,layer.get("extent",4096)) for v in g["coordinates"]]
+                          # Both independent geometries must describe the entire same direction.
+                          if dist(lrp[0],shape[0])>4 or dist(lrp[1],shape[-1])>4:continue
+                          counts["full_reference_geometry_candidates"]+=1
+                          if counts["native_match_attempts"]>=20 or selected:continue
+                          counts["native_match_attempts"]+=1
+                          a=full(match(lrp)); b=full(match(shape))
+                          if not a or not b or a["id"]!=b["id"] or a["road_class"]!=p.get("road_category"):continue
+                          # Re-encode native path with standard Valhalla; byte-identical reference,
+                          # not a merely nearest road or independent guess.
+                          rr=service("route",{"locations":lrp,"costing":"auto","linear_references":True,"format":"osrm","shape_format":"polyline6","units":"kilometers"})
+                          route=rr.get("routes",[{}])[0]; rrefs=route.get("linear_references",rr.get("linear_references",[]))
+                          if not isinstance(rrefs,list) or rrefs!=[ref]:continue
+                          selected=(int(a["id"]),float(speed),route["geometry"]);counts["exact_directional_binding"]+=1
+                      except Exception:counts["rejected_reference"]+=1
+              del tiles,data
+          incident,status["details"]=get("incidents/details",{"bbox":"141.30,43.02,141.43,43.15","timeValidity":"present","apiVersion":2},"application/json")
+          if incident is not None and status["details"]==200:
+              try:
+                  inc=json.loads(incident)["incidents"];counts["incidents"]=len(inc);counts["incident_schema_ok"]=int(isinstance(inc,list))
+                  counts["incident_categories"]=len({str(v.get("properties",{}).get("iconCategory")) for v in inc if isinstance(v,dict)})
+              except Exception:counts["incident_schema_ok"]=0
+              del incident
+          eta={"attempted":False,"measured":False}
+          if selected:
+              try:
+                  edge,speed,shape=selected; blank=(W/"traffic-blank.tar").read_bytes(); buf=bytearray(blank)
+                  with tarfile.open(W/"traffic-blank.tar") as t:
+                      for m in t:
+                          if not m.name.endswith(".gph"):continue
+                          tid,_,n,ver,s1,s2=struct.unpack_from("<QQIIII",blank,m.offset_data)
+                          if tid!=edge&((1<<25)-1):continue
+                          idx=edge>>25;assert ver==3 and not s1 and not s2 and idx<n
+                          pos=m.offset_data+32+idx*8;assert not ((struct.unpack_from("<Q",blank,pos)[0]>>28)&255)
+                          k=int(speed/2);struct.pack_into("<Q",buf,pos,k|(k<<7)|(127<<14)|(127<<21)|(255<<28))
+                          break
+                      else:raise ValueError("edge not in native template")
+                  assert len(buf)==len(blank)
+                  (W/"traffic-live-session.tar").write_bytes(buf)
+                  cfg=json.loads((W/"extract.json").read_text());cfg["mjolnir"]["traffic_extract"]="/work/traffic-live-session.tar"
+                  (W/"live-session.json").write_text(json.dumps(cfg))
+                  req={"costing":"auto","shape_match":"edge_walk","encoded_polyline":shape,"date_time":{"type":0},"units":"kilometers","costing_options":{"auto":{"speed_types":["current","freeflow","constrained"]}},"recostings":[{"name":"live103","costing":"auto","speed_types":["current","freeflow","constrained"]}]}
+                  eta["attempted"]=True
+                  a=service("trace_route",req);b=service("trace_route",req,"live-session.json")
+                  def get_time(obj):
+                      s=obj["trip"]["summary"];return s.get("time_live103",s["time"])
+                  ta,tb=get_time(a),get_time(b)
+                  eta={"attempted":True,"measured":True,"time_changed":abs(ta-tb)>.001,"named_recost_present":"time_live103" in b["trip"]["summary"]}
+              except Exception:eta["native_recost_rejected"]=True
+          report={"step":"103B","network_requests":attempts,"request_cap":2,"http":status,"counts":dict(counts),"display_flags_present":len(display_mask),"native_match":"strict_exact_single_edge_only","eta":eta,"data_retained":False,"api_key_logged":False,"APK_build":False}
+          print("STEP103B_RESULT "+json.dumps(report,sort_keys=True),flush=True)
+          if status.get("flow")!=200 or status.get("details")!=200 or not counts.get("incident_schema_ok"):raise SystemExit(1)
+          PY
