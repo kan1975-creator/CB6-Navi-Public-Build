@@ -1,0 +1,76 @@
+{
+  "step": 100,
+  "base": "eb76200cd4fef5c5357a1f3bacc41d2b81a29469",
+  "inherited": [
+    52472163194,
+    52472221986,
+    52472498595
+  ],
+  "isolated_source": "cb6-step100-product-isolated-20261229",
+  "stage_script_commit": "9fe81680272291315d71f3956b29b6d05c94d4b6",
+  "delivery": {
+    "run": 52473108977,
+    "sha": "4e889f8add922c2f888b630032a26159fb554b66",
+    "scope": "Host raw fixed runtime with Java primary and shortcut overlay, mock publication and listener dispatch, synthetic Valhalla current traffic. No Step93A native fare/ETA cache or app role selection in host run.",
+    "table_sha256": "140a790523daea6060c24cae0f99c8d9fde26c5edf8741bb998127b2b2fee854",
+    "tiles": 414,
+    "primary": 28253,
+    "shortcuts": 1020,
+    "synthetic_kmh": 12,
+    "replan_calls": 1,
+    "measurements": {
+      "control": {
+        "km": 167.478,
+        "eta_s": 11669.038,
+        "walk_s": 11669.038,
+        "path": "6b141cd445c123feafced9785e78b94c4215d15726b8b7af4f2a55ab8d32ef74",
+        "changed_primary_hits": 217,
+        "tolls": 0,
+        "named_s": 11669.038
+      },
+      "fixed": {
+        "km": null,
+        "eta_s": null,
+        "walk_s": 11669.038,
+        "path": "6b141cd445c123feafced9785e78b94c4215d15726b8b7af4f2a55ab8d32ef74",
+        "changed_primary_hits": 217,
+        "tolls": 0,
+        "named_s": 11924.718
+      },
+      "reroute": {
+        "km": 166.807,
+        "eta_s": 11644.285,
+        "walk_s": 11644.285,
+        "path": "96a2ba3a1d52cd55a658dcb2890c7ced206fb35bdf49d5bfa063a3cf76f27f35",
+        "changed_primary_hits": 217,
+        "tolls": 0,
+        "named_s": 11644.285
+      },
+      "synthetic_edges": 12,
+      "remaining": 0,
+      "current_hits": 12
+    },
+    "gain_seconds": 280.433
+  },
+  "binding": {
+    "run": 52473372936,
+    "sha": "466059025ca7c4c0e3197d9f830a394d1e194012",
+    "scope": "Product Step75 activity, pinned CoMaps controller with product replan source, Android API compile of adapters, route controller guard excerpt with test doubles. Four private sources tested as text anchors only.",
+    "anchors": [
+      "Cb6Runtime",
+      "Cb6Engine",
+      "Cb6EtaCache",
+      "Cb6TrafficArchive"
+    ],
+    "activity_controller": "e8ed7e051c5794b3fb2d7c3123ddc9fcae2fb494b1a7669868f98541e580d022 b03448675ec8b9323a00ddf4ed2535e36dc8c1d06052d6f970c46d75786cc78f",
+    "pending_and_stale_blocked": true
+  },
+  "unverified": [
+    "stage-source.sh against full private Step93A sources",
+    "device UI, actual publication-to-navigation and resumption",
+    "four role selection, paid manual-only, route color and fares retained in existing code, not re-tested"
+  ],
+  "active_modified": false,
+  "provider_requests": 0,
+  "apk_built": false
+}
