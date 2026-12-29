@@ -1,0 +1,107 @@
+name: CB6 Step105 device enrollment issuer
+'on':
+  push:
+    branches:
+    - cb6-step103b-live-isolated-20261229
+    paths:
+    - .github/workflows/cb6-step105-issuer.yml
+    - step105/owner-enrollment.json
+permissions:
+  contents: read
+jobs:
+  wiring:
+    if: github.ref == 'refs/heads/cb6-step103b-live-isolated-20261229' && !contains(github.event.head_commit.added, 'step105/owner-enrollment.json') && !contains(github.event.head_commit.modified, 'step105/owner-enrollment.json')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: 0a8d84737856cff724a4e748dcdc07e0e70a935c
+        sparse-checkout: step105/issuer.py
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+    - name: Verify existing Secret wiring using throwaway in-memory recipient only
+      env:
+        TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+      run: |
+        set -euo pipefail
+        umask 077
+        echo 'd963d5d9b525b6a8416b7907eb8fc7c3c6cc89d316376a923a82c5e2f8ff180a  step105/issuer.py' | sha256sum -c -
+        mkdir -p evidence
+        python3 - <<'PY'
+        import json,base64,datetime,hashlib,sys,os
+        from pathlib import Path
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives import serialization
+        sys.path.insert(0,"step105")
+        from issuer import issue
+        try:
+            now=int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+            t=datetime.datetime.fromtimestamp(now,datetime.timezone.utc)
+            # Test only: never export this recipient private key or its ciphertext.
+            kp=rsa.generate_private_key(public_exponent=65537,key_size=3072)
+            raw=kp.public_key().public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)
+            req={"code":"CB6E105."+base64.urlsafe_b64encode(raw).rstrip(b"=").decode(),
+                 "fingerprint":hashlib.sha256(raw).hexdigest(),"verified_period":t.year*100+t.month,
+                 "verified_plan":"FREEMIUM","owner_approved":True}
+            secret=os.environ.get("TOMTOM_API_KEY","").encode("ascii")
+            encrypted,_,_=issue(req,secret,now)
+            assert encrypted and secret not in encrypted
+            del secret,encrypted,kp,req
+            Path("evidence/receipt.json").write_text(json.dumps({
+              "run_id":os.environ["GITHUB_RUN_ID"],"secret_present_and_format_valid":True,
+              "real_secret_encryption_in_memory":"PASS","throwaway_recipient_destroyed":True,
+              "real_enrollment_issued":False,"credential_or_ciphertext_persisted":False,
+              "provider_requests":0,"apk_build":False,"paid_services":False})+"\n")
+        except Exception:
+            raise SystemExit("SECRET_WIRING_TEST_FAILED")
+        PY
+    - uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP105_SECRET_WIRING_RECEIPT
+        path: evidence/receipt.json
+        retention-days: 7
+        if-no-files-found: error
+  authorized-device:
+    if: github.ref == 'refs/heads/cb6-step103b-live-isolated-20261229' && github.actor == github.repository_owner && (contains(github.event.head_commit.added, 'step105/owner-enrollment.json') || contains(github.event.head_commit.modified, 'step105/owner-enrollment.json'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: 0a8d84737856cff724a4e748dcdc07e0e70a935c
+        sparse-checkout: step105/issuer.py
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+    - name: Owner-approved device only, pinned request commit
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+      run: |
+        set -euo pipefail
+        umask 077
+        echo 'd963d5d9b525b6a8416b7907eb8fc7c3c6cc89d316376a923a82c5e2f8ff180a  step105/issuer.py' | sha256sum -c -
+        trap 'rm -rf "$RUNNER_TEMP/cb6-enrollment"' EXIT
+        mkdir -p "$RUNNER_TEMP/cb6-enrollment"
+        cd "$RUNNER_TEMP/cb6-enrollment"
+        gh api "repos/$GITHUB_REPOSITORY/contents/step105/owner-enrollment.json?ref=$GITHUB_SHA" --jq .content | base64 -d > request.json
+        python3 "$GITHUB_WORKSPACE/step105/issuer.py" request.json cb6-provision.bin > safe-receipt.json
+        tag=$(python3 - <<'PY'
+        import json,re
+        p=json.load(open("safe-receipt.json"));fp=p["fingerprint"];period=p["period"]
+        assert re.fullmatch("[0-9a-f]{64}",fp) and 200001<=period<=999912
+        print(f"cb6-step105-{fp}-{period}")
+        PY
+        )
+        ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1
+        gh release create "$tag" cb6-provision.bin --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "CB6 encrypted device registration" --notes "Device-bound ciphertext only; owner verified Freemium for this UTC month. No API key or account count in public output. Not ACTIVE." --prerelease --latest=false
+        mkdir -p "$GITHUB_WORKSPACE/issued-receipt"
+        cp safe-receipt.json "$GITHUB_WORKSPACE/issued-receipt/"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP105_AUTHORIZED_DEVICE_ISSUANCE_RECEIPT
+        path: issued-receipt
+        retention-days: 7
+        if-no-files-found: error
