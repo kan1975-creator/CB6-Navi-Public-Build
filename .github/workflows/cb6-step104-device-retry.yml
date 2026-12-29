@@ -1,0 +1,136 @@
+name: CB6 Step104 targeted remaining device probes
+on:
+  push:
+    branches: [cb6-step103b-live-isolated-20261229]
+    paths: [.github/workflows/cb6-step104-device-retry.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  device:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/cb6-step103b-live-isolated-20261229'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+    - name: Prepare ephemeral device-test receiver certificate
+      run: |
+        set -euo pipefail
+        umask 077
+        mkdir -p "$RUNNER_TEMP/device-cert" "$RUNNER_TEMP/device-keys"
+        openssl req -x509 -newkey rsa:3072 -nodes -keyout "$RUNNER_TEMP/device-keys/input-private.pem" -out "$RUNNER_TEMP/device-cert/input-public.pem" -subj "/CN=CB6-Step104-Device-$GITHUB_RUN_ID/" -days 2 >/dev/null 2>&1
+        printf '%s\n' "$GITHUB_RUN_ID" > "$RUNNER_TEMP/device-cert/run-id.txt"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP104_DEVICE_RETRY_INPUT_CERT
+        path: ${{ runner.temp }}/device-cert
+        retention-days: 1
+        if-no-files-found: error
+    - name: Retrieve verified signed APK and private device test
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        umask 077
+        mkdir -p private evidence
+        for n in $(seq 1 120); do
+          if gh api "repos/$GITHUB_REPOSITORY/contents/step104/device-retry-input.cms.b64?ref=cb6-step103b-live-isolated-20261229" --jq .content 2>/dev/null | base64 -d > "$RUNNER_TEMP/device-keys/input.b64" && test -s "$RUNNER_TEMP/device-keys/input.b64"; then break; fi
+          sleep 10
+        done
+        base64 -d "$RUNNER_TEMP/device-keys/input.b64" > "$RUNNER_TEMP/device-keys/input.cms"
+        openssl cms -decrypt -binary -inform DER -in "$RUNNER_TEMP/device-keys/input.cms" -recip "$RUNNER_TEMP/device-cert/input-public.pem" -inkey "$RUNNER_TEMP/device-keys/input-private.pem" -out "$RUNNER_TEMP/device-keys/kit.zip"
+        echo '3f9839c43206ab40cf8967c812e2f23117d6a0ba322e032a1e23ef03bb864cd2  '"$RUNNER_TEMP/device-keys/kit.zip" | sha256sum -c -
+        python3 - <<'PY'
+        import os,zipfile
+        from pathlib import Path
+        with zipfile.ZipFile(Path(os.environ["RUNNER_TEMP"])/"device-keys/kit.zip") as z:
+          assert set(z.namelist())=={"probe.py","run.sh","probe-map.json"}
+          z.extractall("private")
+        Path("probe-map.json").write_bytes(Path("private/probe-map.json").read_bytes())
+        PY
+        rm -rf "$RUNNER_TEMP/device-keys"
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18142739099/zip" > "$RUNNER_TEMP/verified-apk.zip"
+        echo 'c62302d9fa7a45687c418f9ec16109596661c1772036bed9626105170b67777c  '"$RUNNER_TEMP/verified-apk.zip" | sha256sum -c -
+        python3 - <<'PY'
+        import os,zipfile,hashlib,shutil,json
+        from pathlib import Path
+        with zipfile.ZipFile(Path(os.environ["RUNNER_TEMP"])/"verified-apk.zip") as z:
+          n=[n for n in z.namelist() if n.endswith("CB6_Navi_Step104_ARM64_signed.apk")]
+          assert len(n)==1
+          with z.open(n[0]) as src,open("existing.apk","wb") as dst:shutil.copyfileobj(src,dst)
+        with open("existing.apk","rb") as p:assert hashlib.file_digest(p,"sha256").hexdigest()=="30e986ca1b9a6985b8597089d2aa1eddc7a70ae1c681622185eb041bf44b069e"
+        Path("evidence/apk-receipt.json").write_text(json.dumps({"apk_sha256":"30e986ca1b9a6985b8597089d2aa1eddc7a70ae1c681622185eb041bf44b069e","artifact_id":18142739099,"apk_build":False,"real_provider_calls":0})+"\n")
+        PY
+        rm "$RUNNER_TEMP/verified-apk.zip"
+    - name: Install fixed probe tools and permit KVM
+      run: |
+        set -euo pipefail
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+        test -e /dev/kvm
+        python3 -m venv .venv104
+        .venv104/bin/pip install --disable-pip-version-check frida==16.7.19 >/dev/null
+        curl -fsSL --retry 2 'https://github.com/frida/frida/releases/download/16.7.19/frida-server-16.7.19-android-x86_64.xz' -o frida-server.xz
+        xz -d frida-server.xz
+        test -s frida-server
+    - name: Install and verify only newly integrated functionality offline
+      uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+      with:
+        api-level: 34
+        target: google_apis
+        arch: x86_64
+        cores: 2
+        emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096
+        disable-animations: true
+        script: bash private/run.sh
+    - name: Protect actual device evidence
+      if: always()
+      run: |
+        set -euo pipefail
+        umask 077
+        mkdir -p evidence "$RUNNER_TEMP/device-proof"
+        python3 - <<'PY'
+        import zipfile,os
+        from pathlib import Path
+        with zipfile.ZipFile(Path(os.environ["RUNNER_TEMP"])/"device-proof/evidence.zip","w",zipfile.ZIP_DEFLATED) as z:
+          for p in Path("evidence").glob("*"):
+            if p.is_file():z.write(p,p.name)
+        PY
+        cat > "$RUNNER_TEMP/device-proof/recipient.pem" <<'CERT'
+        -----BEGIN CERTIFICATE-----
+        MIIEKTCCApGgAwIBAgIUDXjCRdityN5c97UXOQRxNiyQ94MwDQYJKoZIhvcNAQEL
+        BQAwJDEiMCAGA1UEAwwZQ0I2LVN0ZXAxMDQtUHJvZHVjdC1Qcm9vZjAeFw0yNjEy
+        MjkxMTExMzhaFw0yNzAxMDExMTExMzhaMCQxIjAgBgNVBAMMGUNCNi1TdGVwMTA0
+        LVByb2R1Y3QtUHJvb2YwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQDP
+        9JV/cL9ffDuYTZTAGpZniHVm+BNnXJVGwjFWezB+TMXxdlFb43oosI8hwDUf+4YA
+        otWj6n/gumQIMs1H/CtYXyuCAJBryzGMxSbB7Q1klFmR+E1WGFrHR7Js3ZXGVC/9
+        3BZ6+u93kvUAs0/T/9fUqaah01KfAMl57YdJ0rz2AvRHFKITDGeTI1zE1MM3NDt0
+        7mcKqpB04T4Pre+YUrUxcAzV10cv3ANqv6GSZbQSH8G+4e0sLgK+ZzLVCboTZbkQ
+        TRhCXvHZ3aHUPB3unPScxA/U5I6vNc305x7UgyXk2nN26/mddNr5nqbHIZ+cP9ss
+        yFQPOM56j5Dpml00EVFFOAj/AQC9/3Pdl4la3yEdRhbz3wlN8OKoJtrfLs81h+d8
+        JRq0iEWSXII71yZ3tFFA+V7kV7MaDTbVrxwRVgegItEvKem2NkFpqtdoKbLTvVBG
+        ba3MoXZhwmmGWCdLYgVEbaahAZPM4HogyYYgOhko/ykuw9oeU8kdDtSUQl18x1EC
+        AwEAAaNTMFEwHQYDVR0OBBYEFPLbaJoZbAXP2XzjxC80Nw4llH6uMB8GA1UdIwQY
+        MBaAFPLbaJoZbAXP2XzjxC80Nw4llH6uMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZI
+        hvcNAQELBQADggGBAC6HVi5KCiFm0Djj8E7ACtZsH9PcaIhzIo1eRQZDXT1HfbWq
+        eYoddtPklFa/IKr6Sgt2tYMf8U7jBqxPpGEJLGqzUllLpZz/c2pQE8TDy8wQeixF
+        60jFhxEldZTVUbNw8Gvx8d+AxGbZq8xrEtZrQoe9xKhzcYRqRyZEyvoqOgf+Hhkx
+        PoFVtlU4DzWlO1hvEACgGEPZAWgG2RPUz9xbDRVd2qUS8aTrFpIgvDHkoMLDvNlq
+        eJG1LH3AgP88JEHkcSBMiyFa8x+NCLtbawN81sXfGwyNVeAqdMostgp29Eh1rBmS
+        9zeEGKb/diHkVrLYCRJrmAzasJH72xVHzEJzs6naibiZP47XB1CiTKE1Z56yuwEx
+        t+7yMG90r/f506q5pf15DPKbX7TPLxw/vM6LWxbbZmhI4gFyVahvWWggL+Nm85Iq
+        BjeAGuAUWR/M+xto0cpVgLFDzY3MHJEsw63WSHvG3vcLYjdYHE8T3LtpHS1/twqA
+        QFqztG3zzBclBhk29w==
+        -----END CERTIFICATE-----
+        CERT
+        mkdir -p proof-delivery
+        openssl cms -encrypt -binary -aes-256-gcm -in "$RUNNER_TEMP/device-proof/evidence.zip" -outform DER -out proof-delivery/result.cms "$RUNNER_TEMP/device-proof/recipient.pem"
+        (cd proof-delivery && sha256sum result.cms > SHA256SUMS)
+        rm -rf "$RUNNER_TEMP/device-proof" private probe-map.json
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: CB6_STEP104_DEVICE_RETRY_EVIDENCE
+        path: proof-delivery/
+        retention-days: 7
+        if-no-files-found: error
