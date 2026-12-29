@@ -1,0 +1,95 @@
+{
+  "step": 99,
+  "branch": "cb6-step99-ui-route-isolated-20261229",
+  "inherited": [
+    52468567415,
+    52471119853
+  ],
+  "graph": 50466133612,
+  "engine": "Valhalla host 2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43",
+  "scope": "Disposable original graph plus Step95 primary speed change and Step99 shortcut delta, not the complete APK cache or ordinary II policy.",
+  "hierarchy": {
+    "scope": "isolated host reference, raw runtime plus primary overlay only; not APK ordinary2",
+    "before": {
+      "km": 167.478,
+      "eta_s": 11669.038,
+      "walk_s": 11669.038,
+      "path": "6b141cd445c123feafced9785e78b94c4215d15726b8b7af4f2a55ab8d32ef74",
+      "changed_primary_hits": 217,
+      "tolls": 0
+    },
+    "after": {
+      "km": 167.478,
+      "eta_s": 11669.038,
+      "walk_s": 11669.038,
+      "path": "6b141cd445c123feafced9785e78b94c4215d15726b8b7af4f2a55ab8d32ef74",
+      "changed_primary_hits": 217,
+      "tolls": 0
+    },
+    "affected": 1020,
+    "starts": 941,
+    "unresolved_other_primary": 0,
+    "delta_sum_s": 124426.1451428571,
+    "residual_sum_s": 722.8368915543275,
+    "corrections_sha256": "1d42d85aa5f6b6c1e1d7769111a6dcad34a019e3e76643c0379a24ee39f4204a"
+  },
+  "first_runs": [
+    {
+      "id": 52471865645,
+      "status": "failed fixed path check, only static observations retained"
+    },
+    {
+      "id": 52472018956,
+      "status": "failed fixed path check, raw elapsed_time unchanged"
+    }
+  ],
+  "named_recost": {
+    "id": 52472163194,
+    "source": "2ae35fb263cb09997428df43c814532fe3516d74",
+    "result": {
+      "control": {
+        "km": 167.478,
+        "eta_s": 11669.038,
+        "walk_s": 11669.038,
+        "path": "6b141cd445c123feafced9785e78b94c4215d15726b8b7af4f2a55ab8d32ef74",
+        "changed_primary_hits": 217,
+        "tolls": 0,
+        "named_s": 11669.038
+      },
+      "fixed": {
+        "km": null,
+        "eta_s": null,
+        "walk_s": 11669.038,
+        "path": "6b141cd445c123feafced9785e78b94c4215d15726b8b7af4f2a55ab8d32ef74",
+        "changed_primary_hits": 217,
+        "tolls": 0,
+        "named_s": 12082.837
+      },
+      "reroute": {
+        "km": 166.807,
+        "eta_s": 11644.285,
+        "walk_s": 11644.285,
+        "path": "96a2ba3a1d52cd55a658dcb2890c7ced206fb35bdf49d5bfa063a3cf76f27f35",
+        "changed_primary_hits": 217,
+        "tolls": 0,
+        "named_s": 11644.285
+      },
+      "synthetic_edges": 18,
+      "remaining": 0,
+      "current_hits": 18
+    },
+    "delay_s": 413.799,
+    "gain_s": 438.552
+  },
+  "traffic": "Synthetic only. No live request, key read or provider conversion.",
+  "active_change": false,
+  "apk_build": false,
+  "ui": {
+    "activity_run": 52472221986,
+    "boundary_run": 52472498595,
+    "patched_activity_sha256": "0dbcdc682282d7dc6bd6dc832e7d43dd3d6b42e4fad466e70f0a13c0c4331cc1",
+    "product_activity": "Step67D with Step75 overlay; parsed only",
+    "label": "Android classpath compiled; real Route field declarations; engine stub; Step87H selection anchor only",
+    "limitations": "No complete private build tree, no APK or screen test, existing route requests only; does not trigger automatic rerouting on publication."
+  }
+}
