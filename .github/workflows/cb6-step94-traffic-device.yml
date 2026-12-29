@@ -23,7 +23,7 @@ jobs:
         printf '%s\n' "$GITHUB_RUN_ID" > "$RUNNER_TEMP/step94-recipient/run-id.txt"
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
-        name: CB6_STEP94_INPUT_CERT
+        name: CB6_STEP94B_INPUT_CERT
         path: ${{ runner.temp }}/step94-recipient/
         if-no-files-found: error
         retention-days: 1
@@ -38,7 +38,7 @@ jobs:
         mkdir -p "$transport"
         # Receive only a CMS envelope encrypted to this run-specific recipient.
         for n in $(seq 1 120); do
-          if gh api "repos/$GITHUB_REPOSITORY/contents/step94-private-input.cms.b64?ref=cb6-step94-traffic-device-isolated-20261229" --jq .content 2>/dev/null | base64 -d > "$transport/input.b64" && test -s "$transport/input.b64"; then break; fi
+          if gh api "repos/$GITHUB_REPOSITORY/contents/step94b-private-input.cms.b64?ref=cb6-step94-traffic-device-isolated-20261229" --jq .content 2>/dev/null | base64 -d > "$transport/input.b64" && test -s "$transport/input.b64"; then break; fi
           sleep 10
         done
         test -s "$transport/input.b64"
@@ -158,11 +158,15 @@ jobs:
           if(out.geometry_targets!==4)throw Error('inherited target geometry incomplete');
           mark('baseline product runtime and route requests');
           const base=all(cache,null,locs);
+          out.baselines=Object.fromEntries(Object.entries(base).map(([id,v])=>[id,{length_km:v.length_km,time_s:v.time_s,error:v.error}]));
           mark('actual product apply()');
           const fixture=F.$new(ctx.getFilesDir(),'step94-fixture.tar');
-          let until=Number(U.apply(ctx,Uri.fromFile(fixture)));active=true;
-          let sn=snapshot();if(sn===null)throw Error('published snapshot not loaded');
-          out.import={expires:until,digest:String(sn.sha256.value),tiles:Number(sn.tileCount()),edges:Number(sn.edgeCount()),ttl_s:until-Math.floor(Date.now()/1000)};
+          let until=Number(U.apply(ctx,Uri.fromFile(fixture)));active=true;out.apply_returned=true;
+          mark('load validated snapshot after product apply');
+          let sn=snapshot();if(sn===null)throw Error('published snapshot not loaded');out.snapshot_loaded=true;
+          // R8 removed/inlined tileCount() and edgeCount() in the actual APK. Archive validation
+          // is performed by the unchanged product publish/load path; do not call absent methods.
+          out.import={expires:until,digest:String(sn.sha256.value),ttl_s:until-Math.floor(Date.now()/1000)};
           if(out.import.digest!=='5a9c57c65bcec94cc0727bb2a3a9e6fea2d0a198525910eca264cc5c8ac8d3e6')throw Error('snapshot digest mismatch');
           if(out.import.ttl_s<=0||out.import.ttl_s>300)throw Error('invalid lease');
           mark('current speed consumption in installed product Valhalla');
@@ -275,7 +279,7 @@ jobs:
       if: always()
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
-        name: CB6_STEP94_TRAFFIC_DEVICE_EVIDENCE
+        name: CB6_STEP94B_TRAFFIC_DEVICE_EVIDENCE
         path: |-
           evidence/identity.json
           evidence/install-result.txt
