@@ -2,9 +2,7 @@ package app.organicmaps;
 
 import java.io.*;
 import java.net.URL;
-import javax.net.ssl.HttpsURLConnection;
 import java.util.*;
-import java.util.function.*;
 import static app.organicmaps.Cb6TomTomFree.*;
 
 /** Isolated Orbis v2 display adapter. One serial worker per account.
@@ -26,7 +24,7 @@ public final class Cb6Orbis97 {
     void expire(long now);
     void clear();
   }
-  public interface Transport { Reply get(URL url, Kind kind) throws IOException; }
+  interface Transport { Reply get(URL url, Kind kind) throws IOException; }
   public static final class Reply {
     final int status;
     final byte[] body;
@@ -53,43 +51,14 @@ public final class Cb6Orbis97 {
     if(z>22||Integer.parseInt(p[1])>=(1<<z)||Integer.parseInt(p[2])>=(1<<z))throw new IOException();
     return new URL(BASE+(r.kind==Kind.FLOW?"flow":"incidents")+"/vector/tile/"+r.area+"?apiVersion=2");
   }
-  static Transport https(Supplier<String> credential){
-    return (url,kind)->{
-      if(!url.toExternalForm().startsWith(BASE))throw new IOException();
-      String key=credential.get();
-      if(key==null||key.trim().isEmpty())return new Reply(401,new byte[0],0);
-      HttpsURLConnection c=(HttpsURLConnection)url.openConnection();
-      try{
-        c.setUseCaches(false);c.setInstanceFollowRedirects(false);
-        c.setConnectTimeout(4000);c.setReadTimeout(6000);
-        c.setRequestProperty("TomTom-Api-Key",key);
-        c.setRequestProperty("Accept-Encoding","identity");
-        boolean detail=kind==Kind.DETAILS;
-        c.setRequestProperty("Accept",detail?"application/json":"application/vnd.mapbox-vector-tile");
-        if(detail)c.setRequestProperty("Attributes","incidents(properties(iconCategory))");
-        int s=c.getResponseCode();
-        if(s!=200)return new Reply(s,new byte[0],1000L*Math.max(0,c.getHeaderFieldInt("Retry-After",0)));
-        String type=c.getContentType();
-        if(type==null||!(detail?type.startsWith("application/json"):
-          type.startsWith("application/vnd.mapbox-vector-tile")||type.startsWith("application/x-protobuf")
-          ||type.startsWith("application/octet-stream")))throw new IOException();
-        try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
-          byte[] buf=new byte[8192];
-          for(int n;(n=in.read(buf))!=-1;){
-            if(out.size()+n>2097152)throw new IOException();
-            out.write(buf,0,n);
-          }
-          return new Reply(s,out.toByteArray(),0);
-        }
-      }finally{c.disconnect();}
-    };
-  }
+  // Portal terms (2026-12-01): no live navigation/automotive grant.
+  // Fixtures only. No network provider or credential integration in this build.
   private final Access access;
   private final Display display;
   private final Transport network;
   private final Cb6TomTomFree budget;
   private long generation=-1;
-  public Cb6Orbis97(Access a,Display d,Transport t,Ledger ledger){
+  Cb6Orbis97(Access a,Display d,Transport t,Ledger ledger){
     access=a;display=d;network=t;budget=new Cb6TomTomFree(ledger);
   }
   private boolean ready(){
