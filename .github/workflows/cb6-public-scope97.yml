@@ -1,0 +1,28 @@
+name: Step97 public licence scope
+on:
+  push:
+    branches: [cb6-tomtom-free-isolated-20261229]
+    paths: ['.github/workflows/cb6-public-scope97.yml']
+permissions: {}
+jobs:
+  scope:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Read publicly visible terms relevant to traffic
+        run: |
+          set -eu
+          timeout 80 google-chrome --headless --disable-gpu --virtual-time-budget=30000 --dump-dom https://docs.tomtom.com/legal/terms-and-conditions > page.html 2>/dev/null
+          python3 - <<'PY'
+          import html,re
+          s=open('page.html').read()
+          print('frames',re.findall('<iframe[^>]{1,250}',s)[:3])
+          print('public PDF names',re.findall(r'[a-zA-Z0-9_/.-]{1,170}\.pdf',s)[:12])
+          s=re.sub(r'<(script|style|svg)\b.*?</\1>',' ',s,flags=re.S|re.I)
+          s=' '.join(html.unescape(re.sub('<[^>]+>',' ',s)).split())
+          print('visible',len(s),s[:580])
+          for match in list(re.finditer(r'(?i)permitted solution|vehicle|automotive|navigation|derivative|traffic data|cach(?:e|ing)|third.party map|other maps|non.tomtom|attribution|storing',s))[:38]:
+              i=match.start()
+              print('clause',i,s[max(i-85,0):i+190])
+          PY
