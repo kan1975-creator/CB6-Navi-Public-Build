@@ -1,0 +1,288 @@
+name: CB6 Step122 direct Java adapter (one request; no APK)
+'on':
+  push:
+    branches:
+    - cb6-step122-hybrid-isolated-20261230
+    paths:
+    - .github/workflows/cb6-step122-direct-adapter.yml
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.run_attempt == 1 && github.ref == 'refs/heads/cb6-step122-hybrid-isolated-20261230'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 4
+    steps:
+    - name: Compile direct adapter and test one real standard route response
+      env:
+        TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+      run: |
+        set -euo pipefail
+        umask 077
+        mkdir -p classes src/app/organicmaps
+        cat > src/app/organicmaps/Cb6Direct122.java <<'JAVA_SOURCE'
+        package app.organicmaps;
+        import org.json.*;
+        import java.io.*;
+        import java.util.*;
+        import java.nio.charset.StandardCharsets;
+        /** Pure standard Orbis response adapter. No graph/road ID, route reconstruction, or traffic.tar. */
+        final class Cb6Direct122 {
+          static final class Invalid extends IOException {Invalid(String reason){super(reason);}}
+          static void need(boolean b,String s)throws Invalid{if(!b)throw new Invalid(s);}
+          static double n(JSONObject o,String k)throws Exception{
+            Object x=o.get(k);need(x instanceof Number,"NUMBER");double d=((Number)x).doubleValue();
+            need(Double.isFinite(d)&&d>=0,"NUMBER");return d;
+          }
+          static double number(Object x)throws Exception{need(x instanceof Number,"NUMBER");double d=((Number)x).doubleValue();need(Double.isFinite(d),"NUMBER");return d;}
+          static int idx(JSONObject o,String k,int max)throws Exception{
+            double v=n(o,k);need(v==Math.rint(v)&&v<=max,"PATH_INDEX");return (int)v;
+          }
+          static double[] coordinate(JSONArray a)throws Exception{
+            need(a.length()==2,"COORD_PAIR");double lon=number(a.get(0)),lat=number(a.get(1));
+            need(lat>=41&&lat<=46&&lon>=139&&lon<=149,"OUTSIDE_EXISTING_COVERAGE");return new double[]{lon,lat};
+          }
+          static double[] point(JSONObject p)throws Exception{
+            if(p.has("coordinates")){need("Point".equals(p.getString("type")),"POINT_TYPE");return coordinate(p.getJSONArray("coordinates"));}
+            return coordinate(new JSONArray().put(p.get("longitude")).put(p.get("latitude")));
+          }
+          static double metric(double[] a,double[] b){
+            double lat=Math.toRadians(b[1]-a[1]),lon=Math.toRadians(b[0]-a[0]);
+            double q=Math.sin(lat/2)*Math.sin(lat/2)+Math.cos(Math.toRadians(a[1]))*Math.cos(Math.toRadians(b[1]))*Math.sin(lon/2)*Math.sin(lon/2);
+            return 6371000*2*Math.asin(Math.sqrt(Math.min(1,q)));
+          }
+          static int count(JSONObject s,String key)throws Exception{return s.has(key)?s.getJSONArray(key).length():0;}
+          static int type(String code)throws Invalid{
+            switch(code){
+              case "depart":return 1;
+              case "arrive":case "arriveAhead":return 4;
+              case "arriveRight":return 5;case "arriveLeft":return 6;
+              case "continueStraight":case "keepCenter":return 8;
+              case "turnSlightRight":case "keepRight":return 9;
+              case "turnRight":return 10;case "turnSharpRight":return 11;
+              case "turnSharpLeft":return 14;case "turnLeft":return 15;
+              case "turnSlightLeft":case "keepLeft":return 16;
+              // The inherited importer has no reliable roundabout/U-turn representation.
+              // Do not substitute a different maneuver; choose safe independent fallback.
+              default:throw new Invalid("MANEUVER_UNSUPPORTED");
+            }
+          }
+          static String encode(double[][] pts)throws Exception{
+            StringBuilder s=new StringBuilder();long lat=0,lon=0;
+            for(double[] p:pts){
+              long a=Math.round(p[1]*1e6),b=Math.round(p[0]*1e6);
+              need(s.length()==0||a!=lat||b!=lon,"DUPLICATE_ROUNDED_POINT");
+              enc(s,a-lat);enc(s,b-lon);lat=a;lon=b;
+            }need(s.length()<=524288,"SHAPE_LIMIT");return s.toString();
+          }
+          static void enc(StringBuilder s,long d){
+            long x=(d<<1)^(d>>63);
+            while(x>=32){s.append((char)(((x&31)|32)+63));x>>>=5;}
+            s.append((char)(x+63));
+          }
+          static final class Candidate {
+            final long metres,seconds,delay;final String shape,packet;final int moves,progress;
+            Candidate(long m,long s,long d,String sh,String p,int g,int n){metres=m;seconds=s;delay=d;shape=sh;packet=p;moves=g;progress=n;}
+          }
+          static List<Candidate> decode(JSONObject doc,double a,double b,double c,double d)throws Exception{
+            JSONArray routes=doc.getJSONArray("routes");need(routes.length()>=1&&routes.length()<=3,"ROUTE_COUNT");
+            List<Candidate> out=new ArrayList<>();Set<String> seen=new HashSet<>();
+            for(int j=0;j<routes.length();j++){
+              try{Candidate x=read(routes.getJSONObject(j),a,b,c,d);if(seen.add(x.shape))out.add(x);}
+              catch(Exception bad){if(Thread.currentThread().isInterrupted())throw new InterruptedException();}
+            }
+            need(!out.isEmpty(),"NO_SAFE_ONLINE_CANDIDATE");
+            // Existing ordinary route colors have two distinct slots. No paid/motorway certification is fabricated.
+            out.sort(Comparator.comparingLong(x->x.seconds));return Collections.unmodifiableList(out.subList(0,Math.min(2,out.size())));
+          }
+          static Candidate read(JSONObject r,double a,double b,double c,double d)throws Exception{
+            JSONObject sum=r.getJSONObject("summary");double length=n(sum,"lengthInMeters"),time=n(sum,"travelDurationInSeconds"),delay=n(sum,"trafficDelayDurationInSeconds"),traffic=n(sum,"trafficLengthInMeters");
+            need(length>0&&length<5000000&&time>0&&time<604800&&delay<=time&&traffic<=length+1,"SUMMARY");
+            JSONArray legs=r.getJSONArray("legs");need(legs.length()==1,"LEG_COUNT");
+            JSONObject path=legs.getJSONObject(0).getJSONObject("path");need("LineString".equals(path.getString("type")),"PATH_TYPE");
+            JSONArray coords=path.getJSONArray("coordinates");int size=coords.length();need(size>=2&&size<=65536,"POINT_COUNT");
+            double[][] pts=new double[size][];double[] dist=new double[size],seconds=new double[size],providerDistance=new double[size];
+            for(int i=0;i<size;i++){pts[i]=coordinate(coords.getJSONArray(i));if(i>0){double span=metric(pts[i-1],pts[i]);need(span>0&&span<20000,"SEGMENT");dist[i]=dist[i-1]+span;}}
+            need(metric(pts[0],new double[]{b,a})<=100&&metric(pts[size-1],new double[]{d,c})<=100,"ENDPOINT");
+            need(Math.abs(dist[size-1]-length)<=Math.max(10,length*.02),"GEOMETRY_LENGTH");
+            JSONObject sec=r.getJSONObject("sections");
+            Iterator<String> keys=sec.keys();while(keys.hasNext()){JSONArray arr=sec.getJSONArray(keys.next());for(int i=0;i<arr.length();i++){JSONObject x=arr.getJSONObject(i);need(idx(x,"startPathIndex",size-1)<=idx(x,"endPathIndex",size-1),"SECTION_RANGE");}}
+            // Exact official free expressway/paid fares remain in the separate existing offline engine.
+            for(String k:new String[]{"toll","motorway","ferry","unpaved","carTrain","pedestrian"})need(count(sec,k)==0,"UNVERIFIED_FARE_OR_AVOIDANCE");
+            JSONArray modes=sec.getJSONArray("travelMode");int cursor=0;need(modes.length()>0,"TRAVEL_MODE");
+            for(int i=0;i<modes.length();i++){JSONObject x=modes.getJSONObject(i);need(idx(x,"startPathIndex",size-1)==cursor&&"car".equals(x.getString("travelMode")),"TRAVEL_MODE");cursor=idx(x,"endPathIndex",size-1);}
+            need(cursor==size-1,"TRAVEL_MODE_COVERAGE");JSONArray tr=sec.optJSONArray("traffic");
+            if(tr!=null)for(int i=0;i<tr.length();i++){JSONObject z=tr.getJSONObject(i);need(!"roadClosed".equals(z.optString("iconCategory"))&&!"undefined".equals(z.optString("delayMagnitude")),"CLOSED");}
+            JSONArray progress=r.getJSONArray("progressPoints");need(progress.length()>=2&&progress.length()<=size,"PROGRESS_COUNT");
+            int prev=-1;double lastS=0,lastD=0;
+            for(int i=0;i<progress.length();i++){
+              JSONObject x=progress.getJSONObject(i);int ix=idx(x,"pathIndex",size-1);double t=n(x,"travelDurationInSeconds"),m=n(x,"distanceInMeters");
+              need(ix>prev&&t>=lastS&&m>=lastD,"PROGRESS_ORDER");
+              if(i==0)need(ix==0&&t==0&&m==0,"PROGRESS_START");
+              else {double span=dist[ix]-dist[prev];need(span>0,"PROGRESS_SPAN");for(int k=prev+1;k<=ix;k++){double w=(dist[k]-dist[prev])/span;seconds[k]=lastS+(t-lastS)*w;providerDistance[k]=lastD+(m-lastD)*w;}}
+              prev=ix;lastS=t;lastD=m;
+            }
+            need(prev==size-1&&Math.abs(lastS-time)<=1&&Math.abs(lastD-length)<=1,"PROGRESS_END");seconds[size-1]=time;
+            JSONArray instructions=r.getJSONArray("instructions");need(instructions.length()>=2&&instructions.length()<=4096,"GUIDANCE_COUNT");
+            int[] index=new int[instructions.length()],types=new int[index.length];long[] ms=new long[index.length];String[] names=new String[index.length];
+            int start=0;double lastOffset=-1;
+            for(int i=0;i<index.length;i++){
+              JSONObject x=instructions.getJSONObject(i);types[i]=type(x.getString("maneuver"));double off=n(x,"routeOffsetInMeters");need(off>=lastOffset&&off<=length+2,"GUIDANCE_ORDER");lastOffset=off;
+              double[] p=point(x.getJSONObject("maneuverPoint"));JSONArray rp=x.getJSONArray("routePath");need(rp.length()>=1,"GUIDANCE_PATH");
+              // Require a unique representative point in the very same routing response; no external road matching.
+              int found=-1;double best=Double.POSITIVE_INFINITY;int possible=0;
+              for(int k=start;k<size;k++){double offError=Math.abs(providerDistance[k]-off);if(offError>5)continue;double e=metric(pts[k],p);if(e<=2){possible++;if(e<best){best=e;found=k;}}}
+              need(found>=0&&possible==1,"MANEUVER_POINT_UNCONFIRMED");
+              // Match the representative point to its standard maneuver timing entry when present.
+              double ptime=-1;
+              for(int k=0;k<rp.length();k++){JSONObject q=rp.getJSONObject(k);double[] cp=point(q.getJSONObject("point"));double t=n(q,"travelTimeFromRouteStartInSeconds"),m=n(q,"distanceFromRouteStartInMeters");need(t<=time+2&&m<=length+2,"GUIDANCE_RANGE");if(metric(cp,p)<=2&&Math.abs(m-off)<=5){need(ptime<0||Math.abs(ptime-t)<=1,"AMBIGUOUS_GUIDANCE_TIME");ptime=t;}}
+              need(ptime>=0&&Math.abs(ptime-seconds[found])<=4,"GUIDANCE_TIME_UNCONFIRMED");
+              if(i==0)need(found==0&&types[i]==1,"DEPART");
+              else need(found>index[i-1]&&types[i]!=1,"MANEUVER_INDEX");
+              if(i==index.length-1)need(found==size-1&&types[i]>=4&&types[i]<=6,"ARRIVE");else need(types[i]<4||types[i]>6,"EARLY_ARRIVE");
+              index[i]=found;ms[i]=i==index.length-1?Math.round(time*1000):Math.round(ptime*1000);start=found+1;
+              JSONObject next=x.optJSONObject("nextRoadInformation");String name="";
+              if(next!=null){JSONObject street=next.optJSONObject("streetName");if(street!=null)name=street.optString("text","");}
+              name=name.replaceAll("\\p{Cntrl}"," ");if(name.getBytes(StandardCharsets.UTF_8).length>1024)name="";names[i]=name;
+            }
+            need(ms[0]==0,"DEPART_TIME");
+            String shape=encode(pts);long metres=Math.round(length),secs=Math.round(time);StringBuilder frame=new StringBuilder(shape).append('\n').append(metres).append(' ').append(Math.round(time*1000)).append(" 0\n");
+            for(int i=0;i<index.length;i++){
+              int end=i+1==index.length?index[i]:index[i+1];long duration=i+1==index.length?0:ms[i+1]-ms[i];
+              need(i+1==index.length||duration>0,"MANEUVER_DURATION");
+              frame.append(index[i]).append(' ').append(end).append(' ').append(types[i]).append(' ').append(duration).append(' ').append(names[i]).append('\n');
+            }
+            need(frame.toString().getBytes(StandardCharsets.UTF_8).length<=1048576,"PACKET_LIMIT");
+            return new Candidate(metres,secs,Math.round(delay),shape,frame.toString(),index.length,progress.length());
+          }
+        }
+        JAVA_SOURCE
+        cat > src/app/organicmaps/Cb6Direct122Host.java <<'JAVA_SOURCE'
+        package app.organicmaps;
+        import org.json.*;
+        import java.nio.charset.StandardCharsets;
+        import java.util.*;
+        final class Cb6Direct122Host {
+         public static void main(String[] args)throws Exception{
+          JSONObject doc=new JSONObject(new String(System.in.readAllBytes(),StandardCharsets.UTF_8));
+          JSONArray rs=doc.getJSONArray("routes");int pass=0;
+          for(int i=0;i<rs.length();i++)try{
+            Cb6Direct122.Candidate x=Cb6Direct122.read(rs.getJSONObject(i),43.0670,141.3500,43.1035,141.3288);
+            pass++;System.out.println("CB6_DIRECT122_CANDIDATE index="+i+" metres="+x.metres+" seconds="+x.seconds+" delay_seconds="+x.delay+" instructions="+x.moves+" progress="+x.progress);
+          }catch(Cb6Direct122.Invalid ex){System.out.println("CB6_DIRECT122_REJECT index="+i+" reason="+ex.getMessage());}
+           catch(Exception ex){System.out.println("CB6_DIRECT122_REJECT index="+i+" error_type="+ex.getClass().getSimpleName());}
+          if(pass==0)System.exit(1);
+          System.out.println("CB6_DIRECT122_ADAPTER_PASS candidates="+pass);
+         }
+        }
+        JAVA_SOURCE
+        curl --fail --silent --show-error --location --max-time 30 'https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar' -o org-json.jar
+        curl --fail --silent --show-error --location --max-time 30 'https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar.sha1' -o org-json.sha1
+        test "$(wc -c < org-json.sha1)" -le 128
+        printf '%s  org-json.jar
+        ' "$(tr -d '\r\n ' < org-json.sha1)" | sha1sum -c -
+        javac -encoding UTF-8 -cp org-json.jar -d classes src/app/organicmaps/*.java
+        echo CB6_DIRECT122_JAVA_COMPILE_PASS
+        python3 - <<'PYPROBE'
+        import os,json,urllib.request,urllib.error,math,collections,subprocess
+        from pathlib import Path
+        p=Path("step122-report.json")
+        report={"step":122,"scope":"direct TomTom route, alternatives, live ETA and coded guidance; no local route reconstruction or graph","attempts":0,"raw_response_saved":False,"apk_build":False,"graph_access":False,"no_retry":True}
+        class Stop(Exception):pass
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self,*args,**kwargs):return None
+        def require(ok,reason):
+            if not ok:raise Stop(reason)
+        def n(x):
+            require(isinstance(x,(int,float)) and not isinstance(x,bool) and math.isfinite(x) and x>=0,"NUMBER");return x
+        def distance(a,b):
+            return 111195*math.hypot(a[1]-b[1],(a[0]-b[0])*math.cos(math.radians((a[1]+b[1])/2)))
+        def read_point(x):
+            if "coordinates" in x:
+                require(x.get("type")=="Point" and len(x["coordinates"])==2,"BAD_POINT")
+                return tuple(x["coordinates"])
+            return (x["longitude"],x["latitude"])
+        def validate(r):
+            s=r["summary"];secs=n(s["travelDurationInSeconds"]);metres=n(s["lengthInMeters"]);delay=n(s["trafficDelayDurationInSeconds"]);traffic=n(s["trafficLengthInMeters"])
+            require(0<secs<604800 and 0<metres<5000000 and delay<=secs and traffic<=metres+1,"SUMMARY")
+            require(len(r["legs"])==1,"LEGS");g=r["legs"][0]["path"];pts=g["coordinates"];require(g["type"]=="LineString" and 2<=len(pts)<=100000,"PATH")
+            require(all(len(x)==2 and all(isinstance(y,(int,float)) and math.isfinite(y) for y in x) and abs(x[0])<=180 and abs(x[1])<=90 for x in pts),"COORDS")
+            end=len(pts)-1;ps=[(x["pathIndex"],n(x["distanceInMeters"]),n(x["travelDurationInSeconds"])) for x in r["progressPoints"]]
+            require(len(ps)>=2 and ps[0]==(0,0,0) and ps[-1][0]==end and abs(ps[-1][1]-metres)<=1 and abs(ps[-1][2]-secs)<=1 and all(a[0]<b[0] and a[1]<=b[1] and a[2]<=b[2] for a,b in zip(ps,ps[1:])),"PROGRESS")
+            sec=r["sections"];require(isinstance(sec,dict),"SECTIONS")
+            for k,rows in sec.items():
+                require(isinstance(rows,list) and all(0<=x["startPathIndex"]<=x["endPathIndex"]<=end for x in rows),"SECTION_RANGE")
+            modes=sec["travelMode"];require(bool(modes) and modes[0]["startPathIndex"]==0 and modes[-1]["endPathIndex"]==end and all(x["travelMode"]=="car" for x in modes) and all(b["startPathIndex"]==a["endPathIndex"] for a,b in zip(modes,modes[1:])),"TRAVEL_MODE")
+            forbidden={k:len(sec.get(k,[])) for k in ("toll","ferry","unpaved","carTrain","pedestrian")}
+            closure=sum(x.get("iconCategory")=="roadClosed" or x.get("delayMagnitude")=="undefined" for x in sec.get("traffic",[]))
+            ins=r["instructions"];require(2<=len(ins)<=20000,"GUIDANCE_COUNT")
+            kinds=collections.Counter();prior=-1;indices=[];prior_time=-1;max_offset=0;route_path_count=0
+            for i in ins:
+                typ=i["maneuver"];require(isinstance(typ,str) and typ.isalnum() and len(typ)<80,"MANEUVER_CODE");kinds[typ]+=1
+                off=n(i["routeOffsetInMeters"]);require(prior<=off<=metres+2,"MANEUVER_OFFSET_ORDER");prior=off
+                mp=i["maneuverPoint"];point=read_point(mp)
+                rp=i["routePath"];require(len(rp)>0,"MANEUVER_PATH")
+                previous=(-1,-1)
+                for x in rp:
+                    pos=x["point"];q=read_point(pos);dist=n(x["distanceFromRouteStartInMeters"]);t=n(x["travelTimeFromRouteStartInSeconds"])
+                    require(previous[0]<=dist<=metres+2 and previous[1]<=t<=secs+2,"GUIDANCE_TIME_RANGE");previous=(dist,t)
+                first=rp[0];time=n(first["travelTimeFromRouteStartInSeconds"]);require(time>=prior_time,"GUIDANCE_TIME_ORDER");prior_time=time
+                # Same-provider geometry only: measure maneuver-point association, no road-ID or graph match.
+                near=min(range(max(0,indices[-1] if indices else 0),len(pts)),key=lambda j:distance(point,pts[j]))
+                err=distance(point,pts[near]);max_offset=max(max_offset,err);indices.append(near);route_path_count+=len(rp)
+            return {"seconds":secs,"metres":metres,"delay_seconds":delay,"traffic_length_m":traffic,"geometry_points":len(pts),"progress_points":len(ps),"section_types":sorted(sec),"forbidden_sections":forbidden,"motorway_sections":len(sec.get("motorway",[])),"closures":closure,"guidance_count":len(ins),"maneuvers":dict(kinds),"first_maneuver":ins[0]["maneuver"],"last_maneuver":ins[-1]["maneuver"],"guidance_path_points":route_path_count,"max_same_response_maneuver_offset_m":round(max_offset,3),"unique_maneuver_indices":len(set(indices)),"safe_provider_avoidance":not any(forbidden.values()) and not closure}
+        try:
+            secret=os.environ.get("TOMTOM_API_KEY","");require(bool(secret),"NO_KEY")
+            # Fixed public urban test locations, not user coordinates.
+            def point(lon,lat):return {"type":"Point","coordinates":[lon,lat]}
+            q={"routePlanningLocations":{"origin":point(141.3500,43.0670),"destination":point(141.3288,43.1035)},"traffic":"live","departureDateTime":"now","routeType":"fast","travelMode":"car","avoids":["tollRoads","ferries","unpavedRoads"],"maxPathAlternativeRoutes":2,"guidance":"instructions","instructionPhonetics":"ipa"}
+            req=urllib.request.Request("https://api.tomtom.com/maps/orbis/routing/routes/calculate",data=json.dumps(q,separators=(",",":")).encode(),headers={"Content-Type":"application/json","Accept":"application/json","TomTom-Api-Key":secret,"TomTom-Api-Version":"3","Attributes":"routes(summary,legs(summary,path),progressPoints,sections,instructions(*,routePath,maneuverPoint,maneuver,routeOffsetInMeters))","Accept-Language":"en-GB","Cache-Control":"no-store"},method="POST")
+            report["attempts"]=1
+            try:
+                with urllib.request.build_opener(NoRedirect()).open(req,timeout=30) as res:
+                    report["http"]=res.status;buf=res.read(8*1024*1024+1)
+            except urllib.error.HTTPError as e:
+                report["http"]=e.code;raise Stop("HTTP_REJECTED") from None
+            except (urllib.error.URLError,TimeoutError):raise Stop("CONNECTION_FAILED") from None
+            require(len(buf)<=8*1024*1024,"BODY_LIMIT")
+            data=json.loads(buf)
+            adapter=subprocess.run(["java","-cp","classes:org-json.jar","app.organicmaps.Cb6Direct122Host"],input=buf,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=20)
+            del buf
+            lines=adapter.stdout.decode("utf-8",errors="replace").splitlines()
+            # Host emits fixed schema and numeric evidence only.
+            report["adapter_result"]=adapter.returncode
+            report["adapter_evidence"]=[x for x in lines if x.startswith(("CB6_DIRECT122_CANDIDATE ","CB6_DIRECT122_REJECT ","CB6_DIRECT122_ADAPTER_PASS "))][:10]
+            rs=data["routes"];require(1<=len(rs)<=3,"ROUTE_COUNT")
+            report["routes"]=[]
+            for r in rs:
+                try:report["routes"].append(validate(r))
+                except Stop as e:report["routes"].append({"rejected":str(e)})
+                except KeyError as e:
+                    # Report only schema key names known from the published specification.
+                    known={"summary","legs","path","coordinates","progressPoints","sections","travelMode","pathIndex","distanceInMeters","travelDurationInSeconds","trafficDelayDurationInSeconds","trafficLengthInMeters","lengthInMeters","startPathIndex","endPathIndex","instructions","maneuver","routeOffsetInMeters","maneuverPoint","longitude","latitude","routePath","point","distanceFromRouteStartInMeters","travelTimeFromRouteStartInSeconds","type"}
+                    details={"rejected_type":"KeyError","missing":e.args[0] if e.args and e.args[0] in known else "other"}
+                    if isinstance(r,dict):
+                        details["known_route_fields"]=sorted(known.intersection(r))
+                        if isinstance(r.get("instructions"),list) and r["instructions"] and isinstance(r["instructions"][0],dict):
+                            details["first_instruction_keys"]=sorted(known.intersection(r["instructions"][0]))
+                            details["instruction_contains_route_path"]=sum("routePath" in i for i in r["instructions"] if isinstance(i,dict))
+                    report["routes"].append(details)
+                except Exception as e:report["routes"].append({"rejected_type":type(e).__name__})
+            require(any(r.get("safe_provider_avoidance") for r in report["routes"]),"NO_ACCEPTED_DIRECT_ROUTE")
+            require(report["adapter_result"]==0,"DIRECT_ADAPTER_NOT_ACCEPTED")
+            report["status"]="DIRECT_ROUTE_GUIDANCE_CONTRACT_PASS"
+        except Stop as e:report["status"]=str(e)
+        except Exception as e:report["status"]="RESPONSE_INVALID_"+type(e).__name__
+        finally:
+            p.write_text(json.dumps(report,indent=2)+"\n")
+            print("CB6_STEP122_DIRECT_REPORT "+json.dumps(report,separators=(",",":")))
+        if report["status"]!="DIRECT_ROUTE_GUIDANCE_CONTRACT_PASS":raise SystemExit(1)
+        PYPROBE
+    - name: Store aggregate evidence only
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: cb6-step122-direct-adapter-report
+        path: step122-report.json
+        retention-days: 7
+        if-no-files-found: warn
