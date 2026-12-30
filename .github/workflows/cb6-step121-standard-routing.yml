@@ -1,0 +1,169 @@
+name: CB6 Step121 standard routing compatibility (one request, no build)
+'on':
+  push:
+    branches:
+    - cb6-step121-standard-routing-isolated-20261230
+    paths:
+    - .github/workflows/cb6-step121-standard-routing.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    if: github.event.repository.private == false && github.run_attempt == 1 && github.ref == 'refs/heads/cb6-step121-standard-routing-isolated-20261230'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+    - name: Restore fixed native graph (no new map data)
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        umask 077
+        mkdir -p work
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip" > work/runtime-artifact.zip
+        echo 'e87d228187a266714bbc88f97a0ed0e5e8b4ef560ad122ce51adb4d94fefbfad  work/runtime-artifact.zip' | sha256sum -c -
+        python3 - <<'PYGRAPH'
+        from pathlib import Path
+        from zipfile import ZipFile
+        import hashlib,json
+        p=Path('work'); sha=lambda f:hashlib.sha256(f.read_bytes()).hexdigest()
+        with ZipFile(p/'runtime-artifact.zip') as z:(p/'runtime.zip').write_bytes(z.read('runtime.zip'))
+        assert sha(p/'runtime.zip')=='22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05'
+        with ZipFile(p/'runtime.zip') as z:z.extractall(p/'graph')
+        g=p/'graph'/'cb6-vh-50466133612'
+        assert sha(g/'SHA256SUMS')=='536f103d442544ecc46e9888130446689c019adf075ddad9ae106d07c144f66f'
+        assert (g/'graph.id').read_text().strip()=='50466133612'
+        c=json.loads((g/'config.template.json').read_text().replace('__CB6_PRIVATE__','/graph'))
+        c['mjolnir'].update(tile_dir='/graph/tiles',concurrency=1)
+        c['mjolnir'].pop('tile_extract',None);c['mjolnir'].pop('traffic_extract',None)
+        (p/'native.json').write_text(json.dumps(c))
+        PYGRAPH
+        (cd work/graph/cb6-vh-50466133612; sha256sum -c SHA256SUMS >/dev/null)
+        image='ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43'
+        docker pull "$image"
+        docker run -d --name cb6-121-native --network=none --user "$(id -u):$(id -g)" -v "$(realpath work/graph/cb6-vh-50466133612):/graph:ro" -v "$(realpath work):/work" --entrypoint sleep "$image" infinity >/dev/null
+    - name: Single standard routing request and strict native association
+      env:
+        TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+      run: |
+        set -euo pipefail
+        umask 077
+        trap 'docker rm -f cb6-121-native >/dev/null 2>&1 || true' EXIT
+        python3 - <<'PYPROBE'
+        """One standard Routing API request. No response bodies, credentials, routes or edge IDs are published."""
+        import json, math, os, subprocess, urllib.request, urllib.error, sys
+        from pathlib import Path
+        P=Path('work'); report={'step':121,'method':'TOMTOM_ORBIS_V3_REFERENCE_ROUTE_REASSESSMENT','native_graph':'50466133612','native_graph_view':'original_not_corrected_product','native_graph_reused':True,'provider_attempts':0,'provider_max_attempts':1,'active_changed':False,'apk_rebuilt':False,'osm_downloaded':False,'raw_provider_data_persisted':False,'scope':'new public long-distance OD; exact local directed edge comparison; not product or formal-fare verification'}
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self,*args,**kwargs):return None
+        class Stop(Exception):pass
+        def native(action,req):
+            p=subprocess.run(['docker','exec','cb6-121-native','valhalla_service','/work/native.json',action,json.dumps(req,separators=(',',':'))],capture_output=True,text=True,timeout=100)
+            if p.returncode or 'Invalid filter attribute' in p.stderr:raise Stop('NATIVE_REQUEST_REJECTED')
+            for row in [p.stdout]+p.stdout.splitlines()[::-1]:
+                try:d=json.loads(row)
+                except (ValueError,TypeError):continue
+                if not isinstance(d,dict) or 'error' in d:raise Stop('NATIVE_RESPONSE_REJECTED')
+                return d
+            raise Stop('NATIVE_RESPONSE_NOT_JSON')
+        def decode(s):
+            out=[];lat=lon=0;i=0
+            def value():
+                nonlocal i
+                n=shift=0
+                while i<len(s) and shift<=30:
+                    c=ord(s[i])-63;i+=1
+                    if c<0 or c>63:break
+                    n|=(c&31)<<shift
+                    if not c&32:return (n>>1)^-(n&1)
+                    shift+=5
+                raise Stop('POLYLINE_INVALID')
+            while i<len(s):
+                lat+=value();lon+=value()
+                if abs(lat)>90000000 or abs(lon)>180000000 or len(out)>=100000:raise Stop('POLYLINE_BOUND')
+                out.append([lon/1e6,lat/1e6])
+            if len(out)<2:raise Stop('POLYLINE_TOO_SHORT')
+            return out
+        def encode(coords):
+            values=[];lat=lon=0
+            for a,b in coords:
+                if not (math.isfinite(a) and math.isfinite(b) and abs(a)<=180 and abs(b)<=90):raise Stop('GEOMETRY_INVALID')
+                la,lo=round(b*1e6),round(a*1e6)
+                for d in (la-lat,lo-lon):
+                    n=(d<<1)^(-1 if d<0 else 0)
+                    while n>=32:values.append(chr(((n&31)|32)+63));n>>=5
+                    values.append(chr(n+63))
+                lat,lon=la,lo
+            return ''.join(values)
+        def directed(poly):
+            x=native('trace_attributes',{'costing':'auto','units':'kilometers','shape_match':'edge_walk','encoded_polyline':poly,'filters':{'action':'include','attributes':['edge.id','edge.length','edge.toll']}})
+            if x.get('alternate_paths') or not x.get('edges'):raise Stop('NATIVE_DIRECTED_PATH_UNCONFIRMED')
+            edges=x['edges'];ids=[int(e['id']) for e in edges];assert ids and all(0<=i<1<<46 for i in ids)
+            return ids,sum(bool(e.get('toll',False)) for e in edges)
+        def numeric(x):
+            if isinstance(x,bool) or not isinstance(x,(int,float)) or not math.isfinite(x) or x<0:raise Stop('INVALID_NUMERIC_FIELD')
+            return x
+        def path(r):
+            legs=r['legs'];assert len(legs)==1
+            geom=legs[0]['path'];assert geom['type']=='LineString';pts=geom['coordinates'];assert 2<=len(pts)<=100000 and all(isinstance(p,list) and len(p)==2 for p in pts)
+            return pts
+        def metric(a,b):
+            return 111195*math.hypot(a[1]-b[1],(a[0]-b[0])*math.cos(math.radians((a[1]+b[1])/2)))
+        def progress_ok(r,pts,total):
+            ps=r.get('progressPoints',[])
+            if len(ps)<2:return False
+            try:
+                pairs=[(i['pathIndex'],numeric(i['travelDurationInSeconds']),numeric(i['distanceInMeters'])) for i in ps]
+                return pairs[0]==(0,0,0) and pairs[-1][0]==len(pts)-1 and abs(pairs[-1][1]-total)<=1 and all(b[0]>a[0] and b[1]>=a[1] and b[2]>=a[2] for a,b in zip(pairs,pairs[1:]))
+            except (Stop,KeyError,TypeError):return False
+        try:
+            # Deliberately public test points (central Sapporo / central Asahikawa), not a user trip.
+            loc=[{'lat':43.0670,'lon':141.3500},{'lat':43.7590,'lon':142.3590}]
+            static=native('route',{'locations':loc,'costing':'auto','units':'kilometers','shape_format':'polyline6','costing_options':{'auto':{'exclude_tolls':True,'use_tolls':0.0,'exclude_highways':False,'use_ferry':0.0}}})['trip']
+            assert len(static['legs'])==1
+            shp=static['legs'][0]['shape'];coords=decode(shp);original_ids,tolls=directed(shp)
+            report['native_route']={'distance_km':numeric(static['summary']['length']),'seconds':numeric(static['summary'].get('time_unweighted',static['summary']['time'])),'directed_edges':len(original_ids),'native_toll_flags':tolls}
+            # Never use an unaudited paid route as a toll-free reference.
+            if tolls:raise Stop('BASE_NATIVE_TOLL_FLAGS_PRESENT')
+            secret=os.environ.get('TOMTOM_API_KEY','')
+            if not secret:raise Stop('ROUTING_KEY_NOT_AVAILABLE')
+            body={'routePlanningLocations':{'origin':{'type':'Point','coordinates':coords[0]},'destination':{'type':'Point','coordinates':coords[-1]}},'path':{'type':'LineString','coordinates':coords},'traffic':'live','departureDateTime':'now','routeType':'fast','avoids':['tollRoads','ferries','unpavedRoads'],'maxPathAlternativeRoutes':2}
+            req=urllib.request.Request('https://api.tomtom.com/maps/orbis/routing/routes/calculate',data=json.dumps(body,separators=(',',':')).encode(),headers={'Content-Type':'application/json','Accept':'application/json','TomTom-Api-Key':secret,'TomTom-Api-Version':'3','Attributes':'routes(summary,legs(summary,path),progressPoints,sections)','Cache-Control':'no-store'},method='POST')
+            report['provider_attempts']=1
+            try:
+                with urllib.request.build_opener(NoRedirect()).open(req,timeout=35) as response:
+                    report['provider_http']=response.status;buf=response.read(8*1024*1024+1)
+            except urllib.error.HTTPError as e:
+                report['provider_http']=e.code;raise Stop('PROVIDER_HTTP_REJECTED_NO_RETRY') from None
+            except (urllib.error.URLError,TimeoutError):raise Stop('PROVIDER_CONNECTION_FAILED_NO_RETRY') from None
+            if len(buf)>8*1024*1024:raise Stop('PROVIDER_BODY_LIMIT')
+            result=json.loads(buf);del buf
+            rr=result['routes'];assert 1<=len(rr)<=3;report['provider_routes']=[]
+            for i,r in enumerate(rr):
+                s=r['summary'];pts=path(r);secs=numeric(s['travelDurationInSeconds']);metres=numeric(s['lengthInMeters']);delay=numeric(s['trafficDelayDurationInSeconds']);traffic_len=numeric(s['trafficLengthInMeters']);assert secs>0 and metres>0 and delay<=secs and traffic_len<=metres+1
+                e={'index':i,'reference':i==0,'seconds':secs,'distance_m':metres,'traffic_delay_seconds':delay,'traffic_length_m':traffic_len,'progress_points_valid':progress_ok(r,pts,secs),'endpoint_max_offset_m':round(max(metric(coords[0],pts[0]),metric(coords[-1],pts[-1])),2)}
+                sections=r.get('sections',{});e['toll_sections']=len(sections.get('toll',[]));e['closure_sections']=sum(x.get('iconCategory')=='roadClosed' for x in sections.get('traffic',[]));e['local_exact_edge_walk']=False
+                try:
+                    ids,toll=directed(encode(pts));e.update({'local_exact_edge_walk':True,'local_directed_edges':len(ids),'same_ordered_directed_edges':ids==original_ids,'local_toll_flags':toll})
+                except (Stop,KeyError,AssertionError,ValueError,subprocess.TimeoutExpired):e['local_directed_path']='UNCONFIRMED'
+                # Road geometry and timing are not interchangeable without exact directed path confirmation.
+                e['reference_eta_eligible_for_further_product_validation']=bool(i==0 and e.get('same_ordered_directed_edges') and e['endpoint_max_offset_m']<=15 and abs(metres-report['native_route']['distance_km']*1000)<=max(50,metres*.03) and not e['toll_sections'] and not e.get('local_toll_flags',1) and not e['closure_sections'] and e['progress_points_valid'])
+                report['provider_routes'].append(e)
+            report['status']='STANDARD_ROUTING_RESPONSE_VERIFIED';report['product_integration_ready']=False
+            report['next']='verify paid/free native policy, geometry and per-guidance time consistency before product integration'
+        except Stop as e:report['status']=str(e)
+        except Exception as e:report['status']='PROBE_FAILED_'+type(e).__name__
+        finally:
+            # No raw provider response, API key, actual geometry or edge IDs saved or emitted.
+            (P/'step121-standard-report.json').write_text(json.dumps(report,indent=2)+'\n');print('CB6_STEP121_REPORT '+json.dumps(report,separators=(',',':')))
+        if report['status']!='STANDARD_ROUTING_RESPONSE_VERIFIED':sys.exit(1)
+        PYPROBE
+    - name: Save aggregate evidence only
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: cb6-step121-standard-routing-report
+        path: work/step121-standard-report.json
+        if-no-files-found: warn
+        retention-days: 7
