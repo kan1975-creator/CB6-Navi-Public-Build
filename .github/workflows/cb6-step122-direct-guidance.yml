@@ -1,0 +1,102 @@
+name: CB6 Step122 direct routing and guidance (single free request; no APK)
+'on':
+  push:
+    branches:
+    - cb6-step122-hybrid-isolated-20261230
+    paths:
+    - .github/workflows/cb6-step122-direct-guidance.yml
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.run_attempt == 1 && github.ref == 'refs/heads/cb6-step122-hybrid-isolated-20261230'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 3
+    steps:
+    - name: Single direct standard route request
+      env:
+        TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+      run: |
+        set -euo pipefail
+        umask 077
+        python3 - <<'PYPROBE'
+        import os,json,urllib.request,urllib.error,math,collections
+        from pathlib import Path
+        p=Path("step122-report.json")
+        report={"step":122,"scope":"direct TomTom route, alternatives, live ETA and coded guidance; no local route reconstruction or graph","attempts":0,"raw_response_saved":False,"apk_build":False,"graph_access":False,"no_retry":True}
+        class Stop(Exception):pass
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self,*args,**kwargs):return None
+        def require(ok,reason):
+            if not ok:raise Stop(reason)
+        def n(x):
+            require(isinstance(x,(int,float)) and not isinstance(x,bool) and math.isfinite(x) and x>=0,"NUMBER");return x
+        def distance(a,b):
+            return 111195*math.hypot(a[1]-b[1],(a[0]-b[0])*math.cos(math.radians((a[1]+b[1])/2)))
+        def validate(r):
+            s=r["summary"];secs=n(s["travelDurationInSeconds"]);metres=n(s["lengthInMeters"]);delay=n(s["trafficDelayDurationInSeconds"]);traffic=n(s["trafficLengthInMeters"])
+            require(0<secs<604800 and 0<metres<5000000 and delay<=secs and traffic<=metres+1,"SUMMARY")
+            require(len(r["legs"])==1,"LEGS");g=r["legs"][0]["path"];pts=g["coordinates"];require(g["type"]=="LineString" and 2<=len(pts)<=100000,"PATH")
+            require(all(len(x)==2 and all(isinstance(y,(int,float)) and math.isfinite(y) for y in x) and abs(x[0])<=180 and abs(x[1])<=90 for x in pts),"COORDS")
+            end=len(pts)-1;ps=[(x["pathIndex"],n(x["distanceInMeters"]),n(x["travelDurationInSeconds"])) for x in r["progressPoints"]]
+            require(len(ps)>=2 and ps[0]==(0,0,0) and ps[-1][0]==end and abs(ps[-1][1]-metres)<=1 and abs(ps[-1][2]-secs)<=1 and all(a[0]<b[0] and a[1]<=b[1] and a[2]<=b[2] for a,b in zip(ps,ps[1:])),"PROGRESS")
+            sec=r["sections"];require(isinstance(sec,dict),"SECTIONS")
+            for k,rows in sec.items():
+                require(isinstance(rows,list) and all(0<=x["startPathIndex"]<=x["endPathIndex"]<=end for x in rows),"SECTION_RANGE")
+            modes=sec["travelMode"];require(bool(modes) and modes[0]["startPathIndex"]==0 and modes[-1]["endPathIndex"]==end and all(x["travelMode"]=="car" for x in modes) and all(b["startPathIndex"]==a["endPathIndex"] for a,b in zip(modes,modes[1:])),"TRAVEL_MODE")
+            forbidden={k:len(sec.get(k,[])) for k in ("toll","ferry","unpaved","carTrain","pedestrian")}
+            closure=sum(x.get("iconCategory")=="roadClosed" or x.get("delayMagnitude")=="undefined" for x in sec.get("traffic",[]))
+            ins=r["instructions"];require(2<=len(ins)<=20000,"GUIDANCE_COUNT")
+            kinds=collections.Counter();prior=-1;indices=[];prior_time=-1;max_offset=0;route_path_count=0
+            for i in ins:
+                typ=i["maneuver"];require(isinstance(typ,str) and typ.isalnum() and len(typ)<80,"MANEUVER_CODE");kinds[typ]+=1
+                off=n(i["routeOffsetInMeters"]);require(prior<=off<=metres+2,"MANEUVER_OFFSET_ORDER");prior=off
+                mp=i["maneuverPoint"];point=(mp["longitude"],mp["latitude"])
+                rp=i["routePath"];require(len(rp)>0,"MANEUVER_PATH")
+                previous=(-1,-1)
+                for x in rp:
+                    pos=x["point"];q=(pos["longitude"],pos["latitude"]);dist=n(x["distanceFromRouteStartInMeters"]);t=n(x["travelTimeFromRouteStartInSeconds"])
+                    require(previous[0]<=dist<=metres+2 and previous[1]<=t<=secs+2,"GUIDANCE_TIME_RANGE");previous=(dist,t)
+                first=rp[0];time=n(first["travelTimeFromRouteStartInSeconds"]);require(time>=prior_time,"GUIDANCE_TIME_ORDER");prior_time=time
+                # Same-provider geometry only: measure maneuver-point association, no road-ID or graph match.
+                near=min(range(max(0,indices[-1] if indices else 0),len(pts)),key=lambda j:distance(point,pts[j]))
+                err=distance(point,pts[near]);max_offset=max(max_offset,err);indices.append(near);route_path_count+=len(rp)
+            return {"seconds":secs,"metres":metres,"delay_seconds":delay,"traffic_length_m":traffic,"geometry_points":len(pts),"progress_points":len(ps),"section_types":sorted(sec),"forbidden_sections":forbidden,"motorway_sections":len(sec.get("motorway",[])),"closures":closure,"guidance_count":len(ins),"maneuvers":dict(kinds),"first_maneuver":ins[0]["maneuver"],"last_maneuver":ins[-1]["maneuver"],"guidance_path_points":route_path_count,"max_same_response_maneuver_offset_m":round(max_offset,3),"unique_maneuver_indices":len(set(indices)),"safe_provider_avoidance":not any(forbidden.values()) and not closure}
+        try:
+            secret=os.environ.get("TOMTOM_API_KEY","");require(bool(secret),"NO_KEY")
+            # Fixed public urban test locations, not user coordinates.
+            def point(lon,lat):return {"type":"Point","coordinates":[lon,lat]}
+            q={"routePlanningLocations":{"origin":point(141.3500,43.0670),"destination":point(141.3288,43.1035)},"traffic":"live","departureDateTime":"now","routeType":"fast","travelMode":"car","avoids":["tollRoads","ferries","unpavedRoads"],"maxPathAlternativeRoutes":2,"guidance":"instructions","instructionPhonetics":"ipa"}
+            req=urllib.request.Request("https://api.tomtom.com/maps/orbis/routing/routes/calculate",data=json.dumps(q,separators=(",",":")).encode(),headers={"Content-Type":"application/json","Accept":"application/json","TomTom-Api-Key":secret,"TomTom-Api-Version":"3","Attributes":"routes(summary,legs(summary,path),progressPoints,sections,instructions)","Accept-Language":"en-GB","Cache-Control":"no-store"},method="POST")
+            report["attempts"]=1
+            try:
+                with urllib.request.build_opener(NoRedirect()).open(req,timeout=30) as res:
+                    report["http"]=res.status;buf=res.read(8*1024*1024+1)
+            except urllib.error.HTTPError as e:
+                report["http"]=e.code;raise Stop("HTTP_REJECTED") from None
+            except (urllib.error.URLError,TimeoutError):raise Stop("CONNECTION_FAILED") from None
+            require(len(buf)<=8*1024*1024,"BODY_LIMIT")
+            data=json.loads(buf);del buf
+            rs=data["routes"];require(1<=len(rs)<=3,"ROUTE_COUNT")
+            report["routes"]=[]
+            for r in rs:
+                try:report["routes"].append(validate(r))
+                except Stop as e:report["routes"].append({"rejected":str(e)})
+                except Exception as e:report["routes"].append({"rejected_type":type(e).__name__})
+            require(any(r.get("safe_provider_avoidance") for r in report["routes"]),"NO_ACCEPTED_DIRECT_ROUTE")
+            report["status"]="DIRECT_ROUTE_GUIDANCE_CONTRACT_PASS"
+        except Stop as e:report["status"]=str(e)
+        except Exception as e:report["status"]="RESPONSE_INVALID_"+type(e).__name__
+        finally:
+            p.write_text(json.dumps(report,indent=2)+"\n")
+            print("CB6_STEP122_DIRECT_REPORT "+json.dumps(report,separators=(",",":")))
+        if report["status"]!="DIRECT_ROUTE_GUIDANCE_CONTRACT_PASS":raise SystemExit(1)
+        PYPROBE
+    - name: Store aggregate evidence only
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: cb6-step122-direct-guidance-report
+        path: step122-report.json
+        retention-days: 7
+        if-no-files-found: warn
