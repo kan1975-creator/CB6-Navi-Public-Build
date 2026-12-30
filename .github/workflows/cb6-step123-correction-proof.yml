@@ -1,0 +1,286 @@
+name: CB6 Step123 corrected candidate corridor and motorway distance proof
+'on':
+  push:
+    branches:
+    - cb6-step123-route-diversity-isolated-20261231
+    paths:
+    - .github/workflows/cb6-step123-correction-proof.yml
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.run_attempt == 1 && github.ref == 'refs/heads/cb6-step123-route-diversity-isolated-20261231'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+    - name: Validate corrected selector and bounded TomTom corridor search
+      env:
+        TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+      run: "set -euo pipefail\numask 077\nmkdir -p classes src/app/organicmaps\ncat > src/app/organicmaps/Cb6Direct122.java\
+        \ <<'JAVA_SOURCE'\npackage app.organicmaps;\nimport org.json.*;\nimport java.io.*;\nimport java.util.*;\n\
+        import java.nio.charset.StandardCharsets;\n/** Pure standard Orbis response adapter. No graph/road ID, route\
+        \ reconstruction, or traffic.tar. */\nfinal class Cb6Direct122 {\n  enum Profile { TOLL_AVOID, GENERAL_ONLY,\
+        \ PAID_ALLOWED }\n  static final class Invalid extends IOException {Invalid(String reason){super(reason);}}\n\
+        \  static void need(boolean b,String s)throws Invalid{if(!b)throw new Invalid(s);}\n  static double n(JSONObject\
+        \ o,String k)throws Exception{\n    Object x=o.get(k);need(x instanceof Number,\"NUMBER\");double d=((Number)x).doubleValue();\n\
+        \    need(Double.isFinite(d)&&d>=0,\"NUMBER\");return d;\n  }\n  static double number(Object x)throws Exception{need(x\
+        \ instanceof Number,\"NUMBER\");double d=((Number)x).doubleValue();need(Double.isFinite(d),\"NUMBER\");return\
+        \ d;}\n  static int idx(JSONObject o,String k,int max)throws Exception{\n    double v=n(o,k);need(v==Math.rint(v)&&v<=max,\"\
+        PATH_INDEX\");return (int)v;\n  }\n  static double[] coordinate(JSONArray a)throws Exception{\n    need(a.length()==2,\"\
+        COORD_PAIR\");double lon=number(a.get(0)),lat=number(a.get(1));\n    need(lat>=41&&lat<=46&&lon>=139&&lon<=149,\"\
+        OUTSIDE_EXISTING_COVERAGE\");return new double[]{lon,lat};\n  }\n  static double[] point(JSONObject p)throws\
+        \ Exception{\n    if(p.has(\"coordinates\")){need(\"Point\".equals(p.getString(\"type\")),\"POINT_TYPE\"\
+        );return coordinate(p.getJSONArray(\"coordinates\"));}\n    return coordinate(new JSONArray().put(p.get(\"\
+        longitude\")).put(p.get(\"latitude\")));\n  }\n  static double metric(double[] a,double[] b){\n    double\
+        \ lat=Math.toRadians(b[1]-a[1]),lon=Math.toRadians(b[0]-a[0]);\n    double q=Math.sin(lat/2)*Math.sin(lat/2)+Math.cos(Math.toRadians(a[1]))*Math.cos(Math.toRadians(b[1]))*Math.sin(lon/2)*Math.sin(lon/2);\n\
+        \    return 6371000*2*Math.asin(Math.sqrt(Math.min(1,q)));\n  }\n  static int count(JSONObject s,String\
+        \ key)throws Exception{return s.has(key)?s.getJSONArray(key).length():0;}\n  static int type(String code)throws\
+        \ Invalid{\n    switch(code){\n      case \"depart\":return 1;\n      case \"arrive\":case \"arriveAhead\"\
+        :return 4;\n      case \"arriveRight\":return 5;case \"arriveLeft\":return 6;\n      case \"continueStraight\"\
+        :case \"keepCenter\":return 8;\n      case \"turnSlightRight\":case \"keepRight\":return 9;\n      case\
+        \ \"turnRight\":return 10;case \"turnSharpRight\":return 11;\n      case \"turnSharpLeft\":return 14;case\
+        \ \"turnLeft\":return 15;\n      case \"turnSlightLeft\":case \"keepLeft\":return 16;\n      // Online-only\
+        \ explicit exit maneuvers use the standard CoMaps highway-exit directions.\n      case \"exitMotorwayLeft\"\
+        :case \"switchMotorwayLeft\":return 26;\n      case \"exitMotorwayRight\":case \"switchMotorwayRight\":return\
+        \ 27;\n      // Explicit provider maneuvers: same-direction native arrow, exact Japanese/English voice.\n\
+        \      case \"mergeLeftLane\":return 28;\n      case \"mergeRightLane\":return 29;\n      case \"passTollgate\"\
+        :return 30;\n      // The inherited importer has no reliable roundabout/U-turn representation.\n      //\
+        \ Do not substitute a different maneuver; choose safe independent fallback.\n      default:throw new Invalid(\"\
+        MANEUVER_UNSUPPORTED\");\n    }\n  }\n  static int combine(int packed,int next)throws Exception{\n    need(packed>0&&next>0&&next<=30,\"\
+        GUIDANCE_COMBINE\");\n    if(packed==next)return packed; // exact duplicate instruction at same provider\
+        \ offset\n    int shift=0;int tmp=packed;while(tmp!=0){shift+=5;tmp>>>=5;}\n    need(shift<=20,\"GUIDANCE_COMBINATION_LIMIT\"\
+        );\n    return packed|(next<<shift);\n  }\n  static int firstCode(int packed){return packed&31;}\n  static\
+        \ int lastCode(int packed){while((packed>>>5)!=0)packed>>>=5;return packed;}\n  static boolean samePoint(double[]\
+        \ a,double[] b){\n    return Math.round(a[0]*1e6)==Math.round(b[0]*1e6)&&Math.round(a[1]*1e6)==Math.round(b[1]*1e6);\n\
+        \  }\n  /** Locate a provider's own routeOffsetInMeters on its own path, using the\n   * provider's progress\
+        \ distance. No geographical road/engine association.\n   * Only insert vertices on the original directed\
+        \ segments; never change route.\n   */\n  static final class Located {\n    final double[][] points;final\
+        \ double[] seconds;final int[] indices;\n    Located(double[][] p,double[] s,int[] i){points=p;seconds=s;indices=i;}\n\
+        \  }\n  static Located locate(double[][] points,double[] distance,double[] time,double[] offsets)throws\
+        \ Exception{\n    int n=points.length;need(n>=2&&distance.length==n&&time.length==n&&offsets.length>=2,\"\
+        OFFSET_INPUT\");\n    need(offsets[0]==0&&offsets[offsets.length-1]==distance[n-1],\"OFFSET_ENDPOINT\");\n\
+        \    ArrayList<double[]> pp=new ArrayList<>();ArrayList<Double> tt=new ArrayList<>();\n    pp.add(points[0]);tt.add(time[0]);int\
+        \ base=0;int[] indices=new int[offsets.length];\n    for(int i=1;i<offsets.length;i++){\n      double off=offsets[i];need(off>offsets[i-1]&&off<=distance[n-1],\"\
+        OFFSET_NOT_STRICT\");\n      while(base+1<n&&distance[base+1]<=off){\n        base++;\n        need(!samePoint(pp.get(pp.size()-1),points[base]),\"\
+        DUPLICATE_PROVIDER_VERTEX\");\n        pp.add(points[base]);tt.add(time[base]);\n      }\n      if(distance[base]<off){\n\
+        \        need(base+1<n&&distance[base+1]>off,\"OFFSET_BRACKET\");\n        double f=(off-distance[base])/(distance[base+1]-distance[base]);\n\
+        \        double[] a=points[base],b=points[base+1],q={a[0]+f*(b[0]-a[0]),a[1]+f*(b[1]-a[1])};\n        double\
+        \ t=time[base]+f*(time[base+1]-time[base]);\n        // Polyline6 resolution: reuse an existing endpoint\
+        \ only when the inserted\n        // point has exactly the same encoded position.\n        if(samePoint(q,b)){\n\
+        \          base++;pp.add(points[base]);tt.add(time[base]);\n        }else if(!samePoint(q,pp.get(pp.size()-1))){\n\
+        \          pp.add(q);tt.add(t);\n        }\n      }\n      indices[i]=pp.size()-1;\n      need(indices[i]>indices[i-1],\"\
+        OFFSET_NOT_DISTINCT_AT_POLYLINE6\");\n    }\n    need(base==n-1&&pp.size()<=65536,\"OFFSET_PATH_END\");\n\
+        \    double[] t=new double[tt.size()];for(int i=0;i<t.length;i++)t[i]=tt.get(i);\n    return new Located(pp.toArray(new\
+        \ double[0][]),t,indices);\n  }\n  static String encode(double[][] pts)throws Exception{\n    StringBuilder\
+        \ s=new StringBuilder();long lat=0,lon=0;\n    for(double[] p:pts){\n      long a=Math.round(p[1]*1e6),b=Math.round(p[0]*1e6);\n\
+        \      need(s.length()==0||a!=lat||b!=lon,\"DUPLICATE_ROUNDED_POINT\");\n      enc(s,a-lat);enc(s,b-lon);lat=a;lon=b;\n\
+        \    }need(s.length()<=524288,\"SHAPE_LIMIT\");return s.toString();\n  }\n  static void enc(StringBuilder\
+        \ s,long d){\n    long x=(d<<1)^(d>>63);\n    while(x>=32){s.append((char)(((x&31)|32)+63));x>>>=5;}\n \
+        \   s.append((char)(x+63));\n  }\n  static final class Candidate {\n    final long metres,seconds,delay,motorwayMetres;final\
+        \ String shape,packet;final int moves,progress;final boolean motorway,paid;final double[][] samples;\n \
+        \   Candidate(long m,long s,long d,String sh,String p,int g,int n,boolean motorway,boolean paid,long h,double[][]\
+        \ samples){metres=m;seconds=s;delay=d;shape=sh;packet=p;moves=g;progress=n;this.motorway=motorway;this.paid=paid;motorwayMetres=h;this.samples=samples;}\n\
+        \    // Preserve the original constructor for inherited host fixtures.\n    Candidate(long m,long s,long\
+        \ d,String sh,String p,int g,int n,boolean motorway,boolean paid){this(m,s,d,sh,p,g,n,motorway,paid,motorway?m:0,new\
+        \ double[0][]);}\n  }\n  static List<Candidate> decode(JSONObject doc,double a,double b,double c,double\
+        \ d,Profile profile)throws Exception{\n    JSONArray routes=doc.getJSONArray(\"routes\");need(routes.length()>=1&&routes.length()<=6,\"\
+        ROUTE_COUNT\");\n    List<Candidate> out=new ArrayList<>();Set<String> seen=new HashSet<>();\n    for(int\
+        \ j=0;j<routes.length();j++){\n      try{Candidate x=read(routes.getJSONObject(j),a,b,c,d,profile);if(seen.add(x.shape))out.add(x);}\n\
+        \      catch(Exception bad){if(Thread.currentThread().isInterrupted())throw new InterruptedException();}\n\
+        \    }\n    need(!out.isEmpty(),\"NO_SAFE_ONLINE_CANDIDATE\");\n    return out;\n  }\n  /** Union of provider\
+        \ section indices on its own geometry; overlaps count once.\n   * This is not a lookup against another routing\
+        \ engine or price database. */\n  static long motorwayMetres(JSONObject sec,double[] dist)throws Exception{\n\
+        \    boolean[] used=new boolean[dist.length-1];JSONArray arr=sec.optJSONArray(\"motorway\");\n    if(arr!=null)for(int\
+        \ i=0;i<arr.length();i++){\n      JSONObject x=arr.getJSONObject(i);int a=idx(x,\"startPathIndex\",dist.length-1),b=idx(x,\"\
+        endPathIndex\",dist.length-1);\n      need(a<=b,\"MOTORWAY_SECTION_RANGE\");for(int k=a;k<b;k++)used[k]=true;\n\
+        \    }\n    double total=0;for(int i=0;i<used.length;i++)if(used[i])total+=dist[i+1]-dist[i];return Math.round(total);\n\
+        \  }\n  /** Fixed spatial samples of the original TomTom line, only for corridor\n   * diversity. Never\
+        \ reconstruct/match roads, change geometry or timing. */\n  static double[][] samples(double[][] pts,double[]\
+        \ dist){\n    double len=dist[dist.length-1];int n=(int)Math.min(257,Math.max(2,Math.ceil(len/750.0)+1));\n\
+        \    double[][] out=new double[n][];int j=1;\n    for(int i=0;i<n;i++){\n      double target=len*i/(n-1);while(j+1<dist.length&&dist[j]<target)j++;\n\
+        \      double f=(target-dist[j-1])/(dist[j]-dist[j-1]);out[i]=new double[]{pts[j-1][0]+f*(pts[j][0]-pts[j-1][0]),pts[j-1][1]+f*(pts[j][1]-pts[j-1][1])};\n\
+        \    }return out;\n  }\n  static double separation(Candidate a,Candidate b){\n    if(a.samples.length==0||b.samples.length==0)return\
+        \ a.shape.equals(b.shape)?0:1;\n    // Long journeys need a genuinely different corridor, not different\n\
+        \    // junction geometry. Compare both directions, with sample scale.\n    double threshold=Math.max(750,Math.max(a.metres,b.metres)/128.0);\n\
+        \    return (different(a.samples,b.samples,threshold)+different(b.samples,a.samples,threshold))/2;\n  }\n\
+        \  static double different(double[][] a,double[][] b,double threshold){\n    int far=0;for(double[] q:a){boolean\
+        \ near=false;for(double[] r:b){if(metric(q,r)<=threshold){near=true;break;}}if(!near)far++;}\n    return\
+        \ (double)far/a.length;\n  }\n  /** Generic one-shot avoid-area rectangle across the current candidate\n\
+        \   * corridor on longer routes. No named road, fixed geographic filter, or\n   * waypoint is injected.\
+        \ Return null when unsuitable. */\n  static double[] corridorBand(List<Candidate> source,double a,double\
+        \ b,double c,double d){\n    double direct=metric(new double[]{b,a},new double[]{d,c});if(direct<50000)return\
+        \ null;\n    boolean north=Math.abs(c-a)>=Math.abs(d-b)*Math.cos(Math.toRadians((a+c)/2));\n    int axis=north?1:0,cross=1-axis;double\
+        \ center=north?(a+c)/2:(b+d)/2;\n    double low=Double.POSITIVE_INFINITY,high=Double.NEGATIVE_INFINITY;int\
+        \ found=0;\n    for(Candidate r:source){\n      if(r.paid||r.motorway||r.samples.length<2)continue;\n  \
+        \    boolean hit=false;\n      for(int i=1;i<r.samples.length;i++){\n        double[] u=r.samples[i-1],v=r.samples[i];double\
+        \ den=v[axis]-u[axis];\n        if(Math.abs(den)<1e-10||(u[axis]-center)*(v[axis]-center)>0)continue;\n\
+        \        double f=(center-u[axis])/den;double x=u[cross]+f*(v[cross]-u[cross]);low=Math.min(low,x);high=Math.max(high,x);hit=true;\n\
+        \      }if(hit)found++;\n    }\n    if(found==0)return null;\n    double lonKm=111.0*Math.cos(Math.toRadians((a+c)/2));\n\
+        \    double axisHalf=2.0/(north?111.0:lonKm),margin=6.0/(north?lonKm:111.0);\n    if((high-low)*(north?lonKm:111.0)>75)return\
+        \ null;\n    double[] box=north?new double[]{low-margin,center-axisHalf,high+margin,center+axisHalf}:new\
+        \ double[]{center-axisHalf,low-margin,center+axisHalf,high+margin};\n    if(box[0]<=139||box[2]>=149||box[1]<=41||box[3]>=46||inside(box,b,a)||inside(box,d,c))return\
+        \ null;\n    return box;\n  }\n  static boolean inside(double[] box,double lon,double lat){return lon>=box[0]&&lon<=box[2]&&lat>=box[1]&&lat<=box[3];}\n\
+        \  static boolean reasonable(Candidate x,Candidate reference){\n    // Alternative corridor may be slower,\
+        \ but should not be a major detour.\n    return x.seconds<=Math.max(reference.seconds*1.55,reference.seconds+900)\n\
+        \        && x.metres<=Math.max(reference.metres*1.55,reference.metres+3000);\n  }\n  static boolean usefulMotorway(Candidate\
+        \ x,Candidate best){\n    // Do not advertise a slow detour with less actual motorway than the\n    // added\
+        \ distance as a motorway-priority candidate.\n    return x.seconds<=best.seconds || (reasonable(x,best)&&x.motorwayMetres>=Math.max(1,x.metres-best.metres));\n\
+        \  }\n  static List<Candidate> select(List<Candidate> source){\n    List<Candidate> copy=new ArrayList<>(source);\n\
+        \    copy.sort(Comparator.comparingLong((Candidate x)->x.seconds).thenComparingLong(x->x.metres));\n   \
+        \ List<Candidate> free=new ArrayList<>(),ordinary=new ArrayList<>();Candidate paid=null;Set<String> seen=new\
+        \ HashSet<>();\n    for(Candidate x:copy){\n      if(x.paid){if(paid==null)paid=x;continue;}\n      if(!seen.add(x.shape))continue;if(x.motorway)free.add(x);else\
+        \ ordinary.add(x);\n    }\n    Candidate best=copy.stream().filter(x->!x.paid).findFirst().orElse(null);\n\
+        \    if(best==null)return Collections.emptyList();\n    List<Candidate> out=new ArrayList<>();\n    for(Candidate\
+        \ x:free)if(usefulMotorway(x,best)){out.add(x);break;}\n    if(!ordinary.isEmpty()){\n      Candidate first=ordinary.get(0);out.add(first);Candidate\
+        \ alt=null;double most=-1;\n      for(int i=1;i<ordinary.size();i++){\n        Candidate x=ordinary.get(i);if(!reasonable(x,first))continue;\n\
+        \        double delta=separation(first,x);\n        // For short trips preserve ordinary independent alternatives;\
+        \ for\n        // long journeys prioritize a geographically distinct safe route.\n        if(alt==null||delta>most+0.05){alt=x;most=delta;}\n\
+        \      }\n      if(alt!=null)out.add(alt);\n    }\n    out.sort(Comparator.comparingLong((Candidate x)->x.seconds).thenComparingLong(x->x.metres));\n\
+        \    if(!out.isEmpty()&&paid!=null&&!seen.contains(paid.shape))out.add(paid);\n    return Collections.unmodifiableList(out);\n\
+        \  }\n  static Candidate read(JSONObject r,double a,double b,double c,double d,Profile profile)throws Exception{\n\
+        \    JSONObject sum=r.getJSONObject(\"summary\");double length=n(sum,\"lengthInMeters\"),time=n(sum,\"travelDurationInSeconds\"\
+        ),delay=n(sum,\"trafficDelayDurationInSeconds\"),traffic=n(sum,\"trafficLengthInMeters\");\n    need(length>0&&length<5000000&&time>0&&time<604800&&delay<=time&&traffic<=length+1,\"\
+        SUMMARY\");\n    JSONObject sec=r.getJSONObject(\"sections\");\n    // Provider's standard section classification\
+        \ only: no prices, fare graph or road matching.\n    final boolean paid=count(sec,\"toll\")>0;\n    need(!paid||profile==Profile.PAID_ALLOWED,\"\
+        TOLL_AVOIDANCE\");\n    need(profile!=Profile.PAID_ALLOWED||paid,\"PAID_PROFILE_NO_TOLL\");\n    JSONArray\
+        \ legs=r.getJSONArray(\"legs\");need(legs.length()==1,\"LEG_COUNT\");\n    JSONObject path=legs.getJSONObject(0).getJSONObject(\"\
+        path\");need(\"LineString\".equals(path.getString(\"type\")),\"PATH_TYPE\");\n    JSONArray coords=path.getJSONArray(\"\
+        coordinates\");int size=coords.length();need(size>=2&&size<=65536,\"POINT_COUNT\");\n    double[][] pts=new\
+        \ double[size][];double[] dist=new double[size],seconds=new double[size],providerDistance=new double[size];\n\
+        \    for(int i=0;i<size;i++){pts[i]=coordinate(coords.getJSONArray(i));if(i>0){double span=metric(pts[i-1],pts[i]);need(span>0&&span<20000,\"\
+        SEGMENT\");dist[i]=dist[i-1]+span;}}\n    need(metric(pts[0],new double[]{b,a})<=100&&metric(pts[size-1],new\
+        \ double[]{d,c})<=100,\"ENDPOINT\");\n    need(Math.abs(dist[size-1]-length)<=Math.max(10,length*.02),\"\
+        GEOMETRY_LENGTH\");\n    Iterator<String> keys=sec.keys();while(keys.hasNext()){JSONArray arr=sec.getJSONArray(keys.next());for(int\
+        \ i=0;i<arr.length();i++){JSONObject x=arr.getJSONObject(i);need(idx(x,\"startPathIndex\",size-1)<=idx(x,\"\
+        endPathIndex\",size-1),\"SECTION_RANGE\");}}\n    for(String k:new String[]{\"ferry\",\"unpaved\",\"carTrain\"\
+        ,\"pedestrian\"})need(count(sec,k)==0,\"UNVERIFIED_AVOIDANCE\");\n    final long motorwayLength=motorwayMetres(sec,dist);\n\
+        \    final boolean motorway=count(sec,\"motorway\")>0;\n    need(!motorway||motorwayLength>0,\"EMPTY_MOTORWAY_SECTION\"\
+        );\n    final double[][] corridorSamples=samples(pts,dist);\n    need(!paid||motorway,\"PAID_PROFILE_NO_MOTORWAY\"\
+        );\n    need(profile!=Profile.GENERAL_ONLY||!motorway,\"MOTORWAY_AVOIDANCE\");\n\n    JSONArray modes=sec.getJSONArray(\"\
+        travelMode\");int cursor=0;need(modes.length()>0,\"TRAVEL_MODE\");\n    for(int i=0;i<modes.length();i++){JSONObject\
+        \ x=modes.getJSONObject(i);need(idx(x,\"startPathIndex\",size-1)==cursor&&\"car\".equals(x.getString(\"\
+        travelMode\")),\"TRAVEL_MODE\");cursor=idx(x,\"endPathIndex\",size-1);}\n    need(cursor==size-1,\"TRAVEL_MODE_COVERAGE\"\
+        );JSONArray tr=sec.optJSONArray(\"traffic\");\n    if(tr!=null)for(int i=0;i<tr.length();i++){JSONObject\
+        \ z=tr.getJSONObject(i);need(!\"roadClosed\".equals(z.optString(\"iconCategory\"))&&!\"undefined\".equals(z.optString(\"\
+        delayMagnitude\")),\"CLOSED\");}\n    JSONArray progress=r.getJSONArray(\"progressPoints\");need(progress.length()>=2&&progress.length()<=size,\"\
+        PROGRESS_COUNT\");\n    int prev=-1;double lastS=0,lastD=0;\n    for(int i=0;i<progress.length();i++){\n\
+        \      JSONObject x=progress.getJSONObject(i);int ix=idx(x,\"pathIndex\",size-1);double t=n(x,\"travelDurationInSeconds\"\
+        ),m=n(x,\"distanceInMeters\");\n      need(ix>prev&&t>=lastS&&m>=lastD,\"PROGRESS_ORDER\");\n      if(i==0)need(ix==0&&t==0&&m==0,\"\
+        PROGRESS_START\");\n      else {double span=dist[ix]-dist[prev];need(span>0,\"PROGRESS_SPAN\");for(int k=prev+1;k<=ix;k++){double\
+        \ w=(dist[k]-dist[prev])/span;seconds[k]=lastS+(t-lastS)*w;providerDistance[k]=lastD+(m-lastD)*w;}}\n  \
+        \    prev=ix;lastS=t;lastD=m;\n    }\n    need(prev==size-1&&Math.abs(lastS-time)<=1&&Math.abs(lastD-length)<=1,\"\
+        PROGRESS_END\");seconds[size-1]=time;\n    JSONArray instructions=r.getJSONArray(\"instructions\");need(instructions.length()>=2&&instructions.length()<=4096,\"\
+        GUIDANCE_COUNT\");\n    int[] types=new int[instructions.length()];double[] offsets=new double[types.length];String[]\
+        \ names=new String[types.length];\n    double lastOffset=-1;\n    for(int i=0;i<types.length;i++){\n   \
+        \   JSONObject x=instructions.getJSONObject(i);need(paid||!\"passTollgate\".equals(x.getString(\"maneuver\"\
+        )),\"TOLLGATE_WITHOUT_TOLL_SECTION\");types[i]=type(x.getString(\"maneuver\"));double off=n(x,\"routeOffsetInMeters\"\
+        );\n      need(off>=lastOffset&&off<=length+2,\"GUIDANCE_ORDER\");lastOffset=off;\n      // The provider's\
+        \ maneuver point and routePath are validated as standard\n      // response fields, but the route position\
+        \ is its explicit along-path offset.\n      point(x.getJSONObject(\"maneuverPoint\"));JSONArray rp=x.getJSONArray(\"\
+        routePath\");need(rp.length()>=1,\"GUIDANCE_PATH\");\n      double lastTime=-1,lastMetres=-1;\n      for(int\
+        \ k=0;k<rp.length();k++){\n        JSONObject q=rp.getJSONObject(k);point(q.getJSONObject(\"point\"));\n\
+        \        double t=n(q,\"travelTimeFromRouteStartInSeconds\"),m=n(q,\"distanceFromRouteStartInMeters\");\n\
+        \        need(t>=lastTime&&m>=lastMetres&&t<=time+2&&m<=length+2,\"GUIDANCE_RANGE\");\n        lastTime=t;lastMetres=m;\n\
+        \      }\n      if(i==0){need(off<=2&&types[i]==1,\"DEPART\");off=0;}\n      else need(types[i]!=1,\"MANEUVER_ORDER\"\
+        );\n      if(i==types.length-1){need(Math.abs(off-length)<=2&&types[i]>=4&&types[i]<=6,\"ARRIVE\");off=length;}\n\
+        \      else need(types[i]<4||types[i]>6,\"EARLY_ARRIVE\");\n      offsets[i]=off;\n      JSONObject next=x.optJSONObject(\"\
+        nextRoadInformation\");String name=\"\";\n      if(next!=null){JSONObject street=next.optJSONObject(\"streetName\"\
+        );if(street!=null)name=street.optString(\"text\",\"\");}\n      name=name.replaceAll(\"\\\\p{Cntrl}\",\"\
+        \ \");if(name.getBytes(StandardCharsets.UTF_8).length>1024)name=\"\";names[i]=name;\n    }\n    // Standard\
+        \ instructions may share the same route offset (e.g. a tollgate\n    // and the adjacent straight/merge\
+        \ instruction). Preserve their order and\n    // voice in one native turn at the original position, not\
+        \ fabricated vertices.\n    int groups=0;\n    for(int i=0;i<types.length;i++){\n      if(groups>0&&offsets[i]==offsets[groups-1]){\n\
+        \        types[groups-1]=combine(types[groups-1],types[i]);\n        if(!names[i].isEmpty())names[groups-1]=names[i];\n\
+        \      }else{\n        types[groups]=types[i];offsets[groups]=offsets[i];names[groups]=names[i];groups++;\n\
+        \      }\n    }\n    types=Arrays.copyOf(types,groups);offsets=Arrays.copyOf(offsets,groups);names=Arrays.copyOf(names,groups);\n\
+        \    need(types.length>=2&&types[0]==1,\"COMBINED_DEPART_UNSUPPORTED\");\n    need(lastCode(types[types.length-1])>=4&&lastCode(types[types.length-1])<=6,\"\
+        COMBINED_ARRIVE\");\n    need(providerDistance[size-2]<=length,\"PROGRESS_DISTANCE_END\");providerDistance[size-1]=length;\n\
+        \    Located located=locate(pts,providerDistance,seconds,offsets);\n    pts=located.points;seconds=located.seconds;size=pts.length;int[]\
+        \ index=located.indices;\n    long[] ms=new long[index.length];for(int i=0;i<ms.length;i++)ms[i]=Math.round(seconds[index[i]]*1000);\n\
+        \    need(ms[0]==0&&ms[ms.length-1]==Math.round(time*1000),\"GUIDANCE_ETA_END\");\n    String shape=encode(pts);long\
+        \ metres=Math.round(length),secs=Math.round(time);StringBuilder frame=new StringBuilder(shape).append('\\\
+        n').append(metres).append(' ').append(Math.round(time*1000)).append(paid?\" 3\\n\":motorway?\" 1\\n\":\"\
+        \ 0\\n\");\n    frame.append(\"P\");\n    long previous=0;\n    for(int i=0;i<size;i++){\n      long t=Math.round(seconds[i]*1000);\n\
+        \      need(t>=previous&&t<=Math.round(time*1000),\"PROGRESS_MS\");frame.append(' ').append(t);previous=t;\n\
+        \    }\n    frame.append('\\n');\n    for(int i=0;i<index.length;i++){\n      int end=i+1==index.length?index[i]:index[i+1];long\
+        \ duration=i+1==index.length?0:ms[i+1]-ms[i];\n      need(i+1==index.length||duration>0,\"MANEUVER_DURATION\"\
+        );\n      frame.append(index[i]).append(' ').append(end).append(' ').append(types[i]).append(' ').append(duration).append('\
+        \ ').append(names[i]).append('\\n');\n    }\n    need(frame.toString().getBytes(StandardCharsets.UTF_8).length<=1048576,\"\
+        PACKET_LIMIT\");\n    return new Candidate(metres,secs,Math.round(delay),shape,frame.toString(),index.length,progress.length(),motorway,paid,motorwayLength,corridorSamples);\n\
+        \  }\n}\n\nJAVA_SOURCE\ncat > src/app/organicmaps/Selection123.java <<'JAVA_SOURCE'\npackage app.organicmaps;\n\
+        import org.json.*;\nimport java.util.*;\nimport java.io.*;\nimport java.nio.charset.StandardCharsets;\n\
+        public final class Selection123{\n static void need(boolean x,String s){if(!x)throw new IllegalStateException(s);}\n\
+        \ static Cb6Direct122.Candidate sample(long d,long t,boolean motorway,boolean paid,long highway,String label,double\
+        \ lon){\n  return new Cb6Direct122.Candidate(d,t,0,label,\"\",2,2,motorway,paid,highway,new double[][]{{141.35,43.1},{lon,43.5},{141.63,43.94}});\n\
+        \ }\n static void rules(){\n  Cb6Direct122.Candidate fast=sample(130000,8520,false,false,0,\"fast\",141.85);\n\
+        \  Cb6Direct122.Candidate near=sample(134000,8800,false,false,0,\"near\",141.85);\n  Cb6Direct122.Candidate\
+        \ coast=sample(150000,10000,false,false,0,\"coast\",141.39);\n  Cb6Direct122.Candidate bad=sample(145400,10620,true,false,2074,\"\
+        bad\",141.85);\n  Cb6Direct122.Candidate good=sample(133000,8700,true,false,26000,\"good\",141.85);\n  Cb6Direct122.Candidate\
+        \ paid=sample(110000,7200,true,true,90000,\"paid\",141.9);\n  List<Cb6Direct122.Candidate> out=Cb6Direct122.select(Arrays.asList(fast,near,coast,bad,good,paid));\n\
+        \  need(out.size()==4&&out.get(0)==fast&&out.contains(coast)&&out.contains(good)&&out.get(3)==paid&&!out.contains(bad),\"\
+        SELECTION\");\n  need(!Cb6Direct122.select(Arrays.asList(fast,bad)).contains(bad),\"UNHELPFUL_FREE\");\n\
+        \  need(Cb6Direct122.select(Arrays.asList(paid)).isEmpty(),\"PAID_ONLY\");\n  JSONObject sec=new JSONObject().put(\"\
+        motorway\",new JSONArray().put(new JSONObject().put(\"startPathIndex\",0).put(\"endPathIndex\",2)).put(new\
+        \ JSONObject().put(\"startPathIndex\",1).put(\"endPathIndex\",3)));\n  try{need(Cb6Direct122.motorwayMetres(sec,new\
+        \ double[]{0,1000,2000,3000})==3000,\"UNION\");}catch(Exception e){throw new IllegalStateException(e);}\n\
+        \ }\n static boolean coast(Cb6Direct122.Candidate x){for(double[] p:x.samples)if(Cb6Direct122.metric(p,new\
+        \ double[]{141.388,43.600})<4000)return true;return false;}\n static JSONObject row(Cb6Direct122.Candidate\
+        \ x){return new JSONObject().put(\"m\",x.metres).put(\"s\",x.seconds).put(\"delay_s\",x.delay).put(\"motorway_m\"\
+        ,x.motorwayMetres).put(\"motorway\",x.motorway).put(\"paid\",x.paid).put(\"coastal_hamamasu_corridor\",coast(x));}\n\
+        \ public static void main(String[] args)throws Exception{\n  rules();\n  JSONObject doc=new JSONObject(new\
+        \ String(System.in.readAllBytes(),StandardCharsets.UTF_8));JSONArray xy=doc.getJSONArray(\"endpoints\"),\
+        \ profiles=doc.getJSONArray(\"profiles\");\n  double a=xy.getDouble(0),b=xy.getDouble(1),c=xy.getDouble(2),d=xy.getDouble(3);\n\
+        \  List<Cb6Direct122.Candidate> all=new ArrayList<>();JSONArray diagnostics=new JSONArray();\n  for(int\
+        \ k=0;k<profiles.length();k++){\n   JSONObject profile=profiles.getJSONObject(k);JSONArray rs=profile.getJSONObject(\"\
+        response\").getJSONArray(\"routes\");JSONArray rows=new JSONArray();\n   for(int j=0;j<rs.length();j++){\n\
+        \    try{Cb6Direct122.Candidate x=Cb6Direct122.read(rs.getJSONObject(j),a,b,c,d,Cb6Direct122.Profile.valueOf(profile.getString(\"\
+        profile\")));all.add(x);rows.put(row(x).put(\"adapter\",\"ACCEPT\"));}\n    catch(Cb6Direct122.Invalid e){rows.put(new\
+        \ JSONObject().put(\"adapter\",\"REJECT\").put(\"reason\",e.getMessage()));}\n    catch(Exception e){rows.put(new\
+        \ JSONObject().put(\"adapter\",\"REJECT\").put(\"reason\",e.getClass().getSimpleName()));}\n   }\n   diagnostics.put(new\
+        \ JSONObject().put(\"label\",profile.getString(\"label\")).put(\"provider_count\",rs.length()).put(\"candidates\"\
+        ,rows));\n  }\n  if(args[0].equals(\"band\")){\n   double[] band=Cb6Direct122.corridorBand(all,a,b,c,d);\n\
+        \   System.out.println(new JSONObject().put(\"band\",band==null?JSONObject.NULL:new JSONArray(band)));return;\n\
+        \  }\n  List<Cb6Direct122.Candidate> selected=Cb6Direct122.select(all);JSONArray rows=new JSONArray();boolean\
+        \ hasCoast=false;\n  for(Cb6Direct122.Candidate x:selected){rows.put(row(x));hasCoast|=coast(x);}\n  System.out.println(new\
+        \ JSONObject().put(\"selection_rules\",\"PASS\").put(\"profile_diagnostics\",diagnostics).put(\"selected\"\
+        ,rows).put(\"selected_coast\",hasCoast));\n }\n}\n\nJAVA_SOURCE\ncurl --fail --silent --show-error --location\
+        \ --max-time 30 'https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar' -o org-json.jar\n\
+        curl --fail --silent --show-error --location --max-time 30 'https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar.sha1'\
+        \ -o org-json.sha1\ntest \"$(wc -c < org-json.sha1)\" -le 128\nprintf '%s  org-json.jar\n' \"$(tr -d '\\\
+        r\\n ' < org-json.sha1)\" | sha1sum -c -\njavac -encoding UTF-8 -cp org-json.jar -d classes src/app/organicmaps/*.java\n\
+        echo CB6_FINAL122_JAVA_COMPILE_PASS\npython3 - <<'PYPROBE'\nimport os,sys,json,urllib.request,urllib.error,subprocess\n\
+        from pathlib import Path\nclass NoRedirect(urllib.request.HTTPRedirectHandler):\n def redirect_request(self,*args,**kwargs):return\
+        \ None\ndef point(lat,lon):return {'type':'Point','coordinates':[lon,lat]}\nxy=[43.1122,141.3666,43.9408,141.6365]\n\
+        free_xy=[43.7210,142.0410,43.9408,141.6365]\nreport={'step':123,'scope':'new corrected candidate planner\
+        \ + standard geographical avoidance, Rumoi and Fukagawa public endpoints','max_requests':3,'requests':[],'raw_provider_data_saved':False}\n\
+        key=os.environ.get('TOMTOM_API_KEY','')\nstop=False\ndef request(label,profile,places,alternatives,band=None):\n\
+        \ global stop\n if stop:return None\n row={'label':label,'profile':profile,'alternative_count':alternatives,'avoid_band':bool(band)};report['requests'].append(row)\n\
+        \ avoid=['tollRoads','ferries','unpavedRoads']+(['motorways'] if profile=='GENERAL_ONLY' else [])\n a,b,c,d=places\n\
+        \ q={'routePlanningLocations':{'origin':point(a,b),'destination':point(c,d)},'traffic':'live','departureDateTime':'now','routeType':'fast','travelMode':'car','avoids':avoid,'maxPathAlternativeRoutes':alternatives,'guidance':'instructions','instructionPhonetics':'ipa'}\n\
+        \ if band:q['avoidAreas']={'rectangles':[{'type':'Feature','bbox':band,'geometry':None}]}\n req=urllib.request.Request('https://api.tomtom.com/maps/orbis/routing/routes/calculate',data=json.dumps(q,separators=(',',':')).encode(),headers={'Content-Type':'application/json','Accept':'application/json','TomTom-Api-Key':key,'TomTom-Api-Version':'3','Attributes':'routes(summary,legs(summary,path),progressPoints,sections,instructions(*,routePath,maneuverPoint,maneuver,routeOffsetInMeters))','Accept-Language':'en-GB','Cache-Control':'no-store'},method='POST')\n\
+        \ try:\n  with urllib.request.build_opener(NoRedirect()).open(req,timeout=35) as res:\n   row['http']=res.status;data=res.read(16*1024*1024+1)\n\
+        \  if len(data)>16*1024*1024:row['status']='BODY_LIMIT';return None\n  doc=json.loads(data);del data;row['status']='RECEIVED';return\
+        \ {'label':label,'profile':profile,'response':doc}\n except urllib.error.HTTPError as x:\n  row['http']=x.code;row['status']='HTTP_REJECTED'\n\
+        \  if x.code in (401,403,429):stop=True\n except (urllib.error.URLError,TimeoutError):row['status']='TRANSPORT_FAILED'\n\
+        \ return None\ndef host(places,profiles,mode):\n proc=subprocess.run(['java','-cp','classes:org-json.jar','app.organicmaps.Selection123',mode],input=json.dumps({'endpoints':places,'profiles':profiles},separators=(',',':')).encode(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=35)\n\
+        \ if proc.returncode:\n  # Only fixed assertion tokens, not raw provider responses or data.\n  for token\
+        \ in ('SELECTION','UNHELPFUL_FREE','PAID_ONLY','UNION'):\n   if token.encode() in proc.stderr:raise RuntimeError('HOST_'+token)\n\
+        \  raise RuntimeError('HOST_FAILED')\n return json.loads(proc.stdout)\ntry:\n if not key:raise RuntimeError('NO_KEY')\n\
+        \ primary=request('new_primary','TOLL_AVOID',xy,5)\n if not primary:raise RuntimeError('PRIMARY_FAILED')\n\
+        \ profiles=[primary]\n band=host(xy,profiles,'band')['band']\n report['band_formed']=band is not None\n\
+        \ if band:\n  alt=request('new_general_divergent','GENERAL_ONLY',xy,5,band)\n  if alt:profiles.append(alt)\n\
+        \ report['rumoi']=host(xy,profiles,'select')\n # A previously untested actual expressway corridor, no paid\
+        \ request.\n if not stop:\n  free=request('fukagawa_rumoi','TOLL_AVOID',free_xy,5)\n  if free:report['free_corridor']=host(free_xy,[free],'select')\n\
+        \ report['status']='COASTAL_ROUTE_SELECTED' if report['rumoi']['selected_coast'] else 'COASTAL_ROUTE_NOT_ESTABLISHED'\n\
+        except Exception as x:\n report['status']=str(x) if isinstance(x,RuntimeError) and (str(x) in ('NO_KEY','PRIMARY_FAILED')\
+        \ or str(x).startswith('HOST_')) else 'EXCEPTION_'+type(x).__name__\nfinally:\n Path('step123-correction-report.json').write_text(json.dumps(report,indent=2)+'\\\
+        n')\n print('CB6_STEP123_CORRECTION_REPORT '+json.dumps(report,separators=(',',':')))\nsys.exit(0 if report['status']=='COASTAL_ROUTE_SELECTED'\
+        \ else 1)\n\nPYPROBE\n"
+    - name: Save aggregate report only
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP123_CORRECTION_REPORT
+        path: step123-correction-report.json
+        retention-days: 7
+        if-no-files-found: warn
