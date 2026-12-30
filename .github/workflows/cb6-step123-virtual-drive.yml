@@ -12,7 +12,7 @@ jobs:
   drive:
     if: github.event.repository.private == false && github.ref == 'refs/heads/cb6-step123-route-diversity-isolated-20261231'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 25
     env:
       APK_SHA: 7309bfc7dbb003d0e303eb8a09fd2e842fac12f289db88080154d8fd98d2c483
     steps:
@@ -259,11 +259,13 @@ jobs:
         umask 077
         p="$CB6_PRIVATE"
         # Controlled test VM only. Block app UID network before FIRST launch.
-        adb root >/dev/null 2>&1 || true
-        adb wait-for-device
+        timeout 25s adb root >/dev/null 2>&1 || true
+        timeout 40s adb wait-for-device
+        echo "ADB device ready"
         test "$(adb shell id -u | tr -d '\r')" = 0
-        adb install -g "$p/apk.apk" > "$p/install.log" 2>&1
+        timeout 180s adb install -g "$p/apk.apk" > "$p/install.log" 2>&1
         grep -q Success "$p/install.log"
+        echo "Existing signed APK installed"
         uid="$(adb shell cmd package list packages -U jp.cb6.navi | tr -d '\r' | sed -n 's/.*uid:\([0-9][0-9]*\).*/\1/p' | head -1)"
         test -n "$uid"
         adb shell "iptables -I OUTPUT -m owner --uid-owner $uid -j REJECT && iptables -C OUTPUT -m owner --uid-owner $uid -j REJECT"
@@ -273,13 +275,29 @@ jobs:
         adb shell pm grant jp.cb6.navi android.permission.ACCESS_FINE_LOCATION >/dev/null 2>&1 || true
         adb shell pm grant jp.cb6.navi android.permission.ACCESS_COARSE_LOCATION >/dev/null 2>&1 || true
         adb shell pm grant jp.cb6.navi android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
-        adb push "$p/frida-server" /data/local/tmp/frida-server >/dev/null
-        adb shell chmod 700 /data/local/tmp/frida-server
-        adb shell "/data/local/tmp/frida-server -D >/dev/null 2>&1"
-        adb shell am start -n jp.cb6.navi/app.organicmaps.MwmActivity >/dev/null 2>&1
+        echo "APK network denied in test VM"
+        timeout 60s adb push "$p/frida-server" /data/local/tmp/frida-server >/dev/null
+        echo "Frida binary pushed"
+        timeout 20s adb shell chmod 700 /data/local/tmp/frida-server
+        echo "Frida permission ready"
+        timeout 20s adb shell 'nohup /data/local/tmp/frida-server </dev/null >/data/local/tmp/cb6-frida.log 2>&1 &'
+        echo "Frida detached launch returned"
+        ready=0
+        for i in $(seq 1 8); do
+         if timeout 8s adb shell pidof frida-server > "$p/frida-pid.log" 2>&1 && test -s "$p/frida-pid.log"; then ready=1; break; fi
+         sleep 2
+        done
+        test "$ready" = 1
+        echo "Frida process confirmed"
+        timeout 25s "$p/venv/bin/python" -c 'import frida; assert frida.get_usb_device(timeout=10).enumerate_processes()' > "$p/frida-probe.log" 2>&1
+        echo "Frida device connection confirmed"
+        timeout 30s adb shell am start -W -n jp.cb6.navi/app.organicmaps.MwmActivity > "$p/launch.log" 2>&1
         sleep 12
-        adb shell pidof jp.cb6.navi >/dev/null
-        "$p/venv/bin/python" "$p/probe.py" > "$p/probe.log" 2>&1 || {
+        timeout 20s adb shell pidof jp.cb6.navi > "$p/app-pid.log"
+        test -s "$p/app-pid.log"
+        echo "CB6 activity process ready"
+        echo "Begin virtual GPS scenario"
+        timeout --kill-after=10s 12m "$p/venv/bin/python" "$p/probe.py" > "$p/probe.log" 2>&1 || {
           # Never expose raw logs or exception strings (could include private routes).
           echo 'Scenario runner failed; encrypted evidence retained.'
           exit 1
@@ -421,7 +439,7 @@ jobs:
         if not (p/'evidence.json').exists():
          (p/'evidence.json').write_text(json.dumps({'status':'DEVICE_EVIDENCE_UNAVAILABLE','provider_requests':0,'apk_sha256':os.environ['APK_SHA']}))
         with zipfile.ZipFile(p/'evidence.zip','w',zipfile.ZIP_DEFLATED) as z:
-         for n in ('evidence.json','probe.log','install.log'):
+         for n in ('evidence.json','probe.log','install.log','frida-pid.log','frida-probe.log','launch.log','app-pid.log'):
           if (p/n).exists():z.write(p/n,n)
         PYOUT
         openssl cms -encrypt -binary -aes-256-gcm -in "$p/evidence.zip" -outform DER -out "$RUNNER_TEMP/cb6-virtual123-output/evidence.cms" "$p/out-public.pem"
