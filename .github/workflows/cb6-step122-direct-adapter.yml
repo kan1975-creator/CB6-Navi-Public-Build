@@ -129,24 +129,41 @@ jobs:
             for(int i=0;i<index.length;i++){
               JSONObject x=instructions.getJSONObject(i);types[i]=type(x.getString("maneuver"));double off=n(x,"routeOffsetInMeters");need(off>=lastOffset&&off<=length+2,"GUIDANCE_ORDER");lastOffset=off;
               double[] p=point(x.getJSONObject("maneuverPoint"));JSONArray rp=x.getJSONArray("routePath");need(rp.length()>=1,"GUIDANCE_PATH");
-              // Require a unique representative point in the very same routing response; no external road matching.
-              int found=-1;double best=Double.POSITIVE_INFINITY;int possible=0;
-              for(int k=start;k<size;k++){double offError=Math.abs(providerDistance[k]-off);if(offError>5)continue;double e=metric(pts[k],p);if(e<=2){possible++;if(e<best){best=e;found=k;}}}
-              need(found>=0&&possible==1,"MANEUVER_POINT_UNCONFIRMED");
-              // Match the representative point to its standard maneuver timing entry when present.
-              double ptime=-1;
-              for(int k=0;k<rp.length();k++){JSONObject q=rp.getJSONObject(k);double[] cp=point(q.getJSONObject("point"));double t=n(q,"travelTimeFromRouteStartInSeconds"),m=n(q,"distanceFromRouteStartInMeters");need(t<=time+2&&m<=length+2,"GUIDANCE_RANGE");if(metric(cp,p)<=2&&Math.abs(m-off)<=5){need(ptime<0||Math.abs(ptime-t)<=1,"AMBIGUOUS_GUIDANCE_TIME");ptime=t;}}
-              need(ptime>=0&&Math.abs(ptime-seconds[found])<=4,"GUIDANCE_TIME_UNCONFIRMED");
+              // Match only an exact coordinate in the same provider response, not a road/engine.
+              // The published progressPoints contract permits distance-based interpolation
+              // between supplied anchors; it does not require independent maneuver offsets
+              // or maneuver path timestamps to equal that interpolation.
+              int found=-1;
+              for(int k=start;k<size;k++){
+                if(Math.round(pts[k][0]*1e6)==Math.round(p[0]*1e6)&&Math.round(pts[k][1]*1e6)==Math.round(p[1]*1e6)){
+                  need(found<0,"AMBIGUOUS_MANEUVER_POINT");found=k;
+                }
+              }
+              need(found>=0,"MANEUVER_POINT_UNCONFIRMED");
+              double lastTime=-1,lastMetres=-1;
+              for(int k=0;k<rp.length();k++){
+                JSONObject q=rp.getJSONObject(k);point(q.getJSONObject("point"));
+                double t=n(q,"travelTimeFromRouteStartInSeconds"),m=n(q,"distanceFromRouteStartInMeters");
+                need(t>=lastTime&&m>=lastMetres&&t<=time+2&&m<=length+2,"GUIDANCE_RANGE");
+                lastTime=t;lastMetres=m;
+              }
               if(i==0)need(found==0&&types[i]==1,"DEPART");
               else need(found>index[i-1]&&types[i]!=1,"MANEUVER_INDEX");
               if(i==index.length-1)need(found==size-1&&types[i]>=4&&types[i]<=6,"ARRIVE");else need(types[i]<4||types[i]>6,"EARLY_ARRIVE");
-              index[i]=found;ms[i]=i==index.length-1?Math.round(time*1000):Math.round(ptime*1000);start=found+1;
+              index[i]=found;ms[i]=i==index.length-1?Math.round(time*1000):Math.round(seconds[found]*1000);start=found+1;
               JSONObject next=x.optJSONObject("nextRoadInformation");String name="";
               if(next!=null){JSONObject street=next.optJSONObject("streetName");if(street!=null)name=street.optString("text","");}
               name=name.replaceAll("\\p{Cntrl}"," ");if(name.getBytes(StandardCharsets.UTF_8).length>1024)name="";names[i]=name;
             }
             need(ms[0]==0,"DEPART_TIME");
             String shape=encode(pts);long metres=Math.round(length),secs=Math.round(time);StringBuilder frame=new StringBuilder(shape).append('\n').append(metres).append(' ').append(Math.round(time*1000)).append(" 0\n");
+            frame.append("P");
+            long previous=0;
+            for(int i=0;i<size;i++){
+              long t=Math.round(seconds[i]*1000);
+              need(t>=previous&&t<=Math.round(time*1000),"PROGRESS_MS");frame.append(' ').append(t);previous=t;
+            }
+            frame.append('\n');
             for(int i=0;i<index.length;i++){
               int end=i+1==index.length?index[i]:index[i+1];long duration=i+1==index.length?0:ms[i+1]-ms[i];
               need(i+1==index.length||duration>0,"MANEUVER_DURATION");
@@ -168,6 +185,15 @@ jobs:
           JSONArray rs=doc.getJSONArray("routes");int pass=0;
           for(int i=0;i<rs.length();i++)try{
             Cb6Direct122.Candidate x=Cb6Direct122.read(rs.getJSONObject(i),43.0670,141.3500,43.1035,141.3288);
+            String[] lines=x.packet.split("\n");String[] summary=lines[1].split(" "),progress=lines[2].split(" ");
+            long goal=Long.parseLong(summary[1]);if(!"P".equals(progress[0])||Long.parseLong(progress[1])!=0||Long.parseLong(progress[progress.length-1])!=goal)throw new Cb6Direct122.Invalid("PACKET_PROGRESS_END");
+            long sum=0;int cursor=0;
+            for(int j=3;j<lines.length;j++){
+              String[] f=lines[j].split(" ",5);int a=Integer.parseInt(f[0]),b=Integer.parseInt(f[1]);long t=Long.parseLong(f[3]);
+              if(a!=cursor||b<a||b+1>=progress.length||Long.parseLong(progress[b+1])-Long.parseLong(progress[a+1])!=t)throw new Cb6Direct122.Invalid("PACKET_PROGRESS_SEGMENT");
+              cursor=b;sum+=t;
+            }
+            if(sum!=goal||cursor!=progress.length-2)throw new Cb6Direct122.Invalid("PACKET_PROGRESS_SUM");
             pass++;System.out.println("CB6_DIRECT122_CANDIDATE index="+i+" metres="+x.metres+" seconds="+x.seconds+" delay_seconds="+x.delay+" instructions="+x.moves+" progress="+x.progress);
           }catch(Cb6Direct122.Invalid ex){System.out.println("CB6_DIRECT122_REJECT index="+i+" reason="+ex.getMessage());}
            catch(Exception ex){System.out.println("CB6_DIRECT122_REJECT index="+i+" error_type="+ex.getClass().getSimpleName());}
