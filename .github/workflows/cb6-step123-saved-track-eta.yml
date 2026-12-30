@@ -1,0 +1,126 @@
+name: CB6 Step123 saved route exact ETA measurement
+'on':
+  push:
+    branches:
+      - cb6-step123-route-diversity-isolated-20261231
+    paths:
+      - .github/workflows/cb6-step123-saved-track-eta.yml
+permissions:
+  contents: write
+jobs:
+  measure:
+    if: github.run_attempt == 1 && github.ref == 'refs/heads/cb6-step123-route-diversity-isolated-20261231'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - name: Generate ephemeral encryption certificate and publish certificate only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/cb6-saved-track"
+          mkdir -p "$d"
+          openssl req -new -newkey rsa:3072 -nodes -x509 -days 1 -subj '/CN=CB6 ephemeral saved route measurement' -keyout "$d/key.pem" -out "$d/cert.pem" 2>/dev/null
+          c="$(base64 -w0 "$d/cert.pem")"
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/step123/transfer/saved-track-eta-20261231-a.crt.pem" -f message="Step123 ephemeral public certificate for one saved route measurement" -f content="$c" -f branch="cb6-step123-route-diversity-isolated-20261231" >/dev/null
+          echo "EPHEMERAL_CERT_READY"
+          openssl x509 -in "$d/cert.pem" -noout -fingerprint -sha256
+      - name: Receive encrypted route and request ETA exactly once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/cb6-saved-track"
+          trap 'rm -rf "$d"' EXIT
+          for i in $(seq 1 90); do
+            if gh api "repos/$GITHUB_REPOSITORY/contents/step123/transfer/saved-track-eta-20261231-a.cms.b64?ref=cb6-step123-route-diversity-isolated-20261231" --jq .content > "$d/outer.b64" 2>/dev/null; then
+              base64 -d "$d/outer.b64" | base64 -d > "$d/route.cms"
+              break
+            fi
+            sleep 4
+          done
+          test -s "$d/route.cms"
+          openssl cms -decrypt -binary -inform DER -in "$d/route.cms" -recip "$d/cert.pem" -inkey "$d/key.pem" -out "$d/route.json" 2>/dev/null
+          export PRIVATE_ROUTE_JSON="$d/route.json"
+          unset GH_TOKEN
+          python3 - <<'PY'
+          import json, math, os, urllib.request, urllib.parse, urllib.error
+          from collections import defaultdict, Counter
+          from pathlib import Path
+          def dist(a,b):
+              x,y=math.radians(a[0]),math.radians(b[0]);dl=math.radians(b[1]-a[1])
+              return 12742000*math.asin(min(1,math.sqrt(math.sin((y-x)/2)**2+math.cos(x)*math.cos(y)*math.sin(dl/2)**2)))
+          def sample(p):
+              out=[p[0]]
+              for a,b in zip(p,p[1:]):
+                  n=max(1,math.ceil(dist(a,b)/40))
+                  for j in range(1,n+1): out.append((a[0]+(b[0]-a[0])*j/n,a[1]+(b[1]-a[1])*j/n))
+              return out
+          def coverage(a,b):
+              grid=defaultdict(list)
+              def cell(p): return math.floor(p[0]/.001),math.floor(p[1]/.001)
+              for p in b: grid[cell(p)].append(p)
+              hits=0
+              for p in a:
+                  x,y=cell(p)
+                  hits+=any(dist(p,q)<=100 for i in range(-2,3) for j in range(-2,3) for q in grid.get((x+i,y+j),()))
+              return round(100*hits/len(a),2)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          result={'scope':'exact user-provided saved route, no new route search, no source coordinate or response geometry publication','provider_calls':0}
+          try:
+              p=json.loads(Path(os.environ['PRIVATE_ROUTE_JSON']).read_text())
+              assert len(p)==2106 and all(len(a)==2 and -90<=a[0]<=90 and -180<=a[1]<=180 for a in p)
+              source_m=round(sum(dist(a,b) for a,b in zip(p,p[1:])))
+              assert abs(source_m-127421)<=2
+              result.update(source_points=len(p),source_geometry_m=source_m)
+              key=os.environ.get('TOMTOM_API_KEY','').strip()
+              if not key: raise RuntimeError('KEY_MISSING')
+              loc=':'.join(f'{a:.7f},{b:.7f}' for a,b in (p[0],p[-1]))
+              args=[('key',key),('apiVersion','2'),('routeType','fast'),('reconstructionMode','track'),('traffic','live'),('travelMode','car'),('avoid','tollRoads'),('maxAlternatives','0'),('routeRepresentation','polyline'),('sectionType','traffic'),('sectionType','motorway'),('sectionType','toll')]
+              url='https://api.tomtom.com/maps/orbis/routing/calculateRoute/'+loc+'/json?'+urllib.parse.urlencode(args)
+              req=urllib.request.Request(url,data=json.dumps({'supportingPoints':[{'latitude':a,'longitude':b} for a,b in p]},separators=(',',':')).encode(),headers={'Content-Type':'application/json','Accept':'application/json'},method='POST')
+              result['provider_calls']=1
+              with urllib.request.build_opener(NoRedirect()).open(req,timeout=65) as response:
+                  result['http_status']=response.status
+                  data=json.loads(response.read(24*1024*1024))
+              assert len(data['routes'])==1
+              route=data['routes'][0]; s=route['summary']
+              q=[]
+              for leg in route['legs']:
+                  part=[(v['latitude'],v['longitude']) for v in leg['points']]
+                  q.extend(part[1:] if q and part and q[-1]==part[0] else part)
+              sections=route.get('sections')
+              categories=Counter()
+              toll=0
+              for sec in sections or []:
+                  if sec.get('sectionType')=='TRAFFIC':
+                      cat=sec.get('simpleCategory')
+                      categories[cat if cat in ('JAM','ROAD_WORK','ROAD_CLOSURE','OTHER') else 'UNKNOWN']+=1
+                  if sec.get('sectionType')=='TOLL': toll+=1
+              a,b=sample(p),sample(q)
+              xy,yx=coverage(a,b),coverage(b,a)
+              result.update(tomtom_m=s['lengthInMeters'],tomtom_s=s['travelTimeInSeconds'],traffic_delay_s=s['trafficDelayInSeconds'],traffic_length_m=s.get('trafficLengthInMeters'),source_within_100m_pct=xy,returned_within_100m_pct=yx,start_gap_m=round(dist(p[0],q[0])),end_gap_m=round(dist(p[-1],q[-1])),traffic_categories=dict(categories),sections_present=isinstance(sections,list),toll_sections=toll if isinstance(sections,list) else None,geometry_diagnostic_pass=xy>=95 and yx>=95 and abs(s['lengthInMeters']-source_m)<=source_m*.02 and dist(p[0],q[0])<=100 and dist(p[-1],q[-1])<=100)
+          except urllib.error.HTTPError as e:
+              result['http_status']=e.code
+              try:
+                  code=json.loads(e.read(65536)).get('detailedError',{}).get('code')
+                  result['error']=code if code in ('CANNOT_RESTORE_BASEROUTE','NO_ROUTE_FOUND','BAD_INPUT','COMPUTE_TIME_LIMIT_EXCEEDED') else 'HTTP_ERROR'
+              except Exception: result['error']='HTTP_ERROR'
+          except Exception as e:
+              result['error']=type(e).__name__
+          finally:
+              Path('saved-track-report.json').write_text(json.dumps(result,indent=2)+'\n')
+              print('CB6_SAVED_TRACK_RESULT',json.dumps(result,separators=(',',':')),flush=True)
+          PY
+      - name: Preserve aggregate result only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP123_SAVED_TRACK_ETA_REPORT
+          path: saved-track-report.json
+          if-no-files-found: warn
+          retention-days: 7
