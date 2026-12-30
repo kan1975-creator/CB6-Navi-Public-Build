@@ -62,7 +62,7 @@ jobs:
         test "$complete" = 1
         base64 -d "$transport/input.b64" > "$transport/input.cms"
         openssl cms -decrypt -binary -inform DER -in "$transport/input.cms" -recip "$RUNNER_TEMP/cb6-step93a2-recipient/input-public.pem" -inkey "$transport/input-private.pem" -out "$transport/wrapper.zip"
-        echo "45f2b5b04d5342d2afcde8d65b93eca3e5ac72a96c31bc1109679bc7a2ab2dc1  $transport/wrapper.zip" | sha256sum -c -
+        echo "8dd899791213972d495ec73991697948f241a864be8bada3cfe700a8f34fd457  $transport/wrapper.zip" | sha256sum -c -
         python3 - <<'PYWRAPPER'
         import os,zipfile,hashlib
         from pathlib import Path
@@ -71,7 +71,7 @@ jobs:
             assert set(z.namelist())=={"step119-input.zip","delta123.zip"}
             (p/"kit.zip").write_bytes(z.read("step119-input.zip"))
             (t/"delta123.zip").write_bytes(z.read("delta123.zip"))
-        assert hashlib.sha256((t/"delta123.zip").read_bytes()).hexdigest()=="e816b4b9c85e8eb79d672c3350221772e874a220da580ea353b7c78c07b85a59"
+        assert hashlib.sha256((t/"delta123.zip").read_bytes()).hexdigest()=="087fe7a6751d992b21ec7eaf8a2e5300bc007562588c62ef921b2660032dded3"
         PYWRAPPER
         echo "19aea6073d515770f1ce091b4301d231b5b034c3e88347f03f96f10de639b164  $transport/kit.zip" | sha256sum -c -
         mkdir -p "$RUNNER_TEMP/cb6-step93a2-private"
