@@ -291,11 +291,28 @@ jobs:
         echo "Frida process confirmed"
         timeout 25s "$p/venv/bin/python" -c 'import frida; assert frida.get_usb_device(timeout=10).enumerate_processes()' > "$p/frida-probe.log" 2>&1
         echo "Frida device connection confirmed"
-        timeout 30s adb shell am start -W -n jp.cb6.navi/app.organicmaps.MwmActivity > "$p/launch.log" 2>&1
-        sleep 12
+        # Splash is the real app entry point; am start -W is not a map readiness signal.
+        timeout 30s adb shell am start -W -n jp.cb6.navi/app.organicmaps.SplashActivity > "$p/launch.log" 2>&1
+        ready=0
+        : > "$p/startup-state.log"
+        deadline=$((SECONDS + 150))
+        while (( SECONDS < deadline )); do
+          # Only component state, no logcat, UI text, intents or credentials.
+          state="$(timeout 8s adb shell dumpsys activity activities | tr -d '\r' | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity' | sed -nE 's#.* (jp\.cb6\.navi/[a-zA-Z0-9_.$]+).*#\1#p' | sort -u || true)"
+          printf '%s %s\n' "$SECONDS" "${state:-NO_CB6_RESUMED_ACTIVITY}" >> "$p/startup-state.log"
+          if printf '%s\n' "$state" | grep -Fxq 'jp.cb6.navi/app.organicmaps.MwmActivity'; then
+            ready=1
+            break
+          fi
+          sleep 3
+        done
+        if test "$ready" != 1; then
+          echo 'Map activity did not reach resumed state (startup diagnostic encrypted); no GPS test attempted.'
+          exit 1
+        fi
         timeout 20s adb shell pidof jp.cb6.navi > "$p/app-pid.log"
         test -s "$p/app-pid.log"
-        echo "CB6 activity process ready"
+        echo "CB6 map activity actually resumed"
         echo "Begin virtual GPS scenario"
         timeout --kill-after=10s 12m "$p/venv/bin/python" "$p/probe.py" > "$p/probe.log" 2>&1 || {
           # Never expose raw logs or exception strings (could include private routes).
@@ -439,7 +456,7 @@ jobs:
         if not (p/'evidence.json').exists():
          (p/'evidence.json').write_text(json.dumps({'status':'DEVICE_EVIDENCE_UNAVAILABLE','provider_requests':0,'apk_sha256':os.environ['APK_SHA']}))
         with zipfile.ZipFile(p/'evidence.zip','w',zipfile.ZIP_DEFLATED) as z:
-         for n in ('evidence.json','probe.log','install.log','frida-pid.log','frida-probe.log','launch.log','app-pid.log'):
+         for n in ('evidence.json','probe.log','install.log','frida-pid.log','frida-probe.log','launch.log','app-pid.log','startup-state.log'):
           if (p/n).exists():z.write(p/n,n)
         PYOUT
         openssl cms -encrypt -binary -aes-256-gcm -in "$p/evidence.zip" -outform DER -out "$RUNNER_TEMP/cb6-virtual123-output/evidence.cms" "$p/out-public.pem"
