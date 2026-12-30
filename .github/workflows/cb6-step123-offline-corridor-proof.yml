@@ -1,0 +1,147 @@
+name: CB6 Step123 offline corridor and verified free-road native proof
+'on':
+  push:
+    branches:
+    - cb6-step123-route-diversity-isolated-20261231
+    paths:
+    - .github/workflows/cb6-step123-offline-corridor-proof.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  route:
+    if: github.run_attempt == 1 && github.ref == 'refs/heads/cb6-step123-route-diversity-isolated-20261231'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+    - name: Restore unchanged embedded graph and existing formal fare policy
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: 'set -euo pipefail
+
+        mkdir -p work
+
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip" > work/runtime-artifact.zip
+
+        echo ''e87d228187a266714bbc88f97a0ed0e5e8b4ef560ad122ce51adb4d94fefbfad  work/runtime-artifact.zip''
+        | sha256sum -c -
+
+        unset GH_TOKEN GITHUB_TOKEN
+
+        python3 - <<''PY''
+
+        from pathlib import Path
+
+        from zipfile import ZipFile
+
+        import hashlib,json
+
+        p=Path(''work'')
+
+        def sha(f):return hashlib.sha256(f.read_bytes()).hexdigest()
+
+        with ZipFile(p/''runtime-artifact.zip'') as z:(p/''runtime.zip'').write_bytes(z.read(''runtime.zip''))
+
+        assert sha(p/''runtime.zip'')==''22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05''
+
+        with ZipFile(p/''runtime.zip'') as z:z.extractall(p/''graph'')
+
+        g=p/''graph''/''cb6-vh-50466133612''
+
+        assert sha(g/''SHA256SUMS'')==''536f103d442544ecc46e9888130446689c019adf075ddad9ae106d07c144f66f''
+
+        assert (g/''graph.id'').read_text().strip()==''50466133612''
+
+        c=json.loads((g/''config.template.json'').read_text().replace(''__CB6_PRIVATE__'',''/graph''))
+
+        c[''mjolnir''].update(tile_dir=''/graph/tiles'',tile_extract=''/work/tiles.tar'',traffic_extract=''/work/traffic-blank.tar'',concurrency=1)
+
+        c[''mjolnir''][''data_processing''][''scan_tar'']=False
+
+        c[''mjolnir''].pop(''traffic_extract'',None)
+
+        c[''mjolnir''].pop(''tile_extract'',None)
+
+        (p/''static.json'').write_text(json.dumps(c))
+
+        (p/''extract.json'').write_text(json.dumps(c))
+
+        PY
+
+        graph=$(realpath work/graph/cb6-vh-50466133612)
+
+        (cd "$graph"; sha256sum -c SHA256SUMS >/dev/null)
+
+        image=''ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43''
+
+        docker pull "$image"
+
+        printf ''%s'' ''ewogICJncmFwaCI6IDUwNDY2MTMzNjEyLAogICJmcmVlIjogWwogICAgNzM1NTEzMzg2MjQsCiAgICA3MzYxODQ0NzQ4OCwKICAgIDc2MTM1MDI5ODg4LAogICAgNzYyMzU2OTMxODQsCiAgICA3NjQwMzQ2NTM0NCwKICAgIDk3MTczNjU4NzUyLAogICAgOTgwNzk2Mjg0MTYsCiAgICA5ODI0NzQwMDU3NiwKICAgIDk5NDU1MzYwMTI4LAogICAgOTk1MjI0Njg5OTIsCiAgICA5OTU1NjAyMzQyNCwKICAgIDk5NjIzMTMyMjg4LAogICAgOTk3MjM3OTU1ODQsCiAgICAxMDExMzMwODE3MjgsCiAgICAxMDEyNjcyOTk0NTYsCiAgICAxMDEzMDA4NTM4ODgsCiAgICAxMDEzMzQ0MDgzMjAsCiAgICAxMDEzNjc5NjI3NTIsCiAgICAxMjA2OTUzMTU1ODQsCiAgICAxMjExMzE1MjMyMDAsCiAgICAxMjI3NzU2OTAzNjgsCiAgICAxMjI5MDk5MDgwOTYsCiAgICAxMzg5NDg5MjY1OTIsCiAgICAxMzkxODM4MDc2MTYsCiAgICAxMzkzODUxMzQyMDgsCiAgICAxMzk2NTM1Njk2NjQsCiAgICAxMzk3MjA2Nzg1MjgsCiAgICAxMzk5MjIwMDUxMjAsCiAgICAxMzk5ODkxMTM5ODQsCiAgICAxNDAwNTYyMjI4NDgsCiAgICAxNDAzMjQ2NTgzMDQsCiAgICAxNDU1MjU1OTUyNjQsCiAgICAxNDU1OTI3MDQxMjgsCiAgICAxNDU3MjY5MjE4NTYsCiAgICAxNDU3OTQwMzA3MjAsCiAgICAxNDU5MjgyNDg0NDgsCiAgICAxNDU5OTUzNTczMTIsCiAgICAxNDYyNjM3OTI3NjgsCiAgICAxNDYzOTgwMTA0OTYsCiAgICAxNDY1MzIyMjgyMjQsCiAgICAxNDY1OTkzMzcwODgsCiAgICAxNDY4MDA2NjM2ODAsCiAgICAxNDY4Njc3NzI1NDQsCiAgICAxNTM3MTI4NzY2NzIsCiAgICAxNTM4MTM1Mzk5NjgsCiAgICAxNTQwMTQ4NjY1NjAsCiAgICAxNTQwODE5NzU0MjQsCiAgICAxNTQyMTYxOTMxNTIsCiAgICAxNTQ0MTc1MTk3NDQsCiAgICAxNTQ0ODQ2Mjg2MDgsCiAgICAyNjA5MTkyODY5MTIsCiAgICAyNjEwNTM1MDQ2NDAsCiAgICAyNjE1OTAzNzU1NTIsCiAgICAyNjE3OTE3MDIxNDQsCiAgICAyNjE5OTMwMjg3MzYsCiAgICAyNjIwNjAxMzc2MDAsCiAgICAyNjIxOTQzNTUzMjgsCiAgICAyNjIzMjg1NzMwNTYsCiAgICAyODc1Mjc5NTE0ODgsCiAgICAyODc4Mjk5NDEzNzYsCiAgICAyODc5NjQxNTkxMDQsCiAgICAyODg1MDEwMzAwMTYsCiAgICAyODg3Njk0NjU0NzIsCiAgICAyODg4MzY1NzQzMzYsCiAgICAyODg5NzA3OTIwNjQsCiAgICAyODkyMzkyMjc1MjAsCiAgICAyODkzMDYzMzYzODQsCiAgICAzMTgyMzAyNTc0OTYsCiAgICAzMTg1OTkzNTYyNDgsCiAgICAzMTg3MDAwMTk1NDQsCiAgICAzMTg3NjcxMjg0MDgsCiAgICAzMTg5Njg0NTUwMDAsCiAgICAzMTkwMzU1NjM4NjQsCiAgICAzMTk1MDUzMjU5MTIsCiAgICAzMTk1NzI0MzQ3NzYsCiAgICAzMjAyMDk5Njg5ODQsCiAgICAzMjE4NTQxMzYxNTIsCiAgICAzMjgwMjgxNTE2NDAsCiAgICAzMjgxNjIzNjkzNjgsCiAgICAzMjgyMjk0NzgyMzIsCiAgICAzMjgzNjM2OTU5NjAsCiAgICAzMjg0OTc5MTM2ODgsCiAgICAzMjg3NjYzNDkxNDQsCiAgICAzMjg4MzM0NTgwMDgsCiAgICAzMzk1NzA4NzYyNDgsCiAgICAzNDEwNDcyNzEyNTYsCiAgICAzNjc5MjQzNzEyODgsCiAgICAzNjc5NTc5MjU3MjAsCiAgICAzNjgwNTg1ODkwMTYsCiAgICAzNjgwOTIxNDM0NDgsCiAgICAzNjgxOTI4MDY3NDQsCiAgICAzNjgyMjYzNjExNzYsCiAgICAzNjgyOTM0NzAwNDAsCiAgICAzNjgzMjcwMjQ0NzIsCiAgICAzNjk0MDA3NjYyOTYsCiAgICAzNjk1Njg1Mzg0NTYsCiAgICAzNjk2NjkyMDE3NTIsCiAgICAzNjk3MDI3NTYxODQsCiAgICAzNzE1MTQ2OTU1MTIsCiAgICAzNzE2NDg5MTMyNDAsCiAgICAzNzI2NTU1NDYyMDAsCiAgICAzNzMwOTE3NTM4MTYsCiAgICAzOTc4NTQ5MjQ2MzIsCiAgICAzOTc4ODg0NzkwNjQsCiAgICAzOTc5MjIwMzM0OTYsCiAgICAzOTc5NTU1ODc5MjgsCiAgICAzOTc5ODkxNDIzNjAsCiAgICAzOTgwMjI2OTY3OTIsCiAgICAzOTgwNTYyNTEyMjQsCiAgICAzOTgwODk4MDU2NTYsCiAgICAzOTgxMjMzNjAwODgsCiAgICAzOTgyNTc1Nzc4MTYsCiAgICA0MDI1MTg5OTA2ODAsCiAgICA0MDI1NTI1NDUxMTIsCiAgICA0MDMwODk0MTYwMjQsCiAgICA0MDM2NTk4NDEzNjgsCiAgICA0MDM4OTQ3MjIzOTIsCiAgICA0MDM5MjgyNzY4MjQsCiAgICA0MDQwMjg5NDAxMjAsCiAgICA0MDg1MjUyMzQwMDgsCiAgICA0MDg1OTIzNDI4NzIsCiAgICA0MDg2OTMwMDYxNjgsCiAgICA0MDg3MjY1NjA2MDAsCiAgICA0MDg4MjcyMjM4OTYsCiAgICA0MDg4NjA3NzgzMjgsCiAgICA0MDg5NjE0NDE2MjQsCiAgICA0MDkwNjIxMDQ5MjAsCiAgICA0MDkxMjkyMTM3ODQsCiAgICA0MDk2OTk2MzkxMjgsCiAgICA0MDk3MzMxOTM1NjAsCiAgICA0MDk4MDAzMDI0MjQsCiAgICA0MDk4Njc0MTEyODgsCiAgICA0MTAxNjk0MDExNzYsCiAgICA0MTIwODIwMDM4MDAsCiAgICA0MTIxNDkxMTI2NjQsCiAgICA0MTIxODI2NjcwOTYsCiAgICA0MTIyNDk3NzU5NjAsCiAgICA0MTIzMTY4ODQ4MjQsCiAgICA0MTIzODM5OTM2ODgsCiAgICA0MTI0ODQ2NTY5ODQsCiAgICA0MTI1MTgyMTE0MTYsCiAgICA0MTI1ODUzMjAyODAsCiAgICA0MTI2NTI0MjkxNDQsCiAgICA0MTI4NTM3NTU3MzYsCiAgICA0MTI4ODczMTAxNjgsCiAgICA0MTI5NTQ0MTkwMzIsCiAgICAxODAwNTY0Mzk5OTUyLAogICAgMTgwMDYzMTUwODgxNiwKICAgIDE4MDA2NjUwNjMyNDgsCiAgICAxODAwNzY1NzI2NTQ0LAogICAgMTgwMTEwMTI3MDg2NCwKICAgIDE4MDEzNjk3MDYzMjAsCiAgICAxODAxNTAzOTI0MDQ4LAogICAgMTgwMTU3MTAzMjkxMiwKICAgIDE4MDE2MDQ1ODczNDQsCiAgICAxODAxNzcyMzU5NTA0LAogICAgMTgwMzE4MTY0NTY0OCwKICAgIDE4MDMzNDk0MTc4MDgsCiAgICAxODAzNDUwMDgxMTA0LAogICAgMTgwMzU4NDI5ODgzMiwKICAgIDE4MDM2MTc4NTMyNjQsCiAgICAxODAzNjUxNDA3Njk2LAogICAgMTgwNDU1NzM3NzM2MCwKICAgIDE4MDQ2MjQ0ODYyMjQsCiAgICAxODA0NzI1MTQ5NTIwLAogICAgMTgwNDc5MjI1ODM4NCwKICAgIDE4MDYyMzUwOTg5NjAsCiAgICAxODA3NTQzNzIxODA4LAogICAgMTgwNzg0NTcxMTY5NiwKICAgIDE4MDgwNDcwMzgyODgsCiAgICAxODA4NDE2MTM3MDQwLAogICAgMTgwODQ4MzI0NTkwNCwKICAgIDE4MDg1ODM5MDkyMDAsCiAgICAxODA4NzUxNjgxMzYwLAogICAgMTgwODg1MjM0NDY1NiwKICAgIDE4MDkyMjE0NDM0MDgsCiAgICAxODEzMjgxNTI5NjgwLAogICAgMTgxMzMxNTA4NDExMiwKICAgIDE4MTM1ODM1MTk1NjgsCiAgICAxODEzNjUwNjI4NDMyLAogICAgMTgxMzg1MTk1NTAyNCwKICAgIDE4MjQ5OTIwMjY0NDgsCiAgICAxODI1Mjk0MDE2MzM2LAogICAgMTg0NDg1NjI1MDE5MiwKICAgIDE4NDQ5MjMzNTkwNTYsCiAgICAxODQ2MDY0MjA5NzQ0LAogICAgMTg0NjEzMTMxODYwOCwKICAgIDE4NDYzOTk3NTQwNjQsCiAgICAxODQ2NDY2ODYyOTI4LAogICAgMTg0NjYwMTA4MDY1NiwKICAgIDE4NTcwMzY1MDkwMDgsCiAgICAxODU3MTAzNjE3ODcyLAogICAgMTg1NzE3MDcyNjczNiwKICAgIDE4NTcyMzc4MzU2MDAsCiAgICAxODU3NTA2MjcxMDU2LAogICAgMTg1NzcwNzU5NzY0OCwKICAgIDE4NTg1ODAwMTI4ODAsCiAgICAxODU4NjQ3MTIxNzQ0LAogICAgMTg1ODcxNDIzMDYwOCwKICAgIDE4NTg3ODEzMzk0NzIsCiAgICAxODU4ODQ4NDQ4MzM2LAogICAgMTg1ODg4MjAwMjc2OCwKICAgIDE4NTg5ODI2NjYwNjQsCiAgICAxODU5MTE2ODgzNzkyLAogICAgMTg1OTQxODg3MzY4MCwKICAgIDE4NjA2OTM5NDIwOTYsCiAgICAxODYwODk1MjY4Njg4LAogICAgMTg2MTg2ODM0NzIxNiwKICAgIDE4NjMxNzY5NzAwNjQsCiAgICAxODYzMjEwNTI0NDk2LAogICAgMTg2MzI0NDA3ODkyOCwKICAgIDIzNTI3MDI1Nzg1MTIsCiAgICAyMzUzMTcyMzQwNTYwLAogICAgMjM1NDU4MTYyNjcwNCwKICAgIDIzNTQ4NTAwNjIxNjAsCiAgICAyMzU1NDU0MDQxOTM2LAogICAgMjM2OTM0NTU3Njc4NCwKICAgIDIzNjk0Nzk3OTQ1MTIsCiAgICAyMzY5ODE1MzM4ODMyLAogICAgMjM3MDA4Mzc3NDI4OCwKICAgIDIzNzAxNTA4ODMxNTIsCiAgICAyMzcwMzUyMjA5NzQ0LAogICAgMjM3MDQ4NjQyNzQ3MiwKICAgIDIzNzA1NTM1MzYzMzYsCiAgICAyMzcwNjIwNjQ1MjAwLAogICAgMjM3MDgyMTk3MTc5MiwKICAgIDIzNzA4ODkwODA2NTYsCiAgICAyMzcxMDIzMjk4Mzg0LAogICAgMjM3MTI5MTczMzg0MCwKICAgIDIzNzEzNTg4NDI3MDQsCiAgICAyMzcxNDI1OTUxNTY4LAogICAgMjM3MTQ5MzA2MDQzMiwKICAgIDIzNzE2MjcyNzgxNjAsCiAgICAyMzcxODI4NjA0NzUyLAogICAgMjM3MTg5NTcxMzYxNiwKICAgIDIzNzIwMjk5MzEzNDQsCiAgICAyMzcyMjMxMjU3OTM2LAogICAgMjM3MjM2NTQ3NTY2NCwKICAgIDIzNzI0OTk2OTMzOTIsCiAgICAyMzcyNjMzOTExMTIwLAogICAgMjM3Mjc2ODEyODg0OCwKICAgIDI2NTc0MTAzNzU1MDQsCiAgICAyNjU3NTExMDM4ODAwLAogICAgMjY1NzU0NDU5MzIzMiwKICAgIDI2NTc2MTE3MDIwOTYsCiAgICAyNjU3NjQ1MjU2NTI4LAogICAgMjY1NzcxMjM2NTM5MiwKICAgIDI2NTc3NDU5MTk4MjQsCiAgICAyNjU4MDgxNDY0MTQ0LAogICAgMjY1ODExNTAxODU3NiwKICAgIDI2NTgyODI3OTA3MzYsCiAgICAyNjU4ODg2NzcwNTEyLAogICAgMjY1OTI1NTg2OTI2NCwKICAgIDI2NTkyODk0MjM2OTYsCiAgICAyNjU5MzkwMDg2OTkyLAogICAgMjY1OTQ1NzE5NTg1NiwKICAgIDI2NjA2NjUxNTU0MDgsCiAgICAyNjYwNzMyMjY0MjcyLAogICAgMjY2MDc2NTgxODcwNCwKICAgIDI2NjA3OTkzNzMxMzYsCiAgICAyNjYwODMyOTI3NTY4LAogICAgMjY2MDg2NjQ4MjAwMCwKICAgIDI2NjA5MzM1OTA4NjQsCiAgICAyNjYxMDAwNjk5NzI4LAogICAgMjY2MTAzNDI1NDE2MCwKICAgIDI2NjEwNjc4MDg1OTIsCiAgICAyNjYxNTM3NTcwNjQwLAogICAgMjY2MTU3MTEyNTA3MiwKICAgIDI2NjE2NzE3ODgzNjgsCiAgICAyNjYxNzM4ODk3MjMyLAogICAgMjY2MTgwNjAwNjA5NiwKICAgIDI2NjE4NzMxMTQ5NjAsCiAgICAyNjYxOTQwMjIzODI0LAogICAgMjY2MjAwNzMzMjY4OCwKICAgIDI2NjIwNzQ0NDE1NTIsCiAgICAyNjYyMTQxNTUwNDE2LAogICAgMjY2MjM0Mjg3NzAwOCwKICAgIDI2NjI0NzcwOTQ3MzYsCiAgICAyNjYyNjc4NDIxMzI4LAogICAgMjY2Mjc0NTUzMDE5MiwKICAgIDI2NjI4MTI2MzkwNTYsCiAgICAyNjYyODc5NzQ3OTIwLAogICAgMjY2MjkxMzMwMjM1MiwKICAgIDI2NjQzNTYxNDI5MjgsCiAgICAyNjY0NDIzMjUxNzkyLAogICAgMjY2NDQ5MDM2MDY1NiwKICAgIDI2NjQ1NTc0Njk1MjAsCiAgICAyNjY0NjI0NTc4Mzg0LAogICAgMjY2NDY1ODEzMjgxNiwKICAgIDI2NjQ3NTg3OTYxMTIsCiAgICAyNjY0ODI1OTA0OTc2LAogICAgMjY2NDg1OTQ1OTQwOCwKICAgIDI2NjQ5NjAxMjI3MDQsCiAgICAyNjY1MDI3MjMxNTY4LAogICAgMjY2NTA5NDM0MDQzMiwKICAgIDI2NjUxNjE0NDkyOTYsCiAgICAyNjY1MjI4NTU4MTYwLAogICAgMjY2NTI5NTY2NzAyNCwKICAgIDI2NjUzNjI3NzU4ODgsCiAgICAyNjcwMDkzOTUwODAwLAogICAgMjY3MDE2MTA1OTY2NCwKICAgIDI2NzAyMjgxNjg1MjgsCiAgICAyNjcwMjk1Mjc3MzkyLAogICAgMjY3MDM2MjM4NjI1NiwKICAgIDI2NzA0Mjk0OTUxMjAsCiAgICAyNjcwNDk2NjAzOTg0LAogICAgMjY3MTQzNjEyODA4MCwKICAgIDI2NzE1MDMyMzY5NDQsCiAgICAyNjcxNTM2NzkxMzc2LAogICAgMjY3MTYwMzkwMDI0MCwKICAgIDI2NzE3MzgxMTc5NjgsCiAgICAyNjcyMDQwMTA3ODU2LAogICAgMjY3MjEwNzIxNjcyMCwKICAgIDI2NzIxNzQzMjU1ODQsCiAgICAyNjcyMjA3ODgwMDE2LAogICAgMjY3MjI3NDk4ODg4MCwKICAgIDI2NzI1MDk4Njk5MDQsCiAgICAyNjcyNzQ0NzUwOTI4LAogICAgMjY3Mjg3ODk2ODY1NiwKICAgIDI2NzM3ODQ5MzgzMjAsCiAgICAyNjc0MTIwNDgyNjQwLAogICAgMjY3NTAyNjQ1MjMwNCwKICAgIDI2NzU3OTgyMDQyNDAsCiAgICAyNjc2MjM0NDExODU2LAogICAgMjY3NjM2ODYyOTU4NCwKICAgIDI2NzY1MzY0MDE3NDQsCiAgICAyNjc4NzUwOTk0MjU2LAogICAgMjY3ODgxODEwMzEyMAogIF0sCiAgInBhaWQiOiBbCiAgICAyNjg3ODQ0MjQ1MzI4LAogICAgMjY4ODExMjY4MDc4NCwKICAgIDI2OTM0NDc4MzU0NzIsCiAgICAyNjkzNDgxMzg5OTA0LAogICAgMjY5MzY0OTE2MjA2NCwKICAgIDE5MjIxNjU2NjE1MjAsCiAgICAxOTIyMjMyNzcwMzg0CiAgXSwKICAicGFydGlhbCI6IFsKICAgIDI2MTE4NzcyMjM2OCwKICAgIDI2MTQ1NjE1NzgyNAogIF0sCiAgImFjY2VzcyI6IFsKICAgIHsKICAgICAgInJvYWQiOiAiRTM4IiwKICAgICAgIm5hbWUiOiAi5pys5YilSUMiLAogICAgICAidHJhY2UiOiAiZWFzdC0wIiwKICAgICAgImNoYWluIjogWwogICAgICAgIDY3OTkxMzg0MTI0MSwKICAgICAgICA2ODAwMTQ1MDQ1MzcsCiAgICAgICAgNjgwMjE1ODMxMTI5LAogICAgICAgIDI2Nzg3NTA5OTQyNTYKICAgICAgXSwKICAgICAgImRpcmVjdGlvbiI6ICJlbnRyeSIKICAgIH0sCiAgICB7CiAgICAgICJyb2FkIjogIkUzOCIsCiAgICAgICJuYW1lIjogIuW6tui3r0lDIiwKICAgICAgInRyYWNlIjogImVhc3QtMCIsCiAgICAgICJjaGFpbiI6IFsKICAgICAgICA0MTI1ODUzMjAyODAsCiAgICAgICAgODE1NDExMjYwOSwKICAgICAgICA0MDk0MDI2MzM3LAogICAgICAgIDQyNjE3OTg0OTcKICAgICAgXSwKICAgICAgImRpcmVjdGlvbiI6ICJleGl0IgogICAgfSwKICAgIHsKICAgICAgInJvYWQiOiAiRTUiLAogICAgICAibmFtZSI6ICLlh73ppKjmlrDpgZPlhaXlj6MiLAogICAgICAidHJhY2UiOiAid2VzdC0xIiwKICAgICAgImNoYWluIjogWwogICAgICAgIDE1MTU5ODk0NzQ1NiwKICAgICAgICAxNTEyNjM0MDMxMzYsCiAgICAgICAgMTUyNTM4NDcxNTUyLAogICAgICAgIDE1MjYwNTU4MDQxNiwKICAgICAgICAxNTM3MTI4NzY2NzIKICAgICAgXSwKICAgICAgImRpcmVjdGlvbiI6ICJlbnRyeSIKICAgIH0sCiAgICB7CiAgICAgICJyb2FkIjogIkU1IiwKICAgICAgIm5hbWUiOiAi5LiD6aOv6Jek5Z+OSUMiLAogICAgICAidHJhY2UiOiAid2VzdC0xIiwKICAgICAgImNoYWluIjogWwogICAgICAgIDEyMjkwOTkwODA5NiwKICAgICAgICAxMjMxNDQ3ODkxMjAsCiAgICAgICAgMTIzNzQ4NzY4ODk2CiAgICAgIF0sCiAgICAgICJkaXJlY3Rpb24iOiAiZXhpdCIKICAgIH0sCiAgICB7CiAgICAgICJyb2FkIjogIkU2MiIsCiAgICAgICJuYW1lIjogIuWbvemBkzIzM+WPt+OBi+OCieOBruWFpeWPoyIsCiAgICAgICJjaGFpbiI6IFsKICAgICAgICAxODA3NDc2NjEyOTQ0LAogICAgICAgIDE4MDcwNDA0MDUzMjgsCiAgICAgICAgMTgwNzA3Mzk1OTc2MCwKICAgICAgICAxODA3MjQxNzMxOTIwLAogICAgICAgIDE4MDc1NDM3MjE4MDgKICAgICAgXSwKICAgICAgImRpcmVjdGlvbiI6ICJlbnRyeSIsCiAgICAgICJ0cmFjZSI6ICJmaW5hbC10cmFjZTEuanNvbiIKICAgIH0sCiAgICB7CiAgICAgICJyb2FkIjogIkU2MiIsCiAgICAgICJuYW1lIjogIueVmeiQjElDIiwKICAgICAgImNoYWluIjogWwogICAgICAgIDE4NDQ5MjMzNTkwNTYsCiAgICAgICAgMTg0NDcyMjAzMjQ2NCwKICAgICAgICAxODQ0NjIxMzY5MTY4CiAgICAgIF0sCiAgICAgICJkaXJlY3Rpb24iOiAiZXhpdCIsCiAgICAgICJ0cmFjZSI6ICJmaW5hbC10cmFjZTEuanNvbiIKICAgIH0sCiAgICB7CiAgICAgICJyb2FkIjogIkU2MiIsCiAgICAgICJuYW1lIjogIueVmeiQjOWkp+WSjOeUsElDIiwKICAgICAgImRpcmVjdGlvbiI6ICJleGl0IiwKICAgICAgInRyYWNlIjogIm93YWRhX3RyYWNlX3Jlc3BvbnNlLmpzb24iLAogICAgICAiY2hhaW4iOiBbCiAgICAgICAgMTg1ODk4MjY2NjA2NCwKICAgICAgICAxODU5MTUwNDM4MjI0LAogICAgICAgIDE4NTk1ODY2NDU4NDAsCiAgICAgICAgMTg1OTQ4NTk4MjU0NCwKICAgICAgICAxODU5NjUzNzU0NzA0LAogICAgICAgIDE4NTk4NTUwODEyOTYKICAgICAgXQogICAgfSwKICAgIHsKICAgICAgInJvYWQiOiAiRTYyIiwKICAgICAgIm5hbWUiOiAi55WZ6JCM5aSn5ZKM55SwSUMiLAogICAgICAiZGlyZWN0aW9uIjogImV4aXQiLAogICAgICAidHJhY2UiOiAib3dhZGFfc291dGhfdHJhY2VfcmVzcG9uc2UuanNvbiIsCiAgICAgICJjaGFpbiI6IFsKICAgICAgICAxODU4OTgyNjY2MDY0LAogICAgICAgIDE4NTkxNTA0MzgyMjQsCiAgICAgICAgMTg1OTU4NjY0NTg0MCwKICAgICAgICAxODU5NDg1OTgyNTQ0LAogICAgICAgIDE4NTk2NTM3NTQ3MDQsCiAgICAgICAgMTg1OTgyMTUyNjg2NAogICAgICBdCiAgICB9LAogICAgewogICAgICAicm9hZCI6ICJFNjIiLAogICAgICAibmFtZSI6ICLmsrznlLBJQyIsCiAgICAgICJkaXJlY3Rpb24iOiAiZW50cnkiLAogICAgICAidHJhY2UiOiAidHJhY2UtMC5qc29uIiwKICAgICAgImNoYWluIjogWwogICAgICAgIDE4MTYwNjY1NDc1MzYsCiAgICAgICAgMTgxNTk5OTQzODY3MiwKICAgICAgICAxODE1MDkzNDY5MDA4LAogICAgICAgIDE4MTM4NTE5NTUwMjQKICAgICAgXQogICAgfSwKICAgIHsKICAgICAgInJvYWQiOiAiRTYyIiwKICAgICAgIm5hbWUiOiAi5YyX56uc44Gy44G+44KP44KKSUMiLAogICAgICAiZGlyZWN0aW9uIjogImV4aXQiLAogICAgICAidHJhY2UiOiAidHJhY2UtMC5qc29uIiwKICAgICAgImNoYWluIjogWwogICAgICAgIDE4MDYyMzUwOTg5NjAsCiAgICAgICAgMTgwNjEwMDg4MTIzMiwKICAgICAgICAxODA3MzQyMzk1MjE2LAogICAgICAgIDE4MDcxMDc1MTQxOTIsCiAgICAgICAgMTgwNjk3MzI5NjQ2NAogICAgICBdCiAgICB9CiAgXQp9''
+        | base64 -d > work/formal-policy.json
+
+        echo ''42d969224a523aef4f5e7b2bebefb22d5917ef14b42ec08abcfcb238065c1086  work/formal-policy.json''
+        | sha256sum -c -
+
+        '
+    - name: New bounded offline corridor probe, no online service
+      run: "set -euo pipefail\numask 077\ngraph=$(realpath work/graph/cb6-vh-50466133612)\n\
+        image='ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43'\n\
+        docker run -d --name cb6-123-offline --network=none --user \"$(id -u):$(id\
+        \ -g)\" -v \"$graph:/graph:ro\" -v \"$(realpath work):/work\" --entrypoint\
+        \ sleep \"$image\" infinity >/dev/null\ntrap 'docker rm -f cb6-123-offline\
+        \ >/dev/null 2>&1 || true' EXIT\ncat > offline_probe.py <<'PY123'\nimport\
+        \ json,subprocess,math,copy,hashlib,sys\nfrom pathlib import Path\nw=Path('work');\
+        \ graph=w/'graph/cb6-vh-50466133612'\npolicy=json.loads((w/'formal-policy.json').read_text())\n\
+        assert policy['graph']==50466133612 and len(policy['free'])==328 and len(policy['paid'])==7\
+        \ and len(policy['partial'])==2\nfree=set(policy['free']); paid=set(policy['paid']);\
+        \ partial=set(policy['partial'])\nbase=json.loads((graph/'request.json').read_text())\n\
+        prefs=json.loads((graph/'preferences.json').read_text())\ndef native(action,\
+        \ req):\n p=subprocess.run(['docker','exec','cb6-123-offline','valhalla_service','/work/static.json',action,json.dumps(req,separators=(',',':'))],capture_output=True,text=True,timeout=85)\n\
+        \ for line in [p.stdout]+p.stdout.splitlines()[::-1]:\n  try:\n   d=json.loads(line)\n\
+        \   if isinstance(d,dict):return d\n  except ValueError:pass\n return {'error':'native\
+        \ execution failed','returncode':p.returncode}\ndef polyline(s):\n i=0; a=b=0;\
+        \ pts=[]\n def read():\n  nonlocal i\n  n=0;sh=0\n  while True:\n   v=ord(s[i])-63;i+=1;n|=(v&31)<<sh;sh+=5\n\
+        \   if v<32:return ~(n>>1) if n&1 else n>>1\n while i<len(s):a+=read();b+=read();pts.append((a/1e6,b/1e6))\n\
+        \ return pts\ndef distance(a,b):\n phi=math.radians((a[0]+b[0])/2)\n return\
+        \ 111195*math.hypot(a[0]-b[0],(a[1]-b[1])*math.cos(phi))\ndef point_near(pts,p,limit):\n\
+        \ return any(distance(q,p)<limit for q in pts)\ndef express(e):\n return e.get('road_class')=='motorway'\
+        \ or any(__import__('re').fullmatch(r'E[0-9]+[A-Z]?',s) or any(n in s for\
+        \ n in ['高速道路','自動車道','料金所','有料道路']) for s in e.get('names',[]))\ndef row(trip):\n\
+        \ s=trip['summary'];leg=trip['legs'][0];shape=leg['shape'];pts=polyline(shape)\n\
+        \ tr=native('trace_attributes',{'costing':'auto','units':'kilometers','shape_match':'edge_walk','encoded_polyline':shape,'filters':{'action':'include','attributes':['edge.id','edge.length','edge.toll','edge.use','edge.road_class','edge.names']}})\n\
+        \ edges=tr.get('edges',[])\n r={'km':s['length'],'seconds':s['time_unweighted']\
+        \ if 'time_unweighted'in s else s['time'],'named_recost':'time_unweighted'in\
+        \ s,'hamamasu_near':point_near(pts,(43.600,141.388),4000),'ofuyu_near':point_near(pts,(43.741228,141.341773),3500),'edge_walk':bool(edges),'edge_count':len(edges),'free_policy_km':round(sum(e.get('length',0)\
+        \ for e in edges if e.get('id') in free and express(e)),3),'motorway_km':round(sum(e.get('length',0)\
+        \ for e in edges if e.get('road_class')=='motorway'),3),'road_toll_count':sum(bool(e.get('toll'))\
+        \ for e in edges),'paid_policy_edges':sum(e.get('id') in paid for e in edges),'partial_policy_edges':sum(e.get('id')\
+        \ in partial for e in edges),'unknown_express_edges':sum(express(e) and e.get('id')\
+        \ not in free and e.get('id') not in paid and e.get('use')!='ramp' for e in\
+        \ edges),'leg_count':len(trip['legs']),'maneuvers':len(leg.get('maneuvers',[]))}\n\
+        \ return r\nxy={'sapporo_rumoi':[(43.1122,141.3666),(43.9408,141.6365)],'fukagawa_rumoi':[(43.7210,142.0410),(43.9408,141.6365)],'hamamasu_rumoi':[(43.60183,141.383566),(43.9408,141.6365)]}\n\
+        out={'graph':'50466133612','scope':'new offline OD only; original embedded\
+        \ graph; formal-policy counts; NOT full product Java audit','provider_calls':0,'raw_geometry_saved':False,'config':'static\
+        \ freeflow/constrained/predicted, not live traffic','profiles':[]}\nfor place,profile,highway,exhigh,pref\
+        \ in [('sapporo_rumoi','production-preferences',1.0,False,True),('sapporo_rumoi','ordinary',.5,True,False),('sapporo_rumoi','free-oriented',1.0,False,False),('fukagawa_rumoi','free-oriented',1.0,False,True),('hamamasu_rumoi','coastal-connectivity',.5,True,False)]:\n\
+        \ req=copy.deepcopy(base);ends=xy[place];req['locations']=[{'lat':a,'lon':b}\
+        \ for a,b in ends];req['units']='kilometers';req['alternates']=2;req['shape_format']='polyline6'\n\
+        \ req['costing_options']['auto'].update(exclude_tolls=True,use_tolls=0.0,exclude_highways=exhigh,use_highways=highway,speed_types=['freeflow','constrained','predicted'],ignore_closures=False)\n\
+        \ req['linear_cost_factors']=[]\n if pref:\n  for line in prefs:\n   if any(min(ends[0][1],ends[1][1])-.65<x<max(ends[0][1],ends[1][1])+.65\
+        \ and min(ends[0][0],ends[1][0])-.4<y<max(ends[0][0],ends[1][0])+.4 for x,y\
+        \ in line):\n    req['linear_cost_factors'].append({'type':'Feature','geometry':{'type':'LineString','coordinates':line},'properties':{'factor':.5}})\n\
+        \ for rc in req.get('recostings',[]):rc.update(speed_types=['freeflow','constrained','predicted'],ignore_closures=False)\n\
+        \ resp=native('route',req)\n entry={'od':place,'profile':profile,'candidates':[]}\n\
+        \ if 'trip' in resp:\n  for v in [resp]+resp.get('alternates',[]):\n   try:entry['candidates'].append(row(v['trip']))\n\
+        \   except Exception as e:entry['candidates'].append({'error_type':type(e).__name__})\n\
+        \ else:entry['error_code']=resp.get('error_code',resp.get('returncode','NO_TRIP'))\n\
+        \ out['profiles'].append(entry);print('OFFLINE123_PROFILE',json.dumps(entry,separators=(',',':')),flush=True)\n\
+        (w/'offline-report.json').write_text(json.dumps(out,indent=2)+'\\n')\nprint('OFFLINE123_REPORT_COMPLETE')\n\
+        PY123\npython3 offline_probe.py\n"
+    - name: Preserve aggregate evidence only
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP123_OFFLINE_CORRIDOR_REPORT
+        path: work/offline-report.json
+        if-no-files-found: error
+        retention-days: 7
