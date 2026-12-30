@@ -1,0 +1,105 @@
+name: CB6 Step120 encrypted product recovery split only
+'on':
+  push:
+    branches:
+    - cb6-step120-product-isolated-20261230
+    paths:
+    - .github/workflows/cb6-step120-encrypted-split.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  split:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/cb6-step120-product-isolated-20261230'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+    - name: Split existing encrypted Step120 product artifact after original SHA256 verification
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: 'set -euo pipefail
+
+        umask 077
+
+        mkdir -p split
+
+        # Existing CMS-encrypted outer artifact only; no build, key or plaintext APK.
+
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18235395523/zip" > split/original.zip
+
+        [ "$(stat -c%s split/original.zip)" = 342851173 ]
+
+        echo ''dd93724d9be00fc586454c18e66a6f0e098b12e5369aac5253bc664fde2dbd64  split/original.zip'' | sha256sum -c -
+
+        split -b 64M -d -a 1 split/original.zip split/chunk-
+
+        python3 - <<''PY''
+
+        from pathlib import Path
+
+        import hashlib,json
+
+        p=Path(''split'');files=sorted(p.glob(''chunk-*''));assert len(files)==6
+
+        sha=lambda f:hashlib.sha256(f.read_bytes()).hexdigest()
+
+        manifest={''artifact_id'':18235395523,''original_bytes'':342851173,''original_sha256'':''dd93724d9be00fc586454c18e66a6f0e098b12e5369aac5253bc664fde2dbd64'',''chunks'':[{''name'':x.name,''bytes'':x.stat().st_size,''sha256'':sha(x)}
+        for x in files]}
+
+        assert sum(x[''bytes''] for x in manifest[''chunks''])==manifest[''original_bytes'']
+
+        (p/''manifest.json'').write_text(json.dumps(manifest,indent=2)+''\n'')
+
+        PY
+
+        rm split/original.zip
+
+        '
+    - uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP120_ENCRYPTED_CHUNK_0
+        path: split/chunk-0
+        compression-level: 0
+        retention-days: 7
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP120_ENCRYPTED_CHUNK_1
+        path: split/chunk-1
+        compression-level: 0
+        retention-days: 7
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP120_ENCRYPTED_CHUNK_2
+        path: split/chunk-2
+        compression-level: 0
+        retention-days: 7
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP120_ENCRYPTED_CHUNK_3
+        path: split/chunk-3
+        compression-level: 0
+        retention-days: 7
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP120_ENCRYPTED_CHUNK_4
+        path: split/chunk-4
+        compression-level: 0
+        retention-days: 7
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP120_ENCRYPTED_CHUNK_5
+        path: split/chunk-5
+        compression-level: 0
+        retention-days: 7
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP120_ENCRYPTED_SPLIT_MANIFEST
+        path: split/manifest.json
+        retention-days: 7
+        if-no-files-found: error
