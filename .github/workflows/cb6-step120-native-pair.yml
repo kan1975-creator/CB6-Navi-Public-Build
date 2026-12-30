@@ -1,0 +1,128 @@
+name: CB6 Step120 new native paired route and ETA offline
+'on':
+  push:
+    branches:
+    - cb6-step120-product-isolated-20261230
+    paths:
+    - .github/workflows/cb6-step120-native-pair.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  paired:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/cb6-step120-product-isolated-20261230'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 22
+    steps:
+    - name: Restore fixed verified graph and native v3 traffic template (no OSM acquisition)
+      env:
+        GH_TOKEN: ${{ github.token }}
+      shell: bash
+      run: 'set -euo pipefail
+
+        mkdir -p work
+
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip" > work/runtime-artifact.zip
+
+        echo ''e87d228187a266714bbc88f97a0ed0e5e8b4ef560ad122ce51adb4d94fefbfad  work/runtime-artifact.zip'' | sha256sum -c
+        -
+
+        unset GH_TOKEN GITHUB_TOKEN
+
+        python3 - <<''PY''
+
+        from pathlib import Path
+
+        from zipfile import ZipFile
+
+        import hashlib,json
+
+        p=Path(''work'')
+
+        def sha(f):return hashlib.sha256(f.read_bytes()).hexdigest()
+
+        with ZipFile(p/''runtime-artifact.zip'') as z:(p/''runtime.zip'').write_bytes(z.read(''runtime.zip''))
+
+        assert sha(p/''runtime.zip'')==''22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05''
+
+        with ZipFile(p/''runtime.zip'') as z:z.extractall(p/''graph'')
+
+        g=p/''graph''/''cb6-vh-50466133612''
+
+        assert sha(g/''SHA256SUMS'')==''536f103d442544ecc46e9888130446689c019adf075ddad9ae106d07c144f66f''
+
+        assert (g/''graph.id'').read_text().strip()==''50466133612''
+
+        c=json.loads((g/''config.template.json'').read_text().replace(''__CB6_PRIVATE__'',''/graph''))
+
+        c[''mjolnir''].update(tile_dir=''/graph/tiles'',tile_extract=''/work/tiles.tar'',traffic_extract=''/work/traffic-blank.tar'',concurrency=1)
+
+        c[''mjolnir''][''data_processing''][''scan_tar'']=False
+
+        (p/''extract.json'').write_text(json.dumps(c))
+
+        PY
+
+        graph=$(realpath work/graph/cb6-vh-50466133612)
+
+        (cd "$graph"; sha256sum -c SHA256SUMS >/dev/null)
+
+        image=''ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43''
+
+        docker pull "$image"
+
+        docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$graph:/graph:ro" -v "$(realpath work):/work" --entrypoint
+        valhalla_build_extract "$image" -c /work/extract.json -t -v
+
+        test "$(stat -c%s work/traffic-blank.tar)" = 20459520
+
+        '
+    - name: New actual native route, fixed-path ETA and replan with controlled directed speeds
+      run: "set -euo pipefail\numask 077\nimage='ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43'\n\
+        graph=$(realpath work/graph/cb6-vh-50466133612)\ndocker run -d --name cb6-120-valhalla --network=none --user \"$(id\
+        \ -u):$(id -g)\" -v \"$graph:/graph:ro\" -v \"$(realpath work):/work\" --entrypoint sleep \"$image\" infinity >/dev/null\n\
+        trap 'docker rm -f cb6-120-valhalla >/dev/null 2>&1 || true; rm -f work/step120-test-traffic.tar' EXIT\npython3 -\
+        \ <<'PY120'\nimport json,subprocess,struct,math,hashlib,time\nfrom pathlib import Path\nw=Path('work'); result=w/'step120-host-report.json'\n\
+        report={'step':120,'source':'CONTROLLED_SYNTHETIC_SPEED_ON_EXISTING_NATIVE_GRAPH','native_graph':'50466133612','corrected_product_view':False,'provider_calls':0,'apk_rebuild':False,'prior_pass_retest':False,'test_scope':'new\
+        \ route, exact directed interior edges only, native route/trace recost before and after'}\ndef call(config,action,request):\n\
+        \    p=subprocess.run(['docker','exec','cb6-120-valhalla','valhalla_service','/work/'+config,action,json.dumps(request,separators=(',',':'))],capture_output=True,text=True,timeout=90)\n\
+        \    if p.returncode:raise RuntimeError('native '+action+' process failed: '+str(p.returncode))\n    if 'Invalid filter\
+        \ attribute' in p.stderr or 'Invalid filter attribute' in p.stdout:raise RuntimeError('native filter rejected')\n\
+        \    try:data=json.loads(p.stdout)\n    except json.JSONDecodeError:\n      data=None\n      for line in p.stdout.splitlines()[::-1]:\n\
+        \        try:data=json.loads(line);break\n        except json.JSONDecodeError:continue\n      if data is None:raise\
+        \ RuntimeError('native output not JSON')\n    if 'error' in data:raise RuntimeError('native service error '+str(data.get('error_code','unknown')))\n\
+        \    return data\n# Fixed public-area test OD, not the user's location; no live-provider input.\nloc=[{'lat':43.0618,'lon':141.3545},{'lat':43.1035,'lon':141.3275}]\n\
+        static_flow=['freeflow','constrained','predicted'];traffic_flow=static_flow+['current']\ndef request(flow):\n    return\
+        \ {'locations':loc,'costing':'auto','units':'kilometers','shape_format':'polyline6','date_time':{'type':0},'costing_options':{'auto':{'use_tolls':0.0,'exclude_tolls':True,'speed_types':flow,'ignore_closures':False}},'recostings':[{'costing':'auto','name':'unweighted','speed_types':flow,'ignore_closures':False}]}\n\
+        attrs=['edge.id','edge.road_class','edge.length','edge.speed','matched.point','matched.type','matched.edge_index','matched.distance_along_edge','matched.distance_from_trace_point']\n\
+        def trace(shape,cfg):\n    d=call(cfg,'trace_attributes',{'costing':'auto','units':'kilometers','shape_match':'edge_walk','encoded_polyline':shape,'filters':{'action':'include','attributes':attrs}})\n\
+        \    return d['edges']\ndef summary(r):\n    t=r['trip'];s=t['summary'];leg=t['legs'][0];seconds=float(s['time_unweighted']\
+        \ if 'time_unweighted' in s else s['time']);assert seconds>0 and math.isfinite(seconds)\n    return {'time_seconds':seconds,'distance_km':s['length'],'minutes':int(seconds)//60,'named_recost':'time_unweighted'\
+        \ in s},leg['shape']\ntry:\n    c=json.loads((w/'extract.json').read_text()); c['mjolnir'].pop('traffic_extract',None);(w/'step120-static.json').write_text(json.dumps(c));\n\
+        \    base=call('step120-static.json','route',request(static_flow));b,shape=summary(base);edges=trace(shape,'step120-static.json');assert\
+        \ len(edges)>=6\n    # Use only exact IDs returned by native directed edge_walk; omit both partial endpoints.\n  \
+        \  interior=edges[1:-1];start=max(0,len(interior)//3);block=interior[start:start+min(24,len(interior)-start)]\n  \
+        \  ids={int(e['id']) for e in block};assert ids and all(0<=x<(1<<46) for x in ids)\n    data=bytearray((w/'traffic-blank.tar').read_bytes());assert\
+        \ len(data)==20459520\n    offset={}\n    for i in range(414):\n        pos=512+i*16;off,tile,size=struct.unpack_from('<QII',data,pos)\n\
+        \        assert 512<=off<=len(data)-32 and off+size<=len(data) and struct.unpack_from('<Q',data,off)[0]==tile\n  \
+        \      count,version=struct.unpack_from('<II',data,off+16);assert version==3 and size==32+8*count and tile not in\
+        \ offset\n        offset[tile]=(off,count)\n    for eid in ids:\n        off,count=offset[eid&((1<<25)-1)];idx=eid>>25;assert\
+        \ 0<=idx<count\n        at=off+32+8*idx;assert struct.unpack_from('<Q',data,at)[0]==0\n        speed=2 # 4 km/h controlled\
+        \ slowdown, no closure\n        struct.pack_into('<Q',data,at,speed|(speed<<7)|(127<<14)|(127<<21)|(255<<28))\n  \
+        \  (w/'step120-test-traffic.tar').write_bytes(data)\n    c['mjolnir']['traffic_extract']='/work/step120-test-traffic.tar';(w/'step120-traffic.json').write_text(json.dumps(c))\n\
+        \    fixed= {'costing':'auto','units':'kilometers','encoded_polyline':shape,'shape_match':'edge_walk','date_time':{'type':0},'use_timestamps':False,'costing_options':{'auto':{'speed_types':traffic_flow,'ignore_closures':False}},'recostings':[{'costing':'auto','name':'unweighted','speed_types':traffic_flow,'ignore_closures':False}]}\n\
+        \    fixed_static=json.loads(json.dumps(fixed));fixed_static['costing_options']['auto']['speed_types']=static_flow;fixed_static['recostings'][0]['speed_types']=static_flow\n\
+        \    fb,_=summary(call('step120-static.json','trace_route',fixed_static));fa,_=summary(call('step120-traffic.json','trace_route',fixed));\n\
+        \    after=call('step120-traffic.json','route',request(traffic_flow));a,ashape=summary(after);after_edges=trace(ashape,'step120-traffic.json');\n\
+        \    report.update({'static_native_route':b,'traffic_native_route':a,'replan_geometry_changed':shape!=ashape,'before_directed_edge_count':len(edges),'after_directed_edge_count':len(after_edges),'synthetic_full_directed_edges':len(ids),'fixed_path_static':fb,'fixed_path_traffic':fa,'fixed_path_delta_seconds':fa['time_seconds']-fb['time_seconds'],'replan_delta_seconds':a['time_seconds']-b['time_seconds'],'unsupported_filter_warning':False,'standard_traffic_archive_sha256':hashlib.sha256(data).hexdigest()})\n\
+        \    report['pass']=fb['named_recost'] and fa['named_recost'] and report['fixed_path_delta_seconds']>1\n    if not\
+        \ report['pass']:raise RuntimeError('native time delta not established')\nexcept Exception as e:\n    report['pass']=False;report['error_type']=type(e).__name__;report['error']=str(e)[:250];raise\n\
+        finally:\n    result.write_text(json.dumps(report,indent=2)+'\\n')\n    print(json.dumps(report,ensure_ascii=False))\n\
+        PY120\n"
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: CB6_STEP120_NATIVE_PAIR_AGGREGATE
+        path: work/step120-host-report.json
+        if-no-files-found: ignore
+        retention-days: 7
