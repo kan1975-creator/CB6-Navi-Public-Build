@@ -937,6 +937,26 @@ jobs:
         \ in changed and \"app/build.gradle\" in changed,changed\nout=Path(os.environ[\"RUNNER_TEMP\"])/\"step115-proof\"\n(out/\"dependency-retry.json\").write_text(json.dumps({\"prior_run\"\
         :52683363393,\"cause\":\"HTTP 429 from Maven Central\",\"local_pom_pair\":True,\"central_mirror\":True,\"changed_disposable_gradle_files\":changed,\"old_core_retested\":False,\"\
         variant_aliases\":aliases,\"okio_variant_verified\":True,\"prior_variant_failure_run\":52684687581},indent=2)+\"\\n\")\nPYDEPS\n"
+    - name: Complete missing Guava Maven artifact before Java compilation
+      run: |
+        set -euo pipefail
+        umask 077
+        d="$RUNNER_TEMP/maven41/repo/com/google/guava/listenablefuture/1.0"
+        mkdir -p "$d"
+        base="https://maven-central.storage-download.googleapis.com/maven2/com/google/guava/listenablefuture/1.0"
+        for f in listenablefuture-1.0.pom listenablefuture-1.0.jar; do
+          if [ ! -s "$d/$f" ]; then
+            curl --fail --silent --show-error --retry 3 --location "$base/$f" -o "$d/$f.tmp"
+            curl --fail --silent --show-error --retry 3 --location "$base/$f.sha1" -o "$d/$f.sha1.tmp"
+            expected="$(awk '{print $1}' "$d/$f.sha1.tmp")"
+            printf '%s  %s\n' "$expected" "$d/$f.tmp" | sha1sum -c -
+            mv "$d/$f.tmp" "$d/$f"
+            rm "$d/$f.sha1.tmp"
+          fi
+        done
+        unzip -tq "$d/listenablefuture-1.0.jar"
+        jar tf "$d/listenablefuture-1.0.jar" | grep -Fx 'com/google/common/util/concurrent/ListenableFuture.class'
+        sha256sum "$d/listenablefuture-1.0.jar" > "$RUNNER_TEMP/step115-proof/listenablefuture.sha256"
     - name: Guard actual product Java task graph and compile without native build or APK
       run: 'set -euo pipefail
 
