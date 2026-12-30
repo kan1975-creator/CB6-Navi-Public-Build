@@ -1,5 +1,5 @@
 name: CB6 Step112B corrected production parser and normal-drive map acceptance
-true:
+'on':
   push:
     branches:
     - cb6-step103b-live-isolated-20261229
