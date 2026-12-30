@@ -14,127 +14,317 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      CB6_PRIVATE: ${{ runner.temp }}/cb6-virtual123-private
       APK_SHA: 7309bfc7dbb003d0e303eb8a09fd2e842fac12f289db88080154d8fd98d2c483
     steps:
     - name: Ephemeral receiver and fixed test helper
-      run: "set -euo pipefail\numask 077\nmkdir -p \"$CB6_PRIVATE\" \"$RUNNER_TEMP/cb6-virtual123-cert\"\nopenssl req -x509 -newkey rsa:3072 -nodes -keyout\
-        \ \"$CB6_PRIVATE/input-private.pem\" -out \"$RUNNER_TEMP/cb6-virtual123-cert/input-public.pem\" -subj \"/CN=CB6-Step123-Virtual-$GITHUB_RUN_ID/\"\
-        \ -days 1 >/dev/null 2>&1\nprintf '%s\\n' \"$GITHUB_RUN_ID\" > \"$RUNNER_TEMP/cb6-virtual123-cert/run-id.txt\"\ncp \"$RUNNER_TEMP/cb6-virtual123-cert/input-public.pem\"\
-        \ \"$CB6_PRIVATE/input-public.pem\"\ncat > \"$CB6_PRIVATE/transport.py\" <<'CB6_transport_py'\n\"\"\"Recipient-only rewrap of the existing CMS AuthEnvelopedData;\
-        \ no private key leaves local machine.\"\"\"\nimport base64,hashlib,json,subprocess,tempfile,sys\nfrom pathlib import Path\ndef node(b,i):\n t=b[i];\
-        \ n=b[i+1]; h=2\n if n&128:\n  k=n&127; assert 1<=k<=8;n=int.from_bytes(b[i+2:i+2+k],'big');h+=k\n p=i+h;e=p+n;assert e<=len(b);return t,p,e\ndef\
-        \ children(b,p,e):\n r=[]\n while p<e:\n  t,q,z=node(b,p);r.append((t,p,q,z));p=z\n assert p==e;return r\ndef wrap(t,data):\n n=len(data)\n return\
-        \ bytes([t])+((bytes([n])) if n<128 else bytes([128+((n.bit_length()+7)//8)])+n.to_bytes((n.bit_length()+7)//8,'big'))+data\ndef parts(b):\n t,p,e=node(b,0);assert\
-        \ t==48 and e==len(b)\n a=children(b,p,e);assert [x[0] for x in a]==[6,160]\n _,_,p,e=a[1];t,p,e=node(b,p);assert t==48\n v=children(b,p,e);assert\
-        \ [x[0] for x in v]==[2,49,48,4]\n return a,v\ndef payload(b):\n _,v=parts(b); _,i,p,e=v[1]\n t,p,e=node(b,p);assert t==48\n x=children(b,p,e);assert\
-        \ [z[0] for z in x]==[2,48,48,4]\n _,_,q,z=x[2]; alg=children(b,q,z);assert b[alg[0][2]:alg[0][3]].hex()=='2a864886f70d010101'\n return x\ndef replace(b,recipient):\n\
-        \ a,v=parts(b)\n return wrap(48,b[a[0][1]:a[0][3]]+wrap(160,wrap(48,b[v[0][1]:v[0][3]]+recipient+b[v[2][1]:v[-1][3]])))\ndef rewrap(src,private,cert):\n\
-        \ from cryptography.hazmat.primitives import serialization\n from cryptography.hazmat.primitives.asymmetric import padding\n from cryptography import\
-        \ x509\n b=Path(src).read_bytes();x=payload(b)\n key=serialization.load_pem_private_key(Path(private).read_bytes(),password=None)\n cek=key.decrypt(b[x[-1][2]:x[-1][3]],padding.PKCS1v15());assert\
-        \ len(cek)==32\n pub=x509.load_pem_x509_certificate(Path(cert).read_bytes()).public_key()\n wrapped=pub.encrypt(cek,padding.PKCS1v15())\n with tempfile.TemporaryDirectory()\
-        \ as d:\n  dummy=Path(d)/'dummy.cms'\n  subprocess.run(['openssl','cms','-encrypt','-binary','-aes-256-gcm','-outform','DER','-out',str(dummy),str(cert)],input=b'probe',check=True,capture_output=True)\n\
-        \  raw=dummy.read_bytes();y=payload(raw)\n  recipient=wrap(49,wrap(48,b''.join(raw[z[1]:z[3]] for z in y[:-1])+wrap(4,wrapped)))\n return recipient\n\
-        if __name__=='__main__':\n if sys.argv[1]=='replace':\n  # Runner: recipient info is public-encrypted; authenticated ciphertext unchanged.\n  src,recipient,out=map(Path,sys.argv[2:5])\n\
-        \  data=src.read_bytes(); r=base64.b64decode(recipient.read_text(),validate=True);assert node(r,0)[0]==49 and node(r,0)[2]==len(r)\n  out.write_bytes(replace(data,r))\n\
-        \ elif sys.argv[1]=='rewrap':\n  src,private,cert,out=sys.argv[2:6]\n  Path(out).write_text(base64.b64encode(rewrap(src,private,cert)).decode())\n\
-        \ else: raise SystemExit('invalid mode')\nCB6_transport_py\ncat > \"$CB6_PRIVATE/probe.js\" <<'CB6_probe_js'\n'use strict';\nlet mode='LIVE', calls=0,\
-        \ compare=0, selectedPoints=null, act=null;\nfunction onMain(fn){return new Promise((resolve,reject)=>Java.perform(()=>Java.scheduleOnMainThread(()=>{try{resolve(fn());}catch(e){reject(new\
-        \ Error(String(e).split('\\n')[0]));}})));}\nfunction field(o,n){return o[n].value;}\nfunction classes(){\n return {A:Java.use('app.organicmaps.MwmActivity'),F:Java.use('app.organicmaps.sdk.Framework'),\n\
-        \ R:Java.use('app.organicmaps.sdk.routing.RoutingController'), M:Java.use('app.organicmaps.sdk.bookmarks.data.MapObject'),\n FI:Java.use('app.organicmaps.sdk.bookmarks.data.FeatureId'),\
-        \ Router:Java.use('app.organicmaps.sdk.Router'),\n G:Java.use('app.organicmaps.Cb6TrackGeometry123'), E:Java.use('app.organicmaps.Cb6TrackEta123'),\
-        \ O:Java.use('app.organicmaps.Cb6Online122')};\n}\nfunction points(G,shape){let a=G.decode(shape),r=[];for(let i=0;i<a.size();i++){let p=Java.cast(a.get(i),Java.use('app.organicmaps.Cb6TrackGeometry123$Point'));r.push([Number(field(p,'lat')),Number(field(p,'lon'))]);}return\
-        \ r;}\nfunction activity(C){if(act)return act;Java.choose('app.organicmaps.MwmActivity',{onMatch(x){if(!act&&!x.isFinishing()&&!x.isDestroyed())act=Java.retain(x);},onComplete(){}});if(!act)throw\
-        \ Error('activity absent');return act;}\nfunction viewButtons(root){const out=[];const B=Java.use('android.widget.Button'),V=Java.use('android.view.ViewGroup');\n\
-        \ function rec(v){if(B.class.isInstance(v)){const b=Java.cast(v,B),t=String(b.getText());if(/推奨ルート|無料高速道路優先|一般道路|有料高速/.test(t))out.push({view:b,text:t,enabled:b.isEnabled()});}\n\
-        \ if(V.class.isInstance(v)){const g=Java.cast(v,V);for(let i=0;i<g.getChildCount();i++)rec(g.getChildAt(i));}}\n rec(root);return out;}\nfunction\
-        \ state(wantPoints){\n const C=classes(), a=activity(C), r=C.R.get(), list=field(a,'cb6LiveRoutes103'), sel=field(a,'cb6SelectedRoute123');\n let\
-        \ routes=[];\n if(list)for(let i=0;i<list.size();i++){let x=Java.cast(list.get(i),Java.use('app.organicmaps.Cb6ValhallaChoices$Route'));routes.push({idx:Number(field(x,'index')),m:Number(field(x,'metres')),sec:Number(field(x,'seconds')),motorway:!!field(x,'motorway'),paid:!!field(x,'paid')});}\n\
-        \ let rt=null;\n if(sel){let x=Java.cast(sel,Java.use('app.organicmaps.Cb6ValhallaChoices$Route'));rt={idx:Number(field(x,'index')),m:Number(field(x,'metres')),sec:Number(field(x,'seconds')),motorway:!!field(x,'motorway'),paid:!!field(x,'paid')};if(wantPoints)rt.points=points(C.G,field(x,'shape'));}\n\
-        \ let info=null;try{const raw=C.F.nativeGetRouteFollowingInfo();if(raw){const shown=r.cb6ApplyEta123(raw);info={state:String(field(raw,'routingSessionState')),nativeSeconds:Number(field(raw,'totalTimeInSeconds')),shownSeconds:Number(field(shown,'totalTimeInSeconds')),completion:Number(field(raw,'completionPercent')),direction:String(field(raw,'carDirection'))};}}catch(e){}\n\
-        \ let journey=null;try{const j=field(a,'cb6Journey123');journey={provider:String(j.provider()),traffic:String(j.traffic()),freeBlocked:!!j.freeBlocked(),closureKnown:!!j.closureKnown()};}catch(e){}\n\
-        \ return {planning:!!r.isPlanning(),built:!!r.isBuilt(),navigating:!!r.isNavigating(),version:String(C.F.nativeCb6SelectionVersion()),policy:Number(field(a,'cb6PreferredPolicy123')),online:!!field(a,'cb6RouteOnline123'),routes,selected:rt,buttons:viewButtons(a.findViewById(16908290)).map(x=>({text:x.text,enabled:x.enabled})),info,journey,fixtureCalls:calls,comparisonRequests:compare};\n\
-        }\nrpc.exports={\n hook(){return onMain(()=>{\n  const C=classes();activity(C);\n  const parse=C.E.parse.overload('org.json.JSONObject','java.util.List','boolean');\n\
-        \  C.O.connected.overload('android.content.Context').implementation=function(ctx){return mode!=='OFFLINE';};\n  const io=Java.use('java.io.IOException');\n\
-        \  C.O.navigationCandidate123.overload('android.content.Context','double','double','double','double','int','boolean').implementation=function(){compare++;throw\
-        \ io.$new('Test fixture: provider unavailable');};\n  const J=Java.use('org.json.JSONObject'), Result=Java.use('app.organicmaps.Cb6TrackEta123$Result'),Status=Java.use('app.organicmaps.Cb6TrackEta123$Status');\n\
-        \  C.E.request.overload('android.content.Context','java.lang.String','boolean','java.util.function.BooleanSupplier').implementation=function(ctx,enc,paid,current){\n\
-        \    calls++;\n    if(mode==='FREE_GATE')return Result.unavailable(Status.FREE_GATE.value);\n    if(mode==='OFFLINE')return Result.unavailable(Status.UNAVAILABLE.value);\n\
-        \    const pts=C.G.decode(enc),arr=points(C.G,enc).map(p=>({latitude:p[0],longitude:p[1]}));\n    const len=C.G.length(pts),delay=mode==='CONGESTION'?420:0,sec=Math.max(1,Math.round(len/15.5)+delay);\n\
-        \    const sections=mode==='CLOSURE'?[{sectionType:'TRAFFIC',simpleCategory:'ROAD_CLOSURE'}]:mode==='CONGESTION'?[{sectionType:'TRAFFIC',simpleCategory:'JAM'}]:[];\n\
-        \    return parse.call(C.E,J.$new(JSON.stringify({routes:[{summary:{travelTimeInSeconds:sec,trafficDelayInSeconds:delay,lengthInMeters:len},legs:[{points:arr}],sections:sections}]})),pts,paid);\n\
-        \  };\n  return {fixture:'synthetic-v2-json-actual-parser',networkProviderCalls:0};\n });},\n prepare(a,b,c,d){return onMain(()=>{const C=classes(),r=C.R.get();activity(C);\n\
-        \  const fid=C.FI.EMPTY.value, typ=C.M.POI.value;\n  const from=C.M.createMapObject(fid,typ,'Test start','',a,b),to=C.M.createMapObject(fid,typ,'Test\
-        \ destination','',c,d);\n  r.prepare.overload('app.organicmaps.sdk.bookmarks.data.MapObject','app.organicmaps.sdk.bookmarks.data.MapObject','app.organicmaps.sdk.Router').call(r,from,to,C.Router.Vehicle.value);return\
-        \ true;});},\n select(needle){return onMain(()=>{const C=classes(),a=activity(C), b=viewButtons(a.findViewById(16908290)).find(x=>x.text.includes(needle));if(!b||!b.enabled)throw\
-        \ Error('route button unavailable');return !!b.view.performClick();});},\n start(){return onMain(()=>{const C=classes();C.R.get().start();return\
-        \ true;});},\n snapshot(wantPoints){return onMain(()=>state(wantPoints));},\n setmode(s){mode=s;return mode;},\n refresh(){return onMain(()=>{const\
-        \ C=classes(),a=activity(C),j=field(a,'cb6Journey123');j.nextPoll.value=0;a.cb6LastTrim123.value=0;return true;});},\n cancel(){return onMain(()=>{classes().R.get().cancel();return\
-        \ true;});}\n};\nCB6_probe_js\ncat > \"$CB6_PRIVATE/probe.py\" <<'CB6_probe_py'\n\"\"\"Device-side scenario runner. GPS is sent to the Android emulator;\
-        \ no TomTom network calls.\nOnly aggregate, non-coordinate proof is written. No credential inspection or dumps.\n\"\"\"\nimport hashlib,json,math,os,subprocess,sys,time\n\
-        from pathlib import Path\nimport frida\nD=Path(os.environ['CB6_PRIVATE']); E=D/'evidence.json'; P='jp.cb6.navi'\ndef adb(*args,check=True):\n return\
-        \ subprocess.run(['adb',*map(str,args)],capture_output=True,text=True,check=check,timeout=40).stdout.strip()\ndef geo(a,b):\n adb('emu','geo','fix',f'{b:.6f}',f'{a:.6f}')\n\
-        def dist(a,b):\n x=math.radians(a[0]);y=math.radians(b[0]);dl=math.radians(b[1]-a[1])\n return 6371000*2*math.asin(min(1,math.sqrt(math.sin((y-x)/2)**2+math.cos(x)*math.cos(y)*math.sin(dl/2)**2)))\n\
-        def sample(points,interval=18,limit=700):\n out=[points[0]]; remaining=interval;travel=0\n for a,b in zip(points,points[1:]):\n  n=dist(a,b); pos=remaining\n\
-        \  if n<.001:continue\n  while pos<=n:\n   p=pos/n;out.append([a[0]+(b[0]-a[0])*p,a[1]+(b[1]-a[1])*p]);travel+=interval\n   if travel>=limit:return\
-        \ out\n   pos+=interval\n  remaining=pos-n\n return out\ne={'apk_sha256':os.environ['APK_SHA'],'mode':'actual installed signed APK, GPS emulator;\
-        \ synthetic traffic; internet blocked','cases':{},'provider_requests':0}\ndef save():E.write_text(json.dumps(e,ensure_ascii=False,indent=2)+'\\\
-        n')\ndef record(k,status,**kv):e['cases'][k]={'status':status,**kv};save();print(k+': '+status,flush=True)\ndef wait(fn,timeout=160):\n end=time.monotonic()+timeout;last=None\n\
-        \ while time.monotonic()<end:\n  try:\n   q=rpc.snapshot(False);last=q\n   if fn(q):return q\n  except Exception:pass\n  time.sleep(2)\n raise RuntimeError('state\
-        \ timeout')\ndef route(needle,lat1,lon1,lat2,lon2):\n rpc.setmode('LIVE');geo(lat1,lon1);time.sleep(3);rpc.prepare(lat1,lon1,lat2,lon2)\n q=wait(lambda\
-        \ x:x['built'] and len(x['routes'])>0 and any(needle in b['text'] and b['enabled'] for b in x['buttons']),240)\n rpc.select(needle);q=wait(lambda\
-        \ x:x['selected'] is not None and any(needle in b['text'] and '●' in b['text'] for b in x['buttons']),50)\n q=wait(lambda x:x['info'] is not None\
-        \ and any('TomTom交通考慮時間' in b['text'] for b in x['buttons'] if needle in b['text']),70)\n q=rpc.snapshot(True);pts=q['selected'].pop('points')\n\
-        \ return q,pts\ndef drive(pts,seconds=45):\n for a,b in sample(pts,18,seconds*18):\n  geo(a,b);time.sleep(1)\n return rpc.snapshot(False)\ndef clean(s):\n\
-        \ return {k:s[k] for k in ['version','policy','online','routes','selected','buttons','info','journey','fixtureCalls','comparisonRequests','navigating']\
-        \ if k in s}\nparams=json.loads((D/'params.json').read_text());a,b,c,d=params['endpoints']\nsave();device=frida.get_usb_device(timeout=20)\npid=int(adb('shell','pidof',P).split()[0]);session=device.attach(pid)\n\
-        script=session.create_script((D/'probe.js').read_text());script.load();rpc=script.exports_sync\ntry:\n rpc.hook();record('installed_runtime_and_fixture_hooks','PASS')\n\
-        \ arrival_points=None\n for label,name in [('coastal','推奨ルート'),('free_motorway','無料高速道路優先')]:\n  try:\n   q,pts=route(name,a,b,c,d)\n   if label=='coastal':arrival_points=sample(pts,18,450)\n\
-        \   record(label+'_initial','PASS',observation=clean(q),geometry_points=len(pts))\n   geo(*pts[0]);time.sleep(3);rpc.start()\n   q=wait(lambda s:s['navigating'],25);record(label+'_start','PASS',observation=clean(q))\n\
-        \   prev=q['fixtureCalls'];q=drive(pts,32)\n   normal=(q['navigating'] and q['info'] is not None and q['info']['state']=='OnRoute')\n   record(label+'_gps','PASS'\
-        \ if normal else 'UNCONFIRMED',observation=clean(q),commands=32)\n   record(label+'_remaining_eta','PASS' if normal and q['fixtureCalls']>prev and\
-        \ q['journey'] and q['journey']['traffic']=='LIVE' else 'UNCONFIRMED',observation=clean(q))\n   if label=='free_motorway' and normal:\n    # Do\
-        \ not burn any external quota: synthetic FREE_GATE and unavailable online provider.\n    rpc.setmode('CONGESTION');rpc.refresh();base=q['comparisonRequests'];q=drive(pts[15:]\
-        \ if len(pts)>16 else pts,18)\n    record('congestion_comparison','PASS' if q['comparisonRequests']>base else 'UNCONFIRMED',observation=clean(q),trigger='fixture\
-        \ + forced poll due')\n    rpc.setmode('FREE_GATE');rpc.refresh();q=drive(pts[30:] if len(pts)>31 else pts,18)\n    record('free_gate','PASS' if\
-        \ q['journey'] and q['journey']['freeBlocked'] and not q['online'] else 'UNCONFIRMED',observation=clean(q))\n    # Off-route injection is separate\
-        \ from simulated provider failure.\n    rpc.setmode('OFFLINE');v=q['version'];i=min(40,len(pts)-1)\n    for _ in range(12):geo(pts[i][0]+0.004,pts[i][1]+0.004);time.sleep(1)\n\
-        \    q=rpc.snapshot(False);record('deviation_replan','PASS' if q['version']!=v and q['navigating'] else 'UNCONFIRMED',observation=clean(q))\n  \
-        \ rpc.cancel();time.sleep(3)\n  except Exception as exc:\n   record(label+'_scenario','UNCONFIRMED',reason=type(exc).__name__)\n   try:rpc.cancel()\n\
-        \   except Exception:pass\n # Short-route arrival: replay the generated first 450 m at 18 m/s.\n if arrival_points and len(arrival_points)>4:\n\
-        \  try:\n   p0,p1=arrival_points[0],arrival_points[-1]\n   q,pts=route('推奨ルート',*p0,*p1);geo(*pts[0]);time.sleep(2);rpc.start()\n   wait(lambda s:s['navigating'],25)\n\
-        \   for p in sample(pts,12,1200)+[pts[-1]]*6:\n    geo(*p);time.sleep(1)\n   q=rpc.snapshot(False)\n   arrived=q['info'] is not None and q['info']['state']=='RouteFinished'\n\
-        \   record('arrival','PASS' if arrived else 'UNCONFIRMED',observation=clean(q),scope='short route, native RouteFinished required')\n   rpc.cancel()\n\
-        \  except Exception as exc:record('arrival','UNCONFIRMED',reason=type(exc).__name__)\n # Planning closure: verify actual route button is disabled\
-        \ and normal start is blocked.\n try:\n  rpc.setmode('CLOSURE');geo(a,b);time.sleep(2);rpc.prepare(a,b,c,d)\n  q=wait(lambda s:s['built'] and any('通行止め情報あり'\
-        \ in x['text'] for x in s['buttons']),240)\n  before=q['version'];rpc.start();time.sleep(2);q=rpc.snapshot(False)\n  record('closure_start_gate','PASS'\
-        \ if not q['navigating'] and any(not x['enabled'] and '通行止め情報あり' in x['text'] for x in q['buttons']) else 'UNCONFIRMED',observation=clean(q))\n\
-        \  rpc.cancel()\n except Exception as exc:record('closure_start_gate','UNCONFIRMED',reason=type(exc).__name__)\n # Closure replan and full arrival\
-        \ are not reported PASS merely for a fixture injection.\n for k in ['closure_replan','arrival','online_guidance_import','real_tomtom_movement','motorway_segment_live_speeds']:\n\
-        \  if k not in e['cases']:record(k,'NOT_EXECUTED')\nfinally:\n try:session.detach()\n except Exception:pass\n save()\nCB6_probe_py\ncat > \"$CB6_PRIVATE/runner.sh\"\
-        \ <<'CB6_runner_sh'\nset -euo pipefail\numask 077\np=\"$CB6_PRIVATE\"\n# Controlled test VM only. Block app UID network before FIRST launch.\nadb\
-        \ root >/dev/null 2>&1 || true\nadb wait-for-device\ntest \"$(adb shell id -u | tr -d '\\r')\" = 0\nadb install -g \"$p/apk.apk\" > \"$p/install.log\"\
-        \ 2>&1\ngrep -q Success \"$p/install.log\"\nuid=\"$(adb shell cmd package list packages -U jp.cb6.navi | tr -d '\\r' | sed -n 's/.*uid:\\([0-9][0-9]*\\\
-        ).*/\\1/p' | head -1)\"\ntest -n \"$uid\"\nadb shell \"iptables -I OUTPUT -m owner --uid-owner $uid -j REJECT && iptables -C OUTPUT -m owner --uid-owner\
-        \ $uid -j REJECT\"\nadb shell \"ip6tables -I OUTPUT -m owner --uid-owner $uid -j REJECT && ip6tables -C OUTPUT -m owner --uid-owner $uid -j REJECT\"\
-        \nadb shell svc wifi disable\nadb shell svc data disable\nadb shell pm grant jp.cb6.navi android.permission.ACCESS_FINE_LOCATION >/dev/null 2>&1\
-        \ || true\nadb shell pm grant jp.cb6.navi android.permission.ACCESS_COARSE_LOCATION >/dev/null 2>&1 || true\nadb shell pm grant jp.cb6.navi android.permission.POST_NOTIFICATIONS\
-        \ >/dev/null 2>&1 || true\nadb push \"$p/frida-server\" /data/local/tmp/frida-server >/dev/null\nadb shell chmod 700 /data/local/tmp/frida-server\n\
-        adb shell \"/data/local/tmp/frida-server -D >/dev/null 2>&1\"\nadb shell am start -n jp.cb6.navi/app.organicmaps.MwmActivity >/dev/null 2>&1\nsleep\
-        \ 12\nadb shell pidof jp.cb6.navi >/dev/null\n\"$p/venv/bin/python\" \"$p/probe.py\" > \"$p/probe.log\" 2>&1 || {\n  # Never expose raw logs or\
-        \ exception strings (could include private routes).\n  echo 'Scenario runner failed; encrypted evidence retained.'\n  exit 1\n}\n\"$p/venv/bin/python\"\
-        \ - <<'PY'\nimport json,os\nfrom pathlib import Path\nd=json.loads((Path(os.environ['CB6_PRIVATE'])/'evidence.json').read_text())\nassert d['provider_requests']==0\n\
-        for name,x in d['cases'].items(): print(name+': '+x['status'])\nassert d['cases'].get('installed_runtime_and_fixture_hooks',{}).get('status')=='PASS'\n\
-        # No false successful workflow when required route or GPS checks remained unconfirmed.\nfor name in ['coastal_initial','free_motorway_initial','coastal_gps','free_motorway_gps']:\n\
-        \ assert d['cases'].get(name,{}).get('status')=='PASS',name\nPY\nCB6_runner_sh\ncat > \"$CB6_PRIVATE/out-public.pem\" <<'CERT'\n-----BEGIN CERTIFICATE-----\n\
-        MIIEKTCCApGgAwIBAgIUGYNqeMVWPsuHasZy+ccA1RCUWeQwDQYJKoZIhvcNAQEL\nBQAwJDEiMCAGA1UEAwwZQ0I2LVN0ZXAxMTUtQ29tcGlsZS1Qcm9vZjAeFw0yNjEy\nMzAwNTAwNTNaFw0yNzAxMTMwNTAwNTNaMCQxIjAgBgNVBAMMGUNCNi1TdGVwMTE1\n\
-        LUNvbXBpbGUtUHJvb2YwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQDe\nrKP2dWt/Q5k/rTlJm9JFQrCLATualcDLHOBPc/YXQtDXnN9gLcnCt1u1TI+wg4z2\nuADduiMVsDllfGQWikTSVttK7+zVn22nIemwXMyNz+IeQZko+5jbRD704HLDr1Nj\n\
-        neJzJtrT+MpSeMUtUr2xqJPI/MCJ57adNXRN6lx6l690A7bVPfenBCckbB7wpMb5\nFq/1s6voGMUIA2mIHcd2SRLqggNU87tFMTQtRNDscs5z1x7Vrk/JSRUSWI7rhOnm\nlRyKJWl7uZ07pYdvsKB+YMVK5JTBAEucyTHTPFstKPe+s7lX94o36k9adtfEPGGA\n\
-        6rUHLBj4CW/u4efHD6UOUDfxDoekNoucUUgvcomOLdsa6+n6WpkYYAt6n0hIbHZa\nWezYx2eIhv2XJglrU83K9C4w0n32UXdLwnnMO0xwgg+c9zqUExL7pUabzy1JfuFk\n2zXFxYB43vUk1yV74TV2/8ow0ZCEa6LIkhoMuOcbTvszldrzF03r1gZE5PXBtn0C\n\
-        AwEAAaNTMFEwHQYDVR0OBBYEFN1iefB4z7Ri+DpQY4iJX2s4iL3KMB8GA1UdIwQY\nMBaAFN1iefB4z7Ri+DpQY4iJX2s4iL3KMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZI\nhvcNAQELBQADggGBAJRv4juTw8ptJllifYr5lrgg3/L+s7FvHlONzIcOcNHiuL5g\n\
-        vdd8mZtuBbaX7U1GZNT//MIiKCjdgPA5aGhY83Z9lX2qz+lVKFcWQrPyIR6578VX\npuqqkTOGlX2l6k+hRyiKv5ii4gSCOmYSqPqGFm/Q4zL0VrH/66L3X2krso5fCGBn\nBsZH8MOqsMRGRYB9lvteCOlz2iVbkWZPNLJLvuAx6ZMEK0RAGBPQgNDpNm1XzdqQ\n\
-        U8Awn7Ed9cCBRxT8LtaFoOBDfQR2hc1Gj+Nc4a0pfkfSXMZvSutAVR84xQXRj0cX\nRDm/gYnPE4iheN6sPsBv2gMEsKsqzZfiYx8/Yd0VqHTed/gYjc0oLzo29hUukfDx\nuj1gRKWkVafxbNiGg6XWwaFZPUV/6pCGUGTDAlwni0d+IYYVEygsG18iumyiaaQo\n\
-        C3mfLtoe79tC23S6TnzXO/g4yP003Sv5eR0DZDDVzMfjhsvzykhuP49+3zmBMUkO\n/IDYEbZzLen5CTUyrg==\n-----END CERTIFICATE-----\nCERT\n"
+      run: |
+        set -euo pipefail
+        umask 077
+        printf "%s\n" "CB6_PRIVATE=$CB6_PRIVATE" >> "$GITHUB_ENV"
+        mkdir -p "$CB6_PRIVATE" "$RUNNER_TEMP/cb6-virtual123-cert"
+        openssl req -x509 -newkey rsa:3072 -nodes -keyout "$CB6_PRIVATE/input-private.pem" -out "$RUNNER_TEMP/cb6-virtual123-cert/input-public.pem" -subj "/CN=CB6-Step123-Virtual-$GITHUB_RUN_ID/" -days 1 >/dev/null 2>&1
+        printf '%s\n' "$GITHUB_RUN_ID" > "$RUNNER_TEMP/cb6-virtual123-cert/run-id.txt"
+        cp "$RUNNER_TEMP/cb6-virtual123-cert/input-public.pem" "$CB6_PRIVATE/input-public.pem"
+        cat > "$CB6_PRIVATE/transport.py" <<'CB6_transport_py'
+        """Recipient-only rewrap of the existing CMS AuthEnvelopedData; no private key leaves local machine."""
+        import base64,hashlib,json,subprocess,tempfile,sys
+        from pathlib import Path
+        def node(b,i):
+         t=b[i]; n=b[i+1]; h=2
+         if n&128:
+          k=n&127; assert 1<=k<=8;n=int.from_bytes(b[i+2:i+2+k],'big');h+=k
+         p=i+h;e=p+n;assert e<=len(b);return t,p,e
+        def children(b,p,e):
+         r=[]
+         while p<e:
+          t,q,z=node(b,p);r.append((t,p,q,z));p=z
+         assert p==e;return r
+        def wrap(t,data):
+         n=len(data)
+         return bytes([t])+((bytes([n])) if n<128 else bytes([128+((n.bit_length()+7)//8)])+n.to_bytes((n.bit_length()+7)//8,'big'))+data
+        def parts(b):
+         t,p,e=node(b,0);assert t==48 and e==len(b)
+         a=children(b,p,e);assert [x[0] for x in a]==[6,160]
+         _,_,p,e=a[1];t,p,e=node(b,p);assert t==48
+         v=children(b,p,e);assert [x[0] for x in v]==[2,49,48,4]
+         return a,v
+        def payload(b):
+         _,v=parts(b); _,i,p,e=v[1]
+         t,p,e=node(b,p);assert t==48
+         x=children(b,p,e);assert [z[0] for z in x]==[2,48,48,4]
+         _,_,q,z=x[2]; alg=children(b,q,z);assert b[alg[0][2]:alg[0][3]].hex()=='2a864886f70d010101'
+         return x
+        def replace(b,recipient):
+         a,v=parts(b)
+         return wrap(48,b[a[0][1]:a[0][3]]+wrap(160,wrap(48,b[v[0][1]:v[0][3]]+recipient+b[v[2][1]:v[-1][3]])))
+        def rewrap(src,private,cert):
+         from cryptography.hazmat.primitives import serialization
+         from cryptography.hazmat.primitives.asymmetric import padding
+         from cryptography import x509
+         b=Path(src).read_bytes();x=payload(b)
+         key=serialization.load_pem_private_key(Path(private).read_bytes(),password=None)
+         cek=key.decrypt(b[x[-1][2]:x[-1][3]],padding.PKCS1v15());assert len(cek)==32
+         pub=x509.load_pem_x509_certificate(Path(cert).read_bytes()).public_key()
+         wrapped=pub.encrypt(cek,padding.PKCS1v15())
+         with tempfile.TemporaryDirectory() as d:
+          dummy=Path(d)/'dummy.cms'
+          subprocess.run(['openssl','cms','-encrypt','-binary','-aes-256-gcm','-outform','DER','-out',str(dummy),str(cert)],input=b'probe',check=True,capture_output=True)
+          raw=dummy.read_bytes();y=payload(raw)
+          recipient=wrap(49,wrap(48,b''.join(raw[z[1]:z[3]] for z in y[:-1])+wrap(4,wrapped)))
+         return recipient
+        if __name__=='__main__':
+         if sys.argv[1]=='replace':
+          # Runner: recipient info is public-encrypted; authenticated ciphertext unchanged.
+          src,recipient,out=map(Path,sys.argv[2:5])
+          data=src.read_bytes(); r=base64.b64decode(recipient.read_text(),validate=True);assert node(r,0)[0]==49 and node(r,0)[2]==len(r)
+          out.write_bytes(replace(data,r))
+         elif sys.argv[1]=='rewrap':
+          src,private,cert,out=sys.argv[2:6]
+          Path(out).write_text(base64.b64encode(rewrap(src,private,cert)).decode())
+         else: raise SystemExit('invalid mode')
+        CB6_transport_py
+        cat > "$CB6_PRIVATE/probe.js" <<'CB6_probe_js'
+        'use strict';
+        let mode='LIVE', calls=0, compare=0, selectedPoints=null, act=null;
+        function onMain(fn){return new Promise((resolve,reject)=>Java.perform(()=>Java.scheduleOnMainThread(()=>{try{resolve(fn());}catch(e){reject(new Error(String(e).split('\n')[0]));}})));}
+        function field(o,n){return o[n].value;}
+        function classes(){
+         return {A:Java.use('app.organicmaps.MwmActivity'),F:Java.use('app.organicmaps.sdk.Framework'),
+         R:Java.use('app.organicmaps.sdk.routing.RoutingController'), M:Java.use('app.organicmaps.sdk.bookmarks.data.MapObject'),
+         FI:Java.use('app.organicmaps.sdk.bookmarks.data.FeatureId'), Router:Java.use('app.organicmaps.sdk.Router'),
+         G:Java.use('app.organicmaps.Cb6TrackGeometry123'), E:Java.use('app.organicmaps.Cb6TrackEta123'), O:Java.use('app.organicmaps.Cb6Online122')};
+        }
+        function points(G,shape){let a=G.decode(shape),r=[];for(let i=0;i<a.size();i++){let p=Java.cast(a.get(i),Java.use('app.organicmaps.Cb6TrackGeometry123$Point'));r.push([Number(field(p,'lat')),Number(field(p,'lon'))]);}return r;}
+        function activity(C){if(act)return act;Java.choose('app.organicmaps.MwmActivity',{onMatch(x){if(!act&&!x.isFinishing()&&!x.isDestroyed())act=Java.retain(x);},onComplete(){}});if(!act)throw Error('activity absent');return act;}
+        function viewButtons(root){const out=[];const B=Java.use('android.widget.Button'),V=Java.use('android.view.ViewGroup');
+         function rec(v){if(B.class.isInstance(v)){const b=Java.cast(v,B),t=String(b.getText());if(/推奨ルート|無料高速道路優先|一般道路|有料高速/.test(t))out.push({view:b,text:t,enabled:b.isEnabled()});}
+         if(V.class.isInstance(v)){const g=Java.cast(v,V);for(let i=0;i<g.getChildCount();i++)rec(g.getChildAt(i));}}
+         rec(root);return out;}
+        function state(wantPoints){
+         const C=classes(), a=activity(C), r=C.R.get(), list=field(a,'cb6LiveRoutes103'), sel=field(a,'cb6SelectedRoute123');
+         let routes=[];
+         if(list)for(let i=0;i<list.size();i++){let x=Java.cast(list.get(i),Java.use('app.organicmaps.Cb6ValhallaChoices$Route'));routes.push({idx:Number(field(x,'index')),m:Number(field(x,'metres')),sec:Number(field(x,'seconds')),motorway:!!field(x,'motorway'),paid:!!field(x,'paid')});}
+         let rt=null;
+         if(sel){let x=Java.cast(sel,Java.use('app.organicmaps.Cb6ValhallaChoices$Route'));rt={idx:Number(field(x,'index')),m:Number(field(x,'metres')),sec:Number(field(x,'seconds')),motorway:!!field(x,'motorway'),paid:!!field(x,'paid')};if(wantPoints)rt.points=points(C.G,field(x,'shape'));}
+         let info=null;try{const raw=C.F.nativeGetRouteFollowingInfo();if(raw){const shown=r.cb6ApplyEta123(raw);info={state:String(field(raw,'routingSessionState')),nativeSeconds:Number(field(raw,'totalTimeInSeconds')),shownSeconds:Number(field(shown,'totalTimeInSeconds')),completion:Number(field(raw,'completionPercent')),direction:String(field(raw,'carDirection'))};}}catch(e){}
+         let journey=null;try{const j=field(a,'cb6Journey123');journey={provider:String(j.provider()),traffic:String(j.traffic()),freeBlocked:!!j.freeBlocked(),closureKnown:!!j.closureKnown()};}catch(e){}
+         return {planning:!!r.isPlanning(),built:!!r.isBuilt(),navigating:!!r.isNavigating(),version:String(C.F.nativeCb6SelectionVersion()),policy:Number(field(a,'cb6PreferredPolicy123')),online:!!field(a,'cb6RouteOnline123'),routes,selected:rt,buttons:viewButtons(a.findViewById(16908290)).map(x=>({text:x.text,enabled:x.enabled})),info,journey,fixtureCalls:calls,comparisonRequests:compare};
+        }
+        rpc.exports={
+         hook(){return onMain(()=>{
+          const C=classes();activity(C);
+          const parse=C.E.parse.overload('org.json.JSONObject','java.util.List','boolean');
+          C.O.connected.overload('android.content.Context').implementation=function(ctx){return mode!=='OFFLINE';};
+          const io=Java.use('java.io.IOException');
+          C.O.navigationCandidate123.overload('android.content.Context','double','double','double','double','int','boolean').implementation=function(){compare++;throw io.$new('Test fixture: provider unavailable');};
+          const J=Java.use('org.json.JSONObject'), Result=Java.use('app.organicmaps.Cb6TrackEta123$Result'),Status=Java.use('app.organicmaps.Cb6TrackEta123$Status');
+          C.E.request.overload('android.content.Context','java.lang.String','boolean','java.util.function.BooleanSupplier').implementation=function(ctx,enc,paid,current){
+            calls++;
+            if(mode==='FREE_GATE')return Result.unavailable(Status.FREE_GATE.value);
+            if(mode==='OFFLINE')return Result.unavailable(Status.UNAVAILABLE.value);
+            const pts=C.G.decode(enc),arr=points(C.G,enc).map(p=>({latitude:p[0],longitude:p[1]}));
+            const len=C.G.length(pts),delay=mode==='CONGESTION'?420:0,sec=Math.max(1,Math.round(len/15.5)+delay);
+            const sections=mode==='CLOSURE'?[{sectionType:'TRAFFIC',simpleCategory:'ROAD_CLOSURE'}]:mode==='CONGESTION'?[{sectionType:'TRAFFIC',simpleCategory:'JAM'}]:[];
+            return parse.call(C.E,J.$new(JSON.stringify({routes:[{summary:{travelTimeInSeconds:sec,trafficDelayInSeconds:delay,lengthInMeters:len},legs:[{points:arr}],sections:sections}]})),pts,paid);
+          };
+          return {fixture:'synthetic-v2-json-actual-parser',networkProviderCalls:0};
+         });},
+         prepare(a,b,c,d){return onMain(()=>{const C=classes(),r=C.R.get();activity(C);
+          const fid=C.FI.EMPTY.value, typ=C.M.POI.value;
+          const from=C.M.createMapObject(fid,typ,'Test start','',a,b),to=C.M.createMapObject(fid,typ,'Test destination','',c,d);
+          r.prepare.overload('app.organicmaps.sdk.bookmarks.data.MapObject','app.organicmaps.sdk.bookmarks.data.MapObject','app.organicmaps.sdk.Router').call(r,from,to,C.Router.Vehicle.value);return true;});},
+         select(needle){return onMain(()=>{const C=classes(),a=activity(C), b=viewButtons(a.findViewById(16908290)).find(x=>x.text.includes(needle));if(!b||!b.enabled)throw Error('route button unavailable');return !!b.view.performClick();});},
+         start(){return onMain(()=>{const C=classes();C.R.get().start();return true;});},
+         snapshot(wantPoints){return onMain(()=>state(wantPoints));},
+         setmode(s){mode=s;return mode;},
+         refresh(){return onMain(()=>{const C=classes(),a=activity(C),j=field(a,'cb6Journey123');j.nextPoll.value=0;a.cb6LastTrim123.value=0;return true;});},
+         cancel(){return onMain(()=>{classes().R.get().cancel();return true;});}
+        };
+        CB6_probe_js
+        cat > "$CB6_PRIVATE/probe.py" <<'CB6_probe_py'
+        """Device-side scenario runner. GPS is sent to the Android emulator; no TomTom network calls.
+        Only aggregate, non-coordinate proof is written. No credential inspection or dumps.
+        """
+        import hashlib,json,math,os,subprocess,sys,time
+        from pathlib import Path
+        import frida
+        D=Path(os.environ['CB6_PRIVATE']); E=D/'evidence.json'; P='jp.cb6.navi'
+        def adb(*args,check=True):
+         return subprocess.run(['adb',*map(str,args)],capture_output=True,text=True,check=check,timeout=40).stdout.strip()
+        def geo(a,b):
+         adb('emu','geo','fix',f'{b:.6f}',f'{a:.6f}')
+        def dist(a,b):
+         x=math.radians(a[0]);y=math.radians(b[0]);dl=math.radians(b[1]-a[1])
+         return 6371000*2*math.asin(min(1,math.sqrt(math.sin((y-x)/2)**2+math.cos(x)*math.cos(y)*math.sin(dl/2)**2)))
+        def sample(points,interval=18,limit=700):
+         out=[points[0]]; remaining=interval;travel=0
+         for a,b in zip(points,points[1:]):
+          n=dist(a,b); pos=remaining
+          if n<.001:continue
+          while pos<=n:
+           p=pos/n;out.append([a[0]+(b[0]-a[0])*p,a[1]+(b[1]-a[1])*p]);travel+=interval
+           if travel>=limit:return out
+           pos+=interval
+          remaining=pos-n
+         return out
+        e={'apk_sha256':os.environ['APK_SHA'],'mode':'actual installed signed APK, GPS emulator; synthetic traffic; internet blocked','cases':{},'provider_requests':0}
+        def save():E.write_text(json.dumps(e,ensure_ascii=False,indent=2)+'\n')
+        def record(k,status,**kv):e['cases'][k]={'status':status,**kv};save();print(k+': '+status,flush=True)
+        def wait(fn,timeout=160):
+         end=time.monotonic()+timeout;last=None
+         while time.monotonic()<end:
+          try:
+           q=rpc.snapshot(False);last=q
+           if fn(q):return q
+          except Exception:pass
+          time.sleep(2)
+         raise RuntimeError('state timeout')
+        def route(needle,lat1,lon1,lat2,lon2):
+         rpc.setmode('LIVE');geo(lat1,lon1);time.sleep(3);rpc.prepare(lat1,lon1,lat2,lon2)
+         q=wait(lambda x:x['built'] and len(x['routes'])>0 and any(needle in b['text'] and b['enabled'] for b in x['buttons']),240)
+         rpc.select(needle);q=wait(lambda x:x['selected'] is not None and any(needle in b['text'] and '●' in b['text'] for b in x['buttons']),50)
+         q=wait(lambda x:x['info'] is not None and any('TomTom交通考慮時間' in b['text'] for b in x['buttons'] if needle in b['text']),70)
+         q=rpc.snapshot(True);pts=q['selected'].pop('points')
+         return q,pts
+        def drive(pts,seconds=45):
+         for a,b in sample(pts,18,seconds*18):
+          geo(a,b);time.sleep(1)
+         return rpc.snapshot(False)
+        def clean(s):
+         return {k:s[k] for k in ['version','policy','online','routes','selected','buttons','info','journey','fixtureCalls','comparisonRequests','navigating'] if k in s}
+        params=json.loads((D/'params.json').read_text());a,b,c,d=params['endpoints']
+        save();device=frida.get_usb_device(timeout=20)
+        pid=int(adb('shell','pidof',P).split()[0]);session=device.attach(pid)
+        script=session.create_script((D/'probe.js').read_text());script.load();rpc=script.exports_sync
+        try:
+         rpc.hook();record('installed_runtime_and_fixture_hooks','PASS')
+         arrival_points=None
+         for label,name in [('coastal','推奨ルート'),('free_motorway','無料高速道路優先')]:
+          try:
+           q,pts=route(name,a,b,c,d)
+           if label=='coastal':arrival_points=sample(pts,18,450)
+           record(label+'_initial','PASS',observation=clean(q),geometry_points=len(pts))
+           geo(*pts[0]);time.sleep(3);rpc.start()
+           q=wait(lambda s:s['navigating'],25);record(label+'_start','PASS',observation=clean(q))
+           prev=q['fixtureCalls'];q=drive(pts,32)
+           normal=(q['navigating'] and q['info'] is not None and q['info']['state']=='OnRoute')
+           record(label+'_gps','PASS' if normal else 'UNCONFIRMED',observation=clean(q),commands=32)
+           record(label+'_remaining_eta','PASS' if normal and q['fixtureCalls']>prev and q['journey'] and q['journey']['traffic']=='LIVE' else 'UNCONFIRMED',observation=clean(q))
+           if label=='free_motorway' and normal:
+            # Do not burn any external quota: synthetic FREE_GATE and unavailable online provider.
+            rpc.setmode('CONGESTION');rpc.refresh();base=q['comparisonRequests'];q=drive(pts[15:] if len(pts)>16 else pts,18)
+            record('congestion_comparison','PASS' if q['comparisonRequests']>base else 'UNCONFIRMED',observation=clean(q),trigger='fixture + forced poll due')
+            rpc.setmode('FREE_GATE');rpc.refresh();q=drive(pts[30:] if len(pts)>31 else pts,18)
+            record('free_gate','PASS' if q['journey'] and q['journey']['freeBlocked'] and not q['online'] else 'UNCONFIRMED',observation=clean(q))
+            # Off-route injection is separate from simulated provider failure.
+            rpc.setmode('OFFLINE');v=q['version'];i=min(40,len(pts)-1)
+            for _ in range(12):geo(pts[i][0]+0.004,pts[i][1]+0.004);time.sleep(1)
+            q=rpc.snapshot(False);record('deviation_replan','PASS' if q['version']!=v and q['navigating'] else 'UNCONFIRMED',observation=clean(q))
+           rpc.cancel();time.sleep(3)
+          except Exception as exc:
+           record(label+'_scenario','UNCONFIRMED',reason=type(exc).__name__)
+           try:rpc.cancel()
+           except Exception:pass
+         # Short-route arrival: replay the generated first 450 m at 18 m/s.
+         if arrival_points and len(arrival_points)>4:
+          try:
+           p0,p1=arrival_points[0],arrival_points[-1]
+           q,pts=route('推奨ルート',*p0,*p1);geo(*pts[0]);time.sleep(2);rpc.start()
+           wait(lambda s:s['navigating'],25)
+           for p in sample(pts,12,1200)+[pts[-1]]*6:
+            geo(*p);time.sleep(1)
+           q=rpc.snapshot(False)
+           arrived=q['info'] is not None and q['info']['state']=='RouteFinished'
+           record('arrival','PASS' if arrived else 'UNCONFIRMED',observation=clean(q),scope='short route, native RouteFinished required')
+           rpc.cancel()
+          except Exception as exc:record('arrival','UNCONFIRMED',reason=type(exc).__name__)
+         # Planning closure: verify actual route button is disabled and normal start is blocked.
+         try:
+          rpc.setmode('CLOSURE');geo(a,b);time.sleep(2);rpc.prepare(a,b,c,d)
+          q=wait(lambda s:s['built'] and any('通行止め情報あり' in x['text'] for x in s['buttons']),240)
+          before=q['version'];rpc.start();time.sleep(2);q=rpc.snapshot(False)
+          record('closure_start_gate','PASS' if not q['navigating'] and any(not x['enabled'] and '通行止め情報あり' in x['text'] for x in q['buttons']) else 'UNCONFIRMED',observation=clean(q))
+          rpc.cancel()
+         except Exception as exc:record('closure_start_gate','UNCONFIRMED',reason=type(exc).__name__)
+         # Closure replan and full arrival are not reported PASS merely for a fixture injection.
+         for k in ['closure_replan','arrival','online_guidance_import','real_tomtom_movement','motorway_segment_live_speeds']:
+          if k not in e['cases']:record(k,'NOT_EXECUTED')
+        finally:
+         try:session.detach()
+         except Exception:pass
+         save()
+        CB6_probe_py
+        cat > "$CB6_PRIVATE/runner.sh" <<'CB6_runner_sh'
+        set -euo pipefail
+        umask 077
+        p="$CB6_PRIVATE"
+        # Controlled test VM only. Block app UID network before FIRST launch.
+        adb root >/dev/null 2>&1 || true
+        adb wait-for-device
+        test "$(adb shell id -u | tr -d '\r')" = 0
+        adb install -g "$p/apk.apk" > "$p/install.log" 2>&1
+        grep -q Success "$p/install.log"
+        uid="$(adb shell cmd package list packages -U jp.cb6.navi | tr -d '\r' | sed -n 's/.*uid:\([0-9][0-9]*\).*/\1/p' | head -1)"
+        test -n "$uid"
+        adb shell "iptables -I OUTPUT -m owner --uid-owner $uid -j REJECT && iptables -C OUTPUT -m owner --uid-owner $uid -j REJECT"
+        adb shell "ip6tables -I OUTPUT -m owner --uid-owner $uid -j REJECT && ip6tables -C OUTPUT -m owner --uid-owner $uid -j REJECT"
+        adb shell svc wifi disable
+        adb shell svc data disable
+        adb shell pm grant jp.cb6.navi android.permission.ACCESS_FINE_LOCATION >/dev/null 2>&1 || true
+        adb shell pm grant jp.cb6.navi android.permission.ACCESS_COARSE_LOCATION >/dev/null 2>&1 || true
+        adb shell pm grant jp.cb6.navi android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+        adb push "$p/frida-server" /data/local/tmp/frida-server >/dev/null
+        adb shell chmod 700 /data/local/tmp/frida-server
+        adb shell "/data/local/tmp/frida-server -D >/dev/null 2>&1"
+        adb shell am start -n jp.cb6.navi/app.organicmaps.MwmActivity >/dev/null 2>&1
+        sleep 12
+        adb shell pidof jp.cb6.navi >/dev/null
+        "$p/venv/bin/python" "$p/probe.py" > "$p/probe.log" 2>&1 || {
+          # Never expose raw logs or exception strings (could include private routes).
+          echo 'Scenario runner failed; encrypted evidence retained.'
+          exit 1
+        }
+        "$p/venv/bin/python" - <<'PY'
+        import json,os
+        from pathlib import Path
+        d=json.loads((Path(os.environ['CB6_PRIVATE'])/'evidence.json').read_text())
+        assert d['provider_requests']==0
+        for name,x in d['cases'].items(): print(name+': '+x['status'])
+        assert d['cases'].get('installed_runtime_and_fixture_hooks',{}).get('status')=='PASS'
+        # No false successful workflow when required route or GPS checks remained unconfirmed.
+        for name in ['coastal_initial','free_motorway_initial','coastal_gps','free_motorway_gps']:
+         assert d['cases'].get(name,{}).get('status')=='PASS',name
+        PY
+        CB6_runner_sh
+        cat > "$CB6_PRIVATE/out-public.pem" <<'CERT'
+        -----BEGIN CERTIFICATE-----
+        MIIEKTCCApGgAwIBAgIUGYNqeMVWPsuHasZy+ccA1RCUWeQwDQYJKoZIhvcNAQEL
+        BQAwJDEiMCAGA1UEAwwZQ0I2LVN0ZXAxMTUtQ29tcGlsZS1Qcm9vZjAeFw0yNjEy
+        MzAwNTAwNTNaFw0yNzAxMTMwNTAwNTNaMCQxIjAgBgNVBAMMGUNCNi1TdGVwMTE1
+        LUNvbXBpbGUtUHJvb2YwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQDe
+        rKP2dWt/Q5k/rTlJm9JFQrCLATualcDLHOBPc/YXQtDXnN9gLcnCt1u1TI+wg4z2
+        uADduiMVsDllfGQWikTSVttK7+zVn22nIemwXMyNz+IeQZko+5jbRD704HLDr1Nj
+        neJzJtrT+MpSeMUtUr2xqJPI/MCJ57adNXRN6lx6l690A7bVPfenBCckbB7wpMb5
+        Fq/1s6voGMUIA2mIHcd2SRLqggNU87tFMTQtRNDscs5z1x7Vrk/JSRUSWI7rhOnm
+        lRyKJWl7uZ07pYdvsKB+YMVK5JTBAEucyTHTPFstKPe+s7lX94o36k9adtfEPGGA
+        6rUHLBj4CW/u4efHD6UOUDfxDoekNoucUUgvcomOLdsa6+n6WpkYYAt6n0hIbHZa
+        WezYx2eIhv2XJglrU83K9C4w0n32UXdLwnnMO0xwgg+c9zqUExL7pUabzy1JfuFk
+        2zXFxYB43vUk1yV74TV2/8ow0ZCEa6LIkhoMuOcbTvszldrzF03r1gZE5PXBtn0C
+        AwEAAaNTMFEwHQYDVR0OBBYEFN1iefB4z7Ri+DpQY4iJX2s4iL3KMB8GA1UdIwQY
+        MBaAFN1iefB4z7Ri+DpQY4iJX2s4iL3KMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZI
+        hvcNAQELBQADggGBAJRv4juTw8ptJllifYr5lrgg3/L+s7FvHlONzIcOcNHiuL5g
+        vdd8mZtuBbaX7U1GZNT//MIiKCjdgPA5aGhY83Z9lX2qz+lVKFcWQrPyIR6578VX
+        puqqkTOGlX2l6k+hRyiKv5ii4gSCOmYSqPqGFm/Q4zL0VrH/66L3X2krso5fCGBn
+        BsZH8MOqsMRGRYB9lvteCOlz2iVbkWZPNLJLvuAx6ZMEK0RAGBPQgNDpNm1XzdqQ
+        U8Awn7Ed9cCBRxT8LtaFoOBDfQR2hc1Gj+Nc4a0pfkfSXMZvSutAVR84xQXRj0cX
+        RDm/gYnPE4iheN6sPsBv2gMEsKsqzZfiYx8/Yd0VqHTed/gYjc0oLzo29hUukfDx
+        uj1gRKWkVafxbNiGg6XWwaFZPUV/6pCGUGTDAlwni0d+IYYVEygsG18iumyiaaQo
+        C3mfLtoe79tC23S6TnzXO/g4yP003Sv5eR0DZDDVzMfjhsvzykhuP49+3zmBMUkO
+        /IDYEbZzLen5CTUyrg==
+        -----END CERTIFICATE-----
+        CERT
+      env:
+        CB6_PRIVATE: ${{ runner.temp }}/cb6-virtual123-private
     - uses: actions/upload-artifact@v4
       with:
         name: CB6_STEP123_VIRTUAL_RECEIVER
@@ -152,45 +342,62 @@ jobs:
     - name: Scoped recipient transfer and existing APK verification
       env:
         GH_TOKEN: ${{ github.token }}
-      run: "set -euo pipefail\numask 077\np=\"$CB6_PRIVATE\"\nfor i in $(seq 1 100); do\n if gh api \"repos/$GITHUB_REPOSITORY/contents/step123-virtual-input/$GITHUB_RUN_ID/transport.b64?ref=cb6-step123-route-diversity-isolated-20261231\"\
-        \ --jq .content 2>/dev/null | base64 -d > \"$p/transport.json\" && test -s \"$p/transport.json\"; then break; fi\n sleep 8\ndone\ntest -s \"$p/transport.json\"\
-        \npython - <<'PYINPUT'\nimport base64,json,os\nfrom pathlib import Path\np=Path(os.environ['CB6_PRIVATE'])\nx=json.loads((p/'transport.json').read_text())\n\
-        assert x['run_id']==int(os.environ['GITHUB_RUN_ID'])\n(p/'recipient.b64').write_text(x['recipient'])\n(p/'params.cms').write_bytes(base64.b64decode(x['params'],validate=True))\n\
-        PYINPUT\nopenssl cms -decrypt -binary -inform DER -in \"$p/params.cms\" -recip \"$p/input-public.pem\" -inkey \"$p/input-private.pem\" -out \"$p/params.json\"\
-        \npython - <<'PYASSEMBLE'\nimport hashlib,json,os,shutil\nfrom pathlib import Path\np=Path(os.environ['CB6_PRIVATE']); m=json.loads('{\"step\":123,\"\
-        run_id\":52807757566,\"ciphertext_bytes\":342847975,\"ciphertext_sha256\":\"d1f6aae152bcf0ed02c6957e3d422efbc056dc49c1c1b1480a1ca72b97a5118c\",\"\
-        parts\":[{\"file\":\"part-00.cms\",\"bytes\":67108864,\"sha256\":\"ae43cb2f2ba8dcaebdcccab2b889ae51ce20e7ebec0549f61d0bfb6257c35120\"},{\"file\"\
-        :\"part-01.cms\",\"bytes\":67108864,\"sha256\":\"6c1f3804adcff29896465fc2ab605cde6a7c5382fd5a892f8579be8b9f50c570\"},{\"file\":\"part-02.cms\",\"\
-        bytes\":67108864,\"sha256\":\"3bbcaa7699cb5fa5d0b2654172a39443088a36d6800b3187529736fb9d216ea4\"},{\"file\":\"part-03.cms\",\"bytes\":67108864,\"\
-        sha256\":\"b151d6824942ad3073a59c666e88abe0389166c1427c69815c437cfc27f19225\"},{\"file\":\"part-04.cms\",\"bytes\":67108864,\"sha256\":\"52f0eae8da533d9d5a1f2f918cf7243fbb6d649f8d25d4ba79728a06942f21ca\"\
-        },{\"file\":\"part-05.cms\",\"bytes\":7303655,\"sha256\":\"9d850898c5a1431bc21bd80bae51e30c2af884b2f0fdaa4118e7089e29567d5b\"}]}')\nwith (p/'original.cms').open('wb')\
-        \ as out:\n for item in m['parts']:\n  f=p/'encrypted'/item['file'];assert f.stat().st_size==item['bytes']\n  assert hashlib.file_digest(f.open('rb'),'sha256').hexdigest()==item['sha256']\n\
-        \  with f.open('rb') as src: shutil.copyfileobj(src,out)\nassert hashlib.file_digest((p/'original.cms').open('rb'),'sha256').hexdigest()==m['ciphertext_sha256']\n\
-        PYASSEMBLE\npython \"$p/transport.py\" replace \"$p/original.cms\" \"$p/recipient.b64\" \"$p/rewrapped.cms\"\nopenssl cms -decrypt -binary -inform\
-        \ DER -in \"$p/rewrapped.cms\" -recip \"$p/input-public.pem\" -inkey \"$p/input-private.pem\" -out \"$p/result.zip\"\npython - <<'PYAPK'\nimport\
-        \ hashlib,zipfile,os,shutil\nfrom pathlib import Path\np=Path(os.environ['CB6_PRIVATE'])\nwith zipfile.ZipFile(p/'result.zip') as z:\n n=[n for\
-        \ n in z.namelist() if n.endswith('/CB6_Navi_Step123_ARM64_signed.apk') or n=='CB6_Navi_Step123_ARM64_signed.apk']\n assert len(n)==1\n with z.open(n[0])\
-        \ as f,(p/'apk.apk').open('wb') as out:shutil.copyfileobj(f,out)\nassert (p/'apk.apk').stat().st_size==342734934\nassert hashlib.file_digest((p/'apk.apk').open('rb'),'sha256').hexdigest()==os.environ['APK_SHA']\n\
-        print('Exact existing signed APK recovered; SHA256 PASS')\nPYAPK\nrm -f \"$p/original.cms\" \"$p/rewrapped.cms\" \"$p/result.zip\" \"$p/input-private.pem\"\
-        \ \"$p/params.cms\" \"$p/transport.json\" \"$p/recipient.b64\"\nrm -rf \"$p/encrypted\"\n"
-    - name: Known successful emulator probe tools
-      run: 'set -euo pipefail
-
+      run: |
+        set -euo pipefail
+        umask 077
         p="$CB6_PRIVATE"
-
+        for i in $(seq 1 100); do
+         if gh api "repos/$GITHUB_REPOSITORY/contents/step123-virtual-input/$GITHUB_RUN_ID/transport.b64?ref=cb6-step123-route-diversity-isolated-20261231" --jq .content 2>/dev/null | base64 -d > "$p/transport.json" && test -s "$p/transport.json"; then break; fi
+         sleep 8
+        done
+        test -s "$p/transport.json"
+        python - <<'PYINPUT'
+        import base64,json,os
+        from pathlib import Path
+        p=Path(os.environ['CB6_PRIVATE'])
+        x=json.loads((p/'transport.json').read_text())
+        assert x['run_id']==int(os.environ['GITHUB_RUN_ID'])
+        (p/'recipient.b64').write_text(x['recipient'])
+        (p/'params.cms').write_bytes(base64.b64decode(x['params'],validate=True))
+        PYINPUT
+        openssl cms -decrypt -binary -inform DER -in "$p/params.cms" -recip "$p/input-public.pem" -inkey "$p/input-private.pem" -out "$p/params.json"
+        python - <<'PYASSEMBLE'
+        import hashlib,json,os,shutil
+        from pathlib import Path
+        p=Path(os.environ['CB6_PRIVATE']); m=json.loads('{"step":123,"run_id":52807757566,"ciphertext_bytes":342847975,"ciphertext_sha256":"d1f6aae152bcf0ed02c6957e3d422efbc056dc49c1c1b1480a1ca72b97a5118c","parts":[{"file":"part-00.cms","bytes":67108864,"sha256":"ae43cb2f2ba8dcaebdcccab2b889ae51ce20e7ebec0549f61d0bfb6257c35120"},{"file":"part-01.cms","bytes":67108864,"sha256":"6c1f3804adcff29896465fc2ab605cde6a7c5382fd5a892f8579be8b9f50c570"},{"file":"part-02.cms","bytes":67108864,"sha256":"3bbcaa7699cb5fa5d0b2654172a39443088a36d6800b3187529736fb9d216ea4"},{"file":"part-03.cms","bytes":67108864,"sha256":"b151d6824942ad3073a59c666e88abe0389166c1427c69815c437cfc27f19225"},{"file":"part-04.cms","bytes":67108864,"sha256":"52f0eae8da533d9d5a1f2f918cf7243fbb6d649f8d25d4ba79728a06942f21ca"},{"file":"part-05.cms","bytes":7303655,"sha256":"9d850898c5a1431bc21bd80bae51e30c2af884b2f0fdaa4118e7089e29567d5b"}]}')
+        with (p/'original.cms').open('wb') as out:
+         for item in m['parts']:
+          f=p/'encrypted'/item['file'];assert f.stat().st_size==item['bytes']
+          assert hashlib.file_digest(f.open('rb'),'sha256').hexdigest()==item['sha256']
+          with f.open('rb') as src: shutil.copyfileobj(src,out)
+        assert hashlib.file_digest((p/'original.cms').open('rb'),'sha256').hexdigest()==m['ciphertext_sha256']
+        PYASSEMBLE
+        python "$p/transport.py" replace "$p/original.cms" "$p/recipient.b64" "$p/rewrapped.cms"
+        openssl cms -decrypt -binary -inform DER -in "$p/rewrapped.cms" -recip "$p/input-public.pem" -inkey "$p/input-private.pem" -out "$p/result.zip"
+        python - <<'PYAPK'
+        import hashlib,zipfile,os,shutil
+        from pathlib import Path
+        p=Path(os.environ['CB6_PRIVATE'])
+        with zipfile.ZipFile(p/'result.zip') as z:
+         n=[n for n in z.namelist() if n.endswith('/CB6_Navi_Step123_ARM64_signed.apk') or n=='CB6_Navi_Step123_ARM64_signed.apk']
+         assert len(n)==1
+         with z.open(n[0]) as f,(p/'apk.apk').open('wb') as out:shutil.copyfileobj(f,out)
+        assert (p/'apk.apk').stat().st_size==342734934
+        assert hashlib.file_digest((p/'apk.apk').open('rb'),'sha256').hexdigest()==os.environ['APK_SHA']
+        print('Exact existing signed APK recovered; SHA256 PASS')
+        PYAPK
+        rm -f "$p/original.cms" "$p/rewrapped.cms" "$p/result.zip" "$p/input-private.pem" "$p/params.cms" "$p/transport.json" "$p/recipient.b64"
+        rm -rf "$p/encrypted"
+    - name: Known successful emulator probe tools
+      run: |
+        set -euo pipefail
+        p="$CB6_PRIVATE"
         python3 -m venv "$p/venv"
-
         "$p/venv/bin/pip" install --disable-pip-version-check frida==16.7.19 >/dev/null
-
-        curl -fsSL --retry 2 ''https://github.com/frida/frida/releases/download/16.7.19/frida-server-16.7.19-android-x86_64.xz'' -o "$p/frida-server.xz"
-
+        curl -fsSL --retry 2 'https://github.com/frida/frida/releases/download/16.7.19/frida-server-16.7.19-android-x86_64.xz' -o "$p/frida-server.xz"
         xz -d "$p/frida-server.xz"
-
         test -s "$p/frida-server"
-
         sudo chmod 666 /dev/kvm
-
-        '
     - name: Existing APK actual virtual GPS tests, zero provider requests
       uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
       with:
@@ -202,12 +409,24 @@ jobs:
         script: bash "$CB6_PRIVATE/runner.sh"
     - name: Protect new aggregate evidence, never upload APK or logs unencrypted
       if: always()
-      run: "set -euo pipefail\numask 077\np=\"$CB6_PRIVATE\"\nmkdir -p \"$RUNNER_TEMP/cb6-virtual123-output\"\npython - <<'PYOUT'\nimport json,os,zipfile\n\
-        from pathlib import Path\np=Path(os.environ['CB6_PRIVATE'])\nif not (p/'evidence.json').exists():\n (p/'evidence.json').write_text(json.dumps({'status':'DEVICE_EVIDENCE_UNAVAILABLE','provider_requests':0,'apk_sha256':os.environ['APK_SHA']}))\n\
-        with zipfile.ZipFile(p/'evidence.zip','w',zipfile.ZIP_DEFLATED) as z:\n for n in ('evidence.json','probe.log','install.log'):\n  if (p/n).exists():z.write(p/n,n)\n\
-        PYOUT\nopenssl cms -encrypt -binary -aes-256-gcm -in \"$p/evidence.zip\" -outform DER -out \"$RUNNER_TEMP/cb6-virtual123-output/evidence.cms\" \"\
-        $p/out-public.pem\"\nsha256sum \"$RUNNER_TEMP/cb6-virtual123-output/evidence.cms\" | awk '{print $1}' > \"$RUNNER_TEMP/cb6-virtual123-output/sha256.txt\"\
-        \nrm -rf \"$p\"\n"
+      run: |
+        set -euo pipefail
+        umask 077
+        p="$CB6_PRIVATE"
+        mkdir -p "$RUNNER_TEMP/cb6-virtual123-output"
+        python - <<'PYOUT'
+        import json,os,zipfile
+        from pathlib import Path
+        p=Path(os.environ['CB6_PRIVATE'])
+        if not (p/'evidence.json').exists():
+         (p/'evidence.json').write_text(json.dumps({'status':'DEVICE_EVIDENCE_UNAVAILABLE','provider_requests':0,'apk_sha256':os.environ['APK_SHA']}))
+        with zipfile.ZipFile(p/'evidence.zip','w',zipfile.ZIP_DEFLATED) as z:
+         for n in ('evidence.json','probe.log','install.log'):
+          if (p/n).exists():z.write(p/n,n)
+        PYOUT
+        openssl cms -encrypt -binary -aes-256-gcm -in "$p/evidence.zip" -outform DER -out "$RUNNER_TEMP/cb6-virtual123-output/evidence.cms" "$p/out-public.pem"
+        sha256sum "$RUNNER_TEMP/cb6-virtual123-output/evidence.cms" | awk '{print $1}' > "$RUNNER_TEMP/cb6-virtual123-output/sha256.txt"
+        rm -rf "$p"
     - uses: actions/upload-artifact@v4
       if: always()
       with:
