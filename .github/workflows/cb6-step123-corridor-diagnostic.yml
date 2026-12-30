@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   probe:
-    if: github.run_attempt == 1 && github.ref == 'refs/heads/cb6-step122-hybrid-isolated-20261230'
+    if: github.run_attempt == 1 && github.ref == 'refs/heads/cb6-step123-route-diversity-isolated-20261231'
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
