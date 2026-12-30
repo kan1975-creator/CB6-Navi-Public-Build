@@ -51,7 +51,7 @@ jobs:
       run: "set -euo pipefail\numask 077\ntransport=\"$RUNNER_TEMP/cb6-step93a2-keys\"\nfor n in $(seq 1 120); do\n  if gh api \"repos/$GITHUB_REPOSITORY/contents/step115-variant/private-input.cms.b64?ref=cb6-step103b-live-isolated-20261229\"\
         \ --jq .content 2>/dev/null | base64 -d > \"$transport/input.b64\" && test -s \"$transport/input.b64\"; then break; fi\n  sleep 10\ndone\ntest -s \"$transport/input.b64\"\nbase64\
         \ -d \"$transport/input.b64\" > \"$transport/input.cms\"\nopenssl cms -decrypt -binary -inform DER -in \"$transport/input.cms\" -recip \"$RUNNER_TEMP/cb6-step93a2-recipient/input-public.pem\"\
-        \ -inkey \"$transport/input-private.pem\" -out \"$transport/kit.zip\"\necho \"8acc03598196e7aa9b084d179f80acb03ad0d0fef9cb9781fd924767b5f1199b  $transport/kit.zip\" | sha256sum\
+        \ -inkey \"$transport/input-private.pem\" -out \"$transport/kit.zip\"\necho \"63190c848bda3030863f2adbe5a2f66c00715c77318397028c9a890c38ee56d6  $transport/kit.zip\" | sha256sum\
         \ -c -\nmkdir -p \"$RUNNER_TEMP/cb6-step93a2-private\"\npython3 - <<'PY'\nimport os,zipfile,hashlib,io\nfrom pathlib import Path\np=Path(os.environ[\"RUNNER_TEMP\"])\nwith zipfile.ZipFile(p/\"\
         cb6-step93a2-keys/kit.zip\") as package:\n    assert set(package.namelist())=={\"private-kit.zip\",\"stage101-result.zip\",\"stage101-audit.json\",\"step103-delta.zip\",\"step103c-delta.zip\"\
         ,\"step102-assets.json\",\"step103c-audit.json\",\"step105-delta.zip\",\"step106-delta.zip\",\"step104-assets.json\",\"step107-delta.zip\",\"step106-assets.json\",\"step109-delta.zip\"\
