@@ -1,0 +1,209 @@
+name: CB6 Step123 two existing Valhalla tracks through TomTom
+'on':
+  push:
+    branches:
+      - cb6-step123-route-diversity-isolated-20261231
+    paths:
+      - .github/workflows/cb6-step123-valhalla-tomtom-track-live.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  measure:
+    if: github.run_attempt == 1 && github.ref == 'refs/heads/cb6-step123-route-diversity-isolated-20261231'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Restore fixed Valhalla graph (no rebuild)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip" > work/runtime-artifact.zip
+          echo 'e87d228187a266714bbc88f97a0ed0e5e8b4ef560ad122ce51adb4d94fefbfad  work/runtime-artifact.zip' | sha256sum -c -
+          unset GH_TOKEN GITHUB_TOKEN
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import hashlib,json
+          p=Path('work')
+          def sha(f): return hashlib.sha256(f.read_bytes()).hexdigest()
+          with ZipFile(p/'runtime-artifact.zip') as z: (p/'runtime.zip').write_bytes(z.read('runtime.zip'))
+          assert sha(p/'runtime.zip')=='22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05'
+          with ZipFile(p/'runtime.zip') as z: z.extractall(p/'graph')
+          g=p/'graph'/'cb6-vh-50466133612'
+          assert sha(g/'SHA256SUMS')=='536f103d442544ecc46e9888130446689c019adf075ddad9ae106d07c144f66f'
+          assert (g/'graph.id').read_text().strip()=='50466133612'
+          c=json.loads((g/'config.template.json').read_text().replace('__CB6_PRIVATE__','/graph'))
+          c['mjolnir'].update(tile_dir='/graph/tiles',concurrency=1)
+          c['mjolnir']['data_processing']['scan_tar']=False
+          c['mjolnir'].pop('traffic_extract',None)
+          c['mjolnir'].pop('tile_extract',None)
+          (p/'static.json').write_text(json.dumps(c))
+          PY
+          graph=$(realpath work/graph/cb6-vh-50466133612)
+          (cd "$graph"; sha256sum -c SHA256SUMS >/dev/null)
+          docker pull ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43
+      - name: Generate source routes and reconstruct with TomTom track
+        env:
+          TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          graph=$(realpath work/graph/cb6-vh-50466133612)
+          docker run -d --name cb6-123-track --network=none --user "$(id -u):$(id -g)" -v "$graph:/graph:ro" -v "$(realpath work):/work" --entrypoint sleep ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43 infinity >/dev/null
+          trap 'docker rm -f cb6-123-track >/dev/null 2>&1 || true' EXIT
+          cat > track_measure.py <<'PY123'
+          import copy, json, math, os, subprocess, urllib.request, urllib.parse, urllib.error
+          from pathlib import Path
+          from collections import defaultdict, Counter
+          from datetime import datetime, timezone
+          ROOT=Path('work/graph/cb6-vh-50466133612')
+          START=(43.062012,141.354330)
+          END=(43.940987,141.637009)
+          CASES=[
+           ('coastal_R231',[START,(43.403878,141.431171),(43.600602,141.386918),(43.856667,141.527556),END]),
+           ('free_E62',[START,(43.704228,142.004300),(43.826306,141.836444),(43.910300,141.690800),END])]
+          report={'scope':'fixed existing Valhalla graph; corridor waypoints only in Valhalla; TomTom receives full source geometry and its endpoints ONLY','graph_id':'50466133612','api_version':2,'request_limit':2,'provider_calls':0,'results':[],'time_utc':datetime.now(timezone.utc).isoformat()}
+          def save():
+              Path('work/track-report.json').write_text(json.dumps(report,indent=2)+'\n')
+          def vh(action,req):
+              p=subprocess.run(['docker','exec','cb6-123-track','valhalla_service','/work/static.json',action,json.dumps(req,separators=(',',':'))],capture_output=True,text=True,timeout=90)
+              for v in [p.stdout]+p.stdout.splitlines()[::-1]:
+                  try: return json.loads(v)
+                  except ValueError: pass
+              return {}
+          def decode(s):
+              i=0; lat=lon=0; out=[]
+              while i<len(s):
+                  nums=[]
+                  for _ in range(2):
+                      v=shift=0
+                      while True:
+                          b=ord(s[i])-63; i+=1
+                          if not 0<=b<=63 or shift>35: raise ValueError('polyline')
+                          v|=(b&31)<<shift; shift+=5
+                          if b<32: break
+                      nums.append(~(v>>1) if v&1 else v>>1)
+                  lat+=nums[0]; lon+=nums[1]
+                  out.append((lat/1e6,lon/1e6))
+              return out
+          def dist(a,b):
+              x,y=map(math.radians,(a[0],b[0])); dl=math.radians(b[1]-a[1])
+              return 12742000*math.asin(min(1,math.sqrt(math.sin((y-x)/2)**2+math.cos(x)*math.cos(y)*math.sin(dl/2)**2)))
+          def merge(parts):
+              out=[]
+              for p in parts: out.extend(p[1:] if out and p and out[-1]==p[0] else p)
+              return out
+          def sample(p):
+              out=[p[0]]
+              for a,b in zip(p,p[1:]):
+                  n=max(1,math.ceil(dist(a,b)/40))
+                  for j in range(1,n+1): out.append((a[0]+(b[0]-a[0])*j/n,a[1]+(b[1]-a[1])*j/n))
+              return out
+          def coverage(a,b):
+              # Approximate symmetric shape diagnostic; points only, no identifiers.
+              grid=defaultdict(list)
+              def cell(p): return (math.floor(p[0]/.001),math.floor(p[1]/.001))
+              for p in b: grid[cell(p)].append(p)
+              hits=0
+              for p in a:
+                  x,y=cell(p)
+                  hits+=any(dist(p,q)<=100 for i in range(-2,3) for j in range(-2,3) for q in grid.get((x+i,y+j),()))
+              return round(100*hits/len(a),2)
+          def source(mode,waypoints):
+              req=json.loads((ROOT/'request.json').read_text())
+              req['locations']=[{'lat':a,'lon':b,'type':'break'} for a,b in waypoints]
+              req['units']='kilometers'; req['shape_format']='polyline6'; req['alternates']=0; req['linear_cost_factors']=[]
+              req['costing_options']['auto'].update(use_highways=0.0 if mode=='coastal_R231' else 1.0,use_tolls=0.0,exclude_tolls=True,exclude_highways=False,speed_types=['freeflow','constrained','predicted'],ignore_closures=False)
+              v=vh('route',req); t=v.get('trip')
+              if not t: return None,{'source_status':'NO_VALHALLA_ROUTE','error_code':v.get('error_code') if isinstance(v.get('error_code'),int) else None}
+              paths=[decode(l['shape']) for l in t['legs']]
+              p=merge(paths); named=Counter(); hw=0.; toll=0.; traces=0
+              for l in t['legs']:
+                  tr=vh('trace_attributes',{'costing':'auto','units':'kilometers','shape_match':'edge_walk','encoded_polyline':l['shape'],'filters':{'action':'include','attributes':['edge.length','edge.toll','edge.road_class','edge.names']}})
+                  edges=tr.get('edges',[])
+                  traces+=bool(edges)
+                  for e in edges:
+                      km=e.get('length',0)
+                      names=' '.join(str(n) for n in e.get('names',[]))
+                      if '231' in names: named['R231']+=km
+                      if 'E62' in names or '深川留萌' in names or '深川・留萌' in names: named['E62']+=km
+                      if e.get('road_class')=='motorway': hw+=km
+                      if e.get('toll') is True: toll+=km
+              # Verify target road class/name on the source engine only.
+              s=t['summary']; valid_trace=traces==len(t['legs'])
+              valid=valid_trace and toll==0 and (named['R231']>=40 if mode=='coastal_R231' else (named['E62']>=20 or hw>=25))
+              return p,{'source_status':'OK','source_m':round(s['length']*1000),'source_s':round(s.get('time_unweighted',s['time'])),'source_points':len(p),'source_waypoint_snap_m':[round(min(dist(w,q) for q in p)) for w in waypoints],'source_highway_m':round(hw*1000) if valid_trace else None,'source_R231_named_m':round(named['R231']*1000) if valid_trace else None,'source_E62_named_m':round(named['E62']*1000) if valid_trace else None,'source_toll_m':round(toll*1000) if valid_trace else None,'source_trace_complete':valid_trace,'source_target_confirmed':valid}
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          def tt(p,key):
+              loc=':'.join(f'{a:.6f},{b:.6f}' for a,b in (p[0],p[-1]))
+              args=[('key',key),('apiVersion','2'),('routeType','fast'),('reconstructionMode','track'),('traffic','live'),('travelMode','car'),('avoid','tollRoads'),('maxAlternatives','0'),('routeRepresentation','polyline'),('sectionType','traffic'),('sectionType','motorway'),('sectionType','toll')]
+              url='https://api.tomtom.com/maps/orbis/routing/calculateRoute/'+loc+'/json?'+urllib.parse.urlencode(args)
+              payload=json.dumps({'supportingPoints':[{'latitude':a,'longitude':b} for a,b in p]},separators=(',',':')).encode()
+              req=urllib.request.Request(url,data=payload,headers={'Content-Type':'application/json','Accept':'application/json'},method='POST')
+              report['provider_calls']+=1
+              try:
+                  with urllib.request.build_opener(NoRedirect()).open(req,timeout=65) as r:
+                      return r.status,json.loads(r.read(24*1024*1024))
+              except urllib.error.HTTPError as e:
+                  try: data=json.loads(e.read(65536))
+                  except Exception: data={}
+                  code=data.get('detailedError',{}).get('code','UNKNOWN')
+                  return e.code,{'safe_error':code if code in ('NO_ROUTE_FOUND','CANNOT_RESTORE_BASEROUTE','BAD_INPUT','COMPUTE_TIME_LIMIT_EXCEEDED','MAP_MATCHING_FAILURE') else 'OTHER'}
+              except Exception: return 0,{'safe_error':'NETWORK_OR_RESPONSE_ERROR'}
+          def analyze(p,row,d):
+              if len(d.get('routes',[]))!=1: return {'tt_status':'UNEXPECTED_ROUTE_COUNT'}
+              r=d['routes'][0]; s=r['summary']
+              q=merge([[(v['latitude'],v['longitude']) for v in l['points']] for l in r['legs']])
+              sections=r.get('sections')
+              mm=set(); toll=set(); categories=Counter(); index_ok=isinstance(sections,list)
+              for sec in sections or []:
+                  typ=sec.get('sectionType')
+                  if typ=='TRAFFIC': categories[sec.get('simpleCategory') if sec.get('simpleCategory') in ('JAM','ROAD_WORK','ROAD_CLOSURE','OTHER') else 'UNKNOWN']+=1
+                  if typ not in ('TOLL','MOTORWAY'): continue
+                  a,b=sec.get('startPointIndex'),sec.get('endPointIndex')
+                  if not isinstance(a,int) or not isinstance(b,int) or not 0<=a<=b<len(q): index_ok=False; continue
+                  (mm if typ=='MOTORWAY' else toll).update(range(a,b))
+              def metres(ids): return round(sum(dist(q[i],q[i+1]) for i in ids)) if index_ok else None
+              a,b=sample(p),sample(q)
+              xy,yx=coverage(a,b),coverage(b,a)
+              return {'tt_status':'OK','tt_m':s['lengthInMeters'],'tt_s':s['travelTimeInSeconds'],'tt_delay_s':s['trafficDelayInSeconds'],'tt_traffic_m':s.get('trafficLengthInMeters'),'tt_points':len(q),'source_within_100m_pct':xy,'reconstructed_within_100m_pct':yx,'start_gap_m':round(dist(p[0],q[0])),'end_gap_m':round(dist(p[-1],q[-1])),'tt_highway_m_approx':metres(mm),'tt_free_highway_m_approx':metres(mm-toll),'tt_toll_m_approx':metres(toll),'tt_toll_sections':sum(v.get('sectionType')=='TOLL' for v in sections) if isinstance(sections,list) else None,'traffic_categories':dict(categories),'geometry_diagnostic_pass':xy>=95 and yx>=95 and abs(s['lengthInMeters']-row['source_m'])<=row['source_m']*.05 and dist(p[0],q[0])<=100 and dist(p[-1],q[-1])<=100,'raw_geometry_saved':False}
+          def main():
+              key=os.environ.get('TOMTOM_API_KEY','').strip()
+              stop=not bool(key)
+              report['secret_present']=bool(key)
+              try:
+                  for mode,waypoints in CASES:
+                      row={'candidate':mode}; report['results'].append(row)
+                      try:
+                          p,src=source(mode,waypoints); row.update(src)
+                          if not p or len(p)<2: row['tt_status']='SKIPPED_NO_SOURCE'
+                          elif not row['source_target_confirmed']: row['tt_status']='SKIPPED_UNCONFIRMED_SOURCE_CORRIDOR'
+                          elif stop: row['tt_status']='SKIPPED_KEY_OR_QUOTA'
+                          else:
+                              status,data=tt(p,key); row['http_status']=status
+                              if status==200: row.update(analyze(p,row,data))
+                              else:
+                                  row['tt_status']=data.get('safe_error','HTTP_ERROR')
+                                  if status in (0,401,403,429): stop=True
+                      except Exception as e: row['probe_error']=type(e).__name__
+                      print('CB6_TRACK_RESULT',json.dumps(row,ensure_ascii=True,separators=(',',':')),flush=True)
+                      save()
+              finally:
+                  save()
+                  print('CB6_TRACK_CALLS',report['provider_calls'],flush=True)
+          if __name__=='__main__': main()
+          PY123
+          python3 -m py_compile track_measure.py
+          python3 track_measure.py
+      - name: Preserve aggregate report only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP123_VALHALLA_TOMTOM_TRACK_REPORT
+          path: work/track-report.json
+          if-no-files-found: warn
+          retention-days: 7
