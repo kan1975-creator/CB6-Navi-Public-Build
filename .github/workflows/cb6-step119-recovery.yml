@@ -1,0 +1,74 @@
+name: CB6 Step119 encrypted recovery
+on:
+  push:
+    branches: [cb6-step119-recovery-20261230]
+    paths: ['.github/workflows/cb6-step119-recovery.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  split:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download and verify original encrypted archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p recovery
+          gh api /repos/${{ github.repository }}/actions/artifacts/18229184086/zip > original.zip
+          echo '5d0fad82d75d78a641ff676705e257663a0f5e0516e27f5cb1cd2e4b9dc541fb  original.zip' | sha256sum -c -
+          test "$(stat -c %s original.zip)" = 342840017
+          split -b 64M -d -a 2 original.zip recovery/part-
+          test "$(find recovery -name 'part-*' | wc -l)" = 6
+          (cd recovery && sha256sum part-* > SHA256SUMS)
+          cat recovery/part-* | sha256sum | grep '^5d0fad82d75d78a641ff676705e257663a0f5e0516e27f5cb1cd2e4b9dc541fb '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP119_RECOVERY_00
+          path: recovery/part-00
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP119_RECOVERY_01
+          path: recovery/part-01
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP119_RECOVERY_02
+          path: recovery/part-02
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP119_RECOVERY_03
+          path: recovery/part-03
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP119_RECOVERY_04
+          path: recovery/part-04
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP119_RECOVERY_05
+          path: recovery/part-05
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB6_STEP119_RECOVERY_SHA256
+          path: recovery/SHA256SUMS
+          retention-days: 1
+          if-no-files-found: error
