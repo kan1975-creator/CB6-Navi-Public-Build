@@ -1,0 +1,55 @@
+name: CB6 Step123 new coastal provider coverage diagnostic
+'on':
+  push:
+    branches:
+    - cb6-step123-route-diversity-isolated-20261231
+    paths:
+    - .github/workflows/cb6-step123-coastal-coverage.yml
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.run_attempt == 1 && github.ref == 'refs/heads/cb6-step123-route-diversity-isolated-20261231'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+    - name: Check route type and coastal connectivity without production changes
+      env:
+        TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+      run: "set -euo pipefail\numask 077\npython3 - <<'PY'\nimport json,os,sys,math,urllib.request,urllib.error\n\
+        from pathlib import Path\nclass NoRedirect(urllib.request.HTTPRedirectHandler):\n\
+        \ def redirect_request(self,*a,**k):return None\ndef point(lat,lon):return\
+        \ {'type':'Point','coordinates':[lon,lat]}\ndef dist(a,b):\n x,y=map(math.radians,(b[1]-a[1],b[0]-a[0]));q=math.sin(x/2)**2+math.cos(math.radians(a[1]))*math.cos(math.radians(b[1]))*math.sin(y/2)**2\n\
+        \ return 6371000*2*math.asin(min(1,math.sqrt(q)))\nxy=[43.1122,141.3666,43.9408,141.6365]\n\
+        coast_xy=[43.60183,141.383566,43.9408,141.6365]\n# Test current provider connectivity\
+        \ and scenic optimization, not a replacement live ETA.\njobs=[('general_thrilling',xy,'thrilling','live',2,True),('coast_leg_live',coast_xy,'fast','live',0,False),('coast_leg_historical_diagnostic',coast_xy,'fast','historical',0,False)]\n\
+        report={'step':123,'scope':'new standard alternate optimization and coastal\
+        \ corridor connectivity; historical diagnostic only, never production','requests':[],'raw_provider_data_saved':False,'max_requests':3}\n\
+        key=os.environ.get('TOMTOM_API_KEY','')\ndef measure(r):\n s=r['summary'];p=r['legs'][0]['path']['coordinates'];sec=r.get('sections',{});ds=[0]\n\
+        \ for i in range(1,len(p)):ds.append(ds[-1]+dist(p[i-1],p[i]))\n def metres(k):\n\
+        \  used=set()\n  for x in sec.get(k,[]):used.update(range(x['startPathIndex'],x['endPathIndex']))\n\
+        \  return round(sum(ds[j+1]-ds[j] for j in used))\n return dict(m=s['lengthInMeters'],s=s['travelDurationInSeconds'],delay_s=s['trafficDelayDurationInSeconds'],ofuyu_near=any(dist(p0,[141.341773,43.741228])<3500\
+        \ for p0 in p),hamamasu_near=any(dist(p0,[141.388,43.600])<4000 for p0 in\
+        \ p),motorway_m=metres('motorway'),toll_m=metres('toll'),unpaved_m=metres('unpaved'),ferry_m=metres('ferry'),closed=any(x.get('iconCategory')=='roadClosed'\
+        \ for x in sec.get('traffic',[])))\ntry:\n if not key:raise RuntimeError('NO_KEY')\n\
+        \ for label,pts,typ,traffic,alts,general in jobs:\n  a,b,c,d=pts\n  row={'label':label,'type':typ,'traffic':traffic};report['requests'].append(row)\n\
+        \  q={'routePlanningLocations':{'origin':point(a,b),'destination':point(c,d)},'traffic':traffic,'departureDateTime':'now','routeType':typ,'travelMode':'car','avoids':['tollRoads','ferries','unpavedRoads']+(['motorways']\
+        \ if general else []),'maxPathAlternativeRoutes':alts,'guidance':'instructions','instructionPhonetics':'ipa'}\n\
+        \  req=urllib.request.Request('https://api.tomtom.com/maps/orbis/routing/routes/calculate',data=json.dumps(q,separators=(',',':')).encode(),headers={'Content-Type':'application/json','Accept':'application/json','TomTom-Api-Key':key,'TomTom-Api-Version':'3','Attributes':'routes(summary,legs(summary,path),progressPoints,sections,instructions(*,routePath,maneuverPoint,maneuver,routeOffsetInMeters))','Accept-Language':'en-GB','Cache-Control':'no-store'},method='POST')\n\
+        \  try:\n   with urllib.request.build_opener(NoRedirect()).open(req,timeout=35)\
+        \ as res:row['http']=res.status;buf=res.read(16*1024*1024+1)\n   if len(buf)>16*1024*1024:row['status']='BODY_LIMIT';continue\n\
+        \   doc=json.loads(buf);del buf\n   row['routes']=[measure(r) for r in doc['routes']];row['status']='RECEIVED'\n\
+        \  except urllib.error.HTTPError as e:\n   row['http']=e.code;row['status']='HTTP_REJECTED'\n\
+        \   if e.code in (401,403,429):break\n  except (urllib.error.URLError,TimeoutError):row['status']='TRANSPORT_FAILED'\n\
+        \ report['status']='DIAGNOSTIC_COMPLETE'\nexcept Exception as e:report['status']='EXCEPTION_'+type(e).__name__\n\
+        finally:\n Path('step123-coverage-report.json').write_text(json.dumps(report,indent=2)+'\\\
+        n')\n print('CB6_STEP123_COVERAGE_REPORT '+json.dumps(report,separators=(',',':')))\n\
+        sys.exit(0 if report['status']=='DIAGNOSTIC_COMPLETE' else 1)\n\nPY\n"
+    - name: Save aggregate report only
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP123_COVERAGE_REPORT
+        path: step123-coverage-report.json
+        retention-days: 7
+        if-no-files-found: warn
