@@ -54,7 +54,7 @@ jobs:
         """One standard Routing API request. No response bodies, credentials, routes or edge IDs are published."""
         import json, math, os, subprocess, urllib.request, urllib.error, sys
         from pathlib import Path
-        P=Path('work'); report={'step':121,'method':'TOMTOM_ORBIS_V3_REFERENCE_ROUTE_REASSESSMENT','native_graph':'50466133612','native_graph_view':'original_not_corrected_product','native_graph_reused':True,'provider_attempts':0,'provider_max_attempts':1,'active_changed':False,'apk_rebuilt':False,'osm_downloaded':False,'raw_provider_data_persisted':False,'scope':'new public long-distance OD; exact local directed edge comparison; not product or formal-fare verification'}
+        P=Path('work'); report={'step':121,'method':'TOMTOM_ORBIS_V3_STANDARD_MAP_SNAP_BRIDGE','native_graph':'50466133612','native_graph_view':'original_not_corrected_product','native_graph_reused':True,'provider_attempts':0,'provider_max_attempts':1,'previous_provider_attempts':1,'previous_run':52756241829,'active_changed':False,'apk_rebuilt':False,'osm_downloaded':False,'raw_provider_data_persisted':False,'scope':'new public long-distance OD; exact local directed edge comparison; not product or formal-fare verification'}
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self,*args,**kwargs):return None
         class Stop(Exception):pass
@@ -101,6 +101,33 @@ jobs:
             if x.get('alternate_paths') or not x.get('edges'):raise Stop('NATIVE_DIRECTED_PATH_UNCONFIRMED')
             edges=x['edges'];ids=[int(e['id']) for e in edges];assert ids and all(0<=i<1<<46 for i in ids)
             return ids,sum(bool(e.get('toll',False)) for e in edges)
+        def map_snap(pts):
+            # Official Valhalla external-geometry matching. Preserve the existing 8m
+            # measurement/ambiguity guard; map_snap is never trusted solely by proximity.
+            shape=[{'lat':p[1],'lon':p[0]} for p in pts]
+            attrs=['edge.id','edge.length','edge.toll','matched.point','matched.type','matched.edge_index','matched.distance_along_edge','matched.distance_from_trace_point']
+            base={'costing':'auto','units':'kilometers','shape_match':'map_snap','shape':shape,'trace_options':{'search_radius':15,'gps_accuracy':5},'costing_options':{'auto':{'exclude_tolls':True,'use_tolls':0.0,'exclude_highways':False,'use_ferry':0.0}}}
+            req=dict(base,best_paths=3,filters={'action':'include','attributes':attrs});m=native('trace_attributes',req)
+            edges=m.get('edges',[]);ids=[int(e['id']) for e in edges];mp=m.get('matched_points',[])
+            info={'local_map_snap_response':True,'local_matched_points':len(mp),'provider_path_points':len(pts),'local_directed_edges':len(ids),'local_toll_flags':sum(bool(e.get('toll',False)) for e in edges),'distinct_alternate_path':any([int(e['id']) for e in a.get('edges',[])]!=ids for a in m.get('alternate_paths',[]))}
+            if not ids or len(mp)!=len(pts) or info['distinct_alternate_path'] or not all(0<=i<1<<46 for i in ids):return info,None
+            idx=[p.get('edge_index',-1) for p in mp];dist=[p.get('distance_from_trace_point',math.inf) for p in mp]
+            info['max_snap_distance_m']=round(max(dist),3) if all(isinstance(x,(float,int)) and math.isfinite(x) for x in dist) else None
+            info['all_points_directionally_ordered']=idx[0]==0 and idx[-1]==len(ids)-1 and all(isinstance(x,int) and 0<=x<len(ids) for x in idx) and all(a<=b for a,b in zip(idx,idx[1:]))
+            info['unmatched_or_discontinuous']=sum(p.get('type') not in ('matched','interpolated') or p.get('begin_route_discontinuity',False) or p.get('end_route_discontinuity',False) for p in mp)
+            if not info['all_points_directionally_ordered'] or info['max_snap_distance_m'] is None or info['max_snap_distance_m']>8 or info['unmatched_or_discontinuous'] or info['local_toll_flags']:return info,None
+            # Generate guidance from the SAME native matched route, then independently edge-walk its native shape.
+            try:
+                trip=native('trace_route',base)['trip'];legs=trip['legs'];assert len(legs)==1 and trip['units']=='kilometers'
+                guide_ids,guide_tolls=directed(legs[0]['shape']);info['native_guidance_same_directed_path']=guide_ids==ids and guide_tolls==0
+                moves=legs[0]['maneuvers'];info['native_guidance_maneuvers']=len(moves)
+                end=0
+                for move in moves:
+                    assert move['begin_shape_index']==end and move['travel_mode']=='drive';end=move['end_shape_index']
+                info['native_guidance_contiguous']=end==len(decode(legs[0]['shape']))-1
+                if not info['native_guidance_same_directed_path'] or not info['native_guidance_contiguous']:return info,None
+            except (Stop,KeyError,AssertionError,ValueError,subprocess.TimeoutExpired):info['native_guidance']='UNCONFIRMED';return info,None
+            return info,ids
         def numeric(x):
             if isinstance(x,bool) or not isinstance(x,(int,float)) or not math.isfinite(x) or x<0:raise Stop('INVALID_NUMERIC_FIELD')
             return x
@@ -145,7 +172,7 @@ jobs:
                 e={'index':i,'reference':i==0,'seconds':secs,'distance_m':metres,'traffic_delay_seconds':delay,'traffic_length_m':traffic_len,'progress_points_valid':progress_ok(r,pts,secs),'endpoint_max_offset_m':round(max(metric(coords[0],pts[0]),metric(coords[-1],pts[-1])),2)}
                 sections=r.get('sections',{});e['toll_sections']=len(sections.get('toll',[]));e['closure_sections']=sum(x.get('iconCategory')=='roadClosed' for x in sections.get('traffic',[]));e['local_exact_edge_walk']=False
                 try:
-                    ids,toll=directed(encode(pts));e.update({'local_exact_edge_walk':True,'local_directed_edges':len(ids),'same_ordered_directed_edges':ids==original_ids,'local_toll_flags':toll})
+                    info,ids=map_snap(pts);e.update(info);e['local_strict_map_snap_accepted']=ids is not None;e['same_ordered_directed_edges']=ids==original_ids if ids is not None else False
                 except (Stop,KeyError,AssertionError,ValueError,subprocess.TimeoutExpired):e['local_directed_path']='UNCONFIRMED'
                 # Road geometry and timing are not interchangeable without exact directed path confirmation.
                 e['reference_eta_eligible_for_further_product_validation']=bool(i==0 and e.get('same_ordered_directed_edges') and e['endpoint_max_offset_m']<=15 and abs(metres-report['native_route']['distance_km']*1000)<=max(50,metres*.03) and not e['toll_sections'] and not e.get('local_toll_flags',1) and not e['closure_sections'] and e['progress_points_valid'])
