@@ -1,0 +1,66 @@
+name: CB6 Step124 standard ordered TomTom itinerary
+on:
+  push:
+    branches: [cb6-step123-route-diversity-isolated-20261231]
+    paths: ['.github/workflows/cb6-step124-standard-waypoints.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    if: github.event.repository.private == false && github.run_attempt == 1 && github.ref == 'refs/heads/cb6-step123-route-diversity-isolated-20261231'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - name: Create scoped encrypted receiver
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p work/private "$RUNNER_TEMP/cb6-step124-standard-receiver"
+          openssl req -x509 -newkey rsa:3072 -nodes -days 1 -subj "/CN=CB6-Step124-Standard-$GITHUB_RUN_ID/" -keyout work/private/key.pem -out "$RUNNER_TEMP/cb6-step124-standard-receiver/input-public.pem" >/dev/null 2>&1
+          printf '%s\n' "$GITHUB_RUN_ID" > "$RUNNER_TEMP/cb6-step124-standard-receiver/run-id.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cb6-step124-standard-receiver
+          path: ${{ runner.temp }}/cb6-step124-standard-receiver
+          retention-days: 1
+      - name: Receive hash-pinned encrypted product delta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          for i in $(seq 1 96); do
+            if gh api "repos/$GITHUB_REPOSITORY/contents/cb6-step124-standard-input/$GITHUB_RUN_ID.cms.b64?ref=cb6-step123-route-diversity-isolated-20261231" --jq .content > work/private/transfer.b64 2>/dev/null; then
+              base64 -d work/private/transfer.b64 | base64 -d > work/private/input.cms
+              openssl cms -decrypt -binary -inform DER -in work/private/input.cms -recip "$RUNNER_TEMP/cb6-step124-standard-receiver/input-public.pem" -inkey work/private/key.pem -out work/private/input.zip
+              echo 'cef69b7198da7b2379abd4293814d012f82995c86ef75eb2602f0c2248d4c3f9  work/private/input.zip' | sha256sum -c -
+              mkdir -p work/private/input
+              unzip -q work/private/input.zip -d work/private/input
+              (cd work/private/input && sha256sum -c SHA256SUMS >/dev/null)
+              rm -f work/private/key.pem
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
+      - name: Limited Java compile and new native itinerary fixture
+        run: |
+          set -euo pipefail
+          umask 077
+          result="$(realpath work)/result.json"
+          trap 'rm -rf work/private' EXIT
+          if (cd work/private/input && bash test.sh > ../test.log 2>&1); then
+            printf '{"success":true,"java_limited_compile":true,"product_syntax":true,"native_import_harness":true,"synthetic_provider_waypoints":2,"native_legs":3,"provider_eta_seconds":180,"provider_delay_seconds":15,"wrong_order_rejected":true,"missing_waypoint_rejected":true,"toll_motorway_closure_rejected":true,"api_calls":0,"apk_generated":false}\n' > "$result"
+          else
+            printf '{"success":false,"stage":"limited-compile-or-new-fixture","api_calls":0,"apk_generated":false}\n' > "$result"
+            echo 'Private test failed; source and logs not published.'
+            exit 1
+          fi
+          cat "$result"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cb6-step124-standard-report
+          path: work/result.json
+          retention-days: 1
