@@ -1,0 +1,89 @@
+name: CB6 Step124 provider waypoint shared-index replay and replan
+on:
+  push:
+    branches: [cb6-step123-route-diversity-isolated-20261231]
+    paths: ['.github/workflows/cb6-step124-final-index-replay.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  live:
+    if: github.event.repository.private == false && github.run_attempt == 1 && github.ref == 'refs/heads/cb6-step123-route-diversity-isolated-20261231'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - name: Create scoped receiver
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p work/private "$RUNNER_TEMP/cb6-index-receiver"
+          openssl req -x509 -newkey rsa:3072 -nodes -days 1 -subj "/CN=CB6-Step124-Index-$GITHUB_RUN_ID/" -keyout work/private/key.pem -out "$RUNNER_TEMP/cb6-index-receiver/input-public.pem" >/dev/null 2>&1
+          printf '%s\n' "$GITHUB_RUN_ID" > "$RUNNER_TEMP/cb6-index-receiver/run-id.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cb6-step124-index-receiver
+          path: ${{ runner.temp }}/cb6-index-receiver
+          retention-days: 1
+      - name: Receive encrypted corrected code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          for i in $(seq 1 96); do
+            complete=1
+            : > work/private/transfer.b64
+            for part in 00 01 02 03; do
+              if gh api "repos/$GITHUB_REPOSITORY/contents/cb6-step124-index-input/$GITHUB_RUN_ID/part-$part.b64?ref=cb6-step123-route-diversity-isolated-20261231" --jq .content 2>/dev/null | base64 -d > work/private/part.b64 && test -s work/private/part.b64; then
+                cat work/private/part.b64 >> work/private/transfer.b64
+              else
+                complete=0; break
+              fi
+            done
+            if test "$complete" = 1; then
+              base64 -d work/private/transfer.b64 > work/private/input.cms
+              openssl cms -decrypt -binary -inform DER -in work/private/input.cms -recip "$RUNNER_TEMP/cb6-index-receiver/input-public.pem" -inkey work/private/key.pem -out work/private/input.zip
+              echo 'd94df301b4bdeecd43c92d79181697be0a1b1d001c6c20d437ba8be646cb4475  work/private/input.zip' | sha256sum -c -
+              unzip -q work/private/input.zip -d work/private/input
+              rm -f work/private/key.pem
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
+      - name: Replay captured real responses; replan on-route only after acceptance; at most two new calls
+        env:
+          TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          out="$(realpath work)"
+          cd work/private/input
+          test_status=0
+          bash test.sh > ../test.log 2>&1 || test_status=$?
+          unset TOMTOM_API_KEY
+          python3 - "$out" "$test_status" <<'PYREPORT'
+          from pathlib import Path
+          import json,sys
+          p=Path("live-result.json")
+          d=json.loads(p.read_text()) if p.exists() else {"api_attempts":"unknown; maximum two"}
+          d["host_exit"]=int(sys.argv[2])
+          d["native_actual_response_harness"]=Path("native-result.txt").exists()
+          Path(sys.argv[1],"result.json").write_text(json.dumps(d,indent=2))
+          PYREPORT
+          shopt -s nullglob
+          files=(response-*.json)
+          if (("${#files[@]}">0)); then
+            zip -q -j ../responses.zip "${files[@]}" live-result.json
+            openssl cms -encrypt -binary -aes256 -in ../responses.zip -outform DER -out "$out/response.cms" output-public.pem
+          fi
+          cd "$out"
+          rm -rf private
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cb6-step124-index-result
+          path: |
+            work/result.json
+            work/response.cms
+          retention-days: 1
