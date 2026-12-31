@@ -1,0 +1,88 @@
+name: CB6 Step124 isolated limited integrated verification
+'on':
+  push:
+    branches:
+    - cb6-step123-route-diversity-isolated-20261231
+    paths:
+    - .github/workflows/cb6-step124-integrated-probe.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    if: github.event.repository.private == false && github.run_attempt == 1 && github.ref
+      == 'refs/heads/cb6-step123-route-diversity-isolated-20261231'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+    - name: Create scoped encrypted receiver
+      run: 'set -euo pipefail
+
+        umask 077
+
+        mkdir -p work/private "$RUNNER_TEMP/cb6-step124-receiver"
+
+        openssl req -x509 -newkey rsa:3072 -nodes -days 1 -subj "/CN=CB6-Step124-$GITHUB_RUN_ID/"
+        -keyout work/private/key.pem -out "$RUNNER_TEMP/cb6-step124-receiver/input-public.pem"
+        >/dev/null 2>&1
+
+        printf ''%s\n'' "$GITHUB_RUN_ID" > "$RUNNER_TEMP/cb6-step124-receiver/run-id.txt"
+
+        '
+    - uses: actions/upload-artifact@v4
+      with:
+        name: cb6-step124-receiver
+        path: ${{ runner.temp }}/cb6-step124-receiver
+        retention-days: 1
+    - name: Restore fixed existing Valhalla graph
+      run: "mkdir -p work\nset -euo pipefail\numask 077\ngh api \"repos/$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip\"\
+        \ > work/runtime-artifact.zip\necho 'e87d228187a266714bbc88f97a0ed0e5e8b4ef560ad122ce51adb4d94fefbfad\
+        \  work/runtime-artifact.zip' | sha256sum -c -\nunset GH_TOKEN GITHUB_TOKEN\n\
+        python3 - <<'PYGRAPH'\nfrom pathlib import Path\nfrom zipfile import ZipFile\n\
+        import hashlib,json\np=Path('work')\ndef sha(f):\n h=hashlib.sha256()\n with\
+        \ f.open('rb') as fp:\n  for b in iter(lambda:fp.read(1024*1024),b''):h.update(b)\n\
+        \ return h.hexdigest()\nwith ZipFile(p/'runtime-artifact.zip') as z:\n (p/'runtime.zip').write_bytes(z.read('runtime.zip'))\n\
+        assert sha(p/'runtime.zip')=='22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05'\n\
+        with ZipFile(p/'runtime.zip') as z:z.extractall(p/'graph')\ng=p/'graph/cb6-vh-50466133612'\n\
+        assert sha(g/'SHA256SUMS')=='536f103d442544ecc46e9888130446689c019adf075ddad9ae106d07c144f66f'\n\
+        assert (g/'graph.id').read_text().strip()=='50466133612'\nc=json.loads((g/'config.template.json').read_text().replace('__CB6_PRIVATE__','/graph'))\n\
+        c['mjolnir'].update(tile_dir='/graph/tiles',concurrency=1)\nc['mjolnir']['data_processing']['scan_tar']=False\n\
+        c['mjolnir'].pop('traffic_extract',None);c['mjolnir'].pop('tile_extract',None)\n\
+        (p/'static.json').write_text(json.dumps(c))\nPYGRAPH\ngraph=$(realpath work/graph/cb6-vh-50466133612)\n\
+        (cd \"$graph\"; sha256sum -c SHA256SUMS >/dev/null)\ndocker pull 'ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43'\n\
+        echo 'Fixed original graph integrity verified; no regeneration or ID matching'\n"
+      env:
+        GH_TOKEN: ${{ github.token }}
+    - name: Receive encrypted private input
+      run: "set -euo pipefail\numask 077\nfor i in $(seq 1 90); do\n  if gh api \"\
+        repos/$GITHUB_REPOSITORY/contents/cb6-step124-input/$GITHUB_RUN_ID.cms.b64?ref=cb6-step123-route-diversity-isolated-20261231\"\
+        \ --jq .content > work/private/transfer.b64 2>/dev/null; then\n    base64\
+        \ -d work/private/transfer.b64 | base64 -d > work/private/input.cms\n    openssl\
+        \ cms -decrypt -binary -inform DER -in work/private/input.cms -recip \"$RUNNER_TEMP/cb6-step124-receiver/input-public.pem\"\
+        \ -inkey work/private/key.pem -out work/private/input.zip\n    mkdir -p work/private/input\n\
+        \    unzip -q work/private/input.zip -d work/private/input\n    (cd work/private/input\
+        \ && sha256sum -c SHA256SUMS >/dev/null)\n    rm -f work/private/key.pem\n\
+        \    echo \"Encrypted test source verified\"\n    exit 0\n  fi\n  sleep 5\n\
+        done\nexit 1\n"
+      env:
+        GH_TOKEN: ${{ github.token }}
+    - name: Limited compilation and new integrated measurement
+      run: "set -euo pipefail\numask 077\ngraph=$(realpath work/graph/cb6-vh-50466133612)\n\
+        image='ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43'\n\
+        docker run -d --name cb6-124-integrated --network=none --user \"$(id -u):$(id\
+        \ -g)\" -v \"$graph:/graph:ro\" -v \"$(realpath work):/work:ro\" --entrypoint\
+        \ sleep \"$image\" infinity >/dev/null\ntrap 'docker rm -f cb6-124-integrated\
+        \ >/dev/null 2>&1 || true; rm -rf work/private' EXIT\n# No API key or release\
+        \ output. Only a redacted result JSON is published.\nexport CB6_GRAPH=\"$graph\"\
+        \ CB6_WORK=\"$(realpath work)\"\ncd work/private/input\nif ! bash test.sh\
+        \ > \"$CB6_WORK/private/test.log\" 2>&1; then\n  echo \"Limited compilation\
+        \ or integration failed (private source not printed)\"\n  test -f \"$CB6_WORK/result.json\"\
+        \ || printf '{\"success\":false,\"stage\":\"compile-or-test\",\"api_calls\"\
+        :0,\"apk_generated\":false}\\n' > \"$CB6_WORK/result.json\"\n  exit 1\nfi\n\
+        test -f \"$CB6_WORK/result.json\"\ncat \"$CB6_WORK/result.json\"\n"
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: cb6-step124-redacted-report
+        path: work/result.json
+        retention-days: 1
