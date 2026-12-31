@@ -1,0 +1,350 @@
+name: CB6 Step128 search-only limited compile
+'on':
+  push:
+    branches:
+    - cb6-step128-search-isolated-20261231
+    paths:
+    - .github/workflows/cb6-step128-search-limited.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  search:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/cb6-step128-search-isolated-20261231'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+    - name: Pinned CoMaps search source
+      uses: actions/checkout@v4
+      with:
+        repository: comaps/comaps
+        ref: 7113ccb5f086183f8884b2aa4e58c987466b6704
+        path: comaps
+        persist-credentials: false
+        sparse-checkout: |
+          android/app/src/main/java
+          android/sdk/src/main/java
+    - name: Pinned original Step126 handoff
+      uses: actions/checkout@v4
+      with:
+        ref: 619e2ba9dec577a2f745a8af07f7039c5d745b7b
+        path: handoff
+        persist-credentials: false
+        sparse-checkout: |
+          build-support/e230-102/search-stage7
+          build-support/e230-102/ai-search-stage7
+          build-support/e230-102/litert-offline
+    - name: Step128 code and limited verification
+      run: |
+        set -euo pipefail
+        mkdir -p step128-work
+        cat > step128-work/apply128.py <<'CB6_STEP128_FILE_END'
+        import pathlib,sys
+        root=pathlib.Path(sys.argv[1]); here=pathlib.Path(__file__).parent
+        j=root/'android/app/src/main/java'
+        s=j/'jp/cb6/search'; u=j/'app/organicmaps/search'
+        def edit(p, edits):
+         t=p.read_text()
+         for a,b in edits:
+          if t.count(a)!=1: raise RuntimeError(f'anchor mismatch {p.name}: {a[:70]} {t.count(a)}')
+          t=t.replace(a,b)
+         p.write_text(t)
+        for n in ('SearchPolicy128.java','NativeSearch128.java'):
+         (s/n).write_bytes((here/n).read_bytes())
+        edit(s/'Cb6SearchEngine.java',[
+         ('  Result(Cursor c,double s)', '''  public Result(long id,String source,String name,String address,double lat,double lon,String precision,String level,double score){
+           this.id=id;this.source=source;this.name=name;this.address=address;this.lat=lat;this.lon=lon;this.precision=precision;this.level=level;this.score=score;this.provenance=source;
+          }
+          public Result withPosition(double latitude,double longitude,String p){
+           return new Result(id,source,name,address,latitude,longitude,p,level,score);
+          }
+          Result(Cursor c,double s)'''),
+         ('   String q = normalize(query);','''   return match(file,query,null,signal);
+         }
+         static List<Result> match(File file,String query,android.location.Location origin,android.os.CancellationSignal signal){
+           final boolean address = SearchPolicy128.addressQuery(query);
+           String q = normalize(query);'''),
+         ('       double best = 0;\n       for (int i = 3; i <= 6; i++) best = Math.max(best, score(q, c.getString(i)));\n       if (best >= 35) results.add(new Result(c, best));','''       if(address != "town".equals(c.getString(2))) continue;
+               double best = 0;
+               for (int i = 3; i <= (address?6:5); i++) best = Math.max(best, score(q, c.getString(i)));
+               if (best >= (address?35:75)) results.add(new Result(c, best));'''),
+         ('   results.sort(Comparator.comparingDouble((Result r) -> -r.score).thenComparingLong(r -> r.id));','''   if(!address && origin!=null){
+            results.sort(Comparator.comparingDouble((Result r)->r.hasPosition()?SearchPolicy128.meters(origin.getLatitude(),origin.getLongitude(),r.lat,r.lon):Double.POSITIVE_INFINITY).thenComparingDouble(r->-r.score).thenComparingLong(r->r.id));
+           }else results.sort(Comparator.comparingDouble((Result r) -> -r.score).thenComparingLong(r -> r.id));
+           // Bounded exact-name/address matching against the existing index; no approximate coordinate assignment.
+           if(!address){
+            try(SQLiteDatabase db=SQLiteDatabase.openDatabase(file.getPath(),null,SQLiteDatabase.OPEN_READONLY|SQLiteDatabase.NO_LOCALIZED_COLLATORS)){
+             for(int i=0;i<Math.min(30,results.size());i++){
+              Result r=results.get(i); if(r.hasPosition()||r.address==null||r.address.isEmpty())continue;
+              Result found=null;boolean ambiguous=false;
+              try(Cursor c=db.rawQuery("SELECT id,source,level,name,reading,aliases,address,lat,lon,precision,provenance FROM records WHERE address=? AND source='Overture' AND lat IS NOT NULL LIMIT 33",new String[]{r.address},signal)){
+               if(c.getCount()>32)continue;
+               while(c.moveToNext()){
+                Result x=new Result(c,100);if(!x.hasPosition()||!normalize(r.name).equals(normalize(x.name)))continue;
+                if(found!=null&&SearchPolicy128.meters(found.lat,found.lon,x.lat,x.lon)>15){ambiguous=true;break;}found=x;
+               }
+              }
+              if(found!=null&&!ambiguous)results.set(i,r.withPosition(found.lat,found.lon,"Overture一致施設代表点"));
+             }
+            }
+           }''')])
+        edit(s/'Cb6LiteRtController.java',[
+         ('  init();\n  Cb6QueryConstraintParser.Result conditions','''  if(SearchPolicy128.addressQuery(query))return Cb6SearchEngine.match(db,query,origin,stop);
+          init();
+          Cb6QueryConstraintParser.Result conditions'''),
+         ('Cb6SearchEngine.match(db, term, stop)','Cb6SearchEngine.match(db, term, origin, stop)')])
+        edit(u/'SearchAdapter.java',[
+         ('customHolder.bind(mSearchFragment, row.result)','customHolder.bind(mSearchFragment, row.result, origin)'),
+         ('    if (origin != null) rankNearby();','''    if (origin != null && !jp.cb6.search.SearchPolicy128.addressQuery(query))
+              rows.sort(java.util.Comparator.comparingDouble((Cb6SearchRows.Row row) -> row.result.hasPosition()
+                ? jp.cb6.search.SearchPolicy128.meters(origin.getLatitude(),origin.getLongitude(),row.result.lat,row.result.lon)
+                : Double.POSITIVE_INFINITY).thenComparingDouble(row -> -row.score));''')])
+        edit(u/'Cb6SearchRows.java',[
+         ('void bind(SearchFragment host, Cb6SearchEngine.Result r)', 'void bind(SearchFragment host, Cb6SearchEngine.Result r, Location origin)'),
+         ('      text.setText(label);','''      final String display = label + (origin != null && r.hasPosition() ? "\\n" + jp.cb6.search.SearchPolicy128.distanceLabel(
+                  jp.cb6.search.SearchPolicy128.meters(origin.getLatitude(),origin.getLongitude(),r.lat,r.lon)) : "");
+              text.setText(display);'''),
+         ('.setTitle(r.name).setMessage(label)', '.setTitle(r.name).setMessage(display)')])
+        edit(u/'SearchFragment.java',[
+         ('  private boolean completed;', '  private boolean completed;\n  private final jp.cb6.search.NativeSearch128 native128 = new jp.cb6.search.NativeSearch128();'),
+         ('    Location fix = jp.cb6.search.AiSearch.recent(aiFix);','    Location recent = jp.cb6.search.AiSearch.recent(aiFix);\n    final Location fix = recent != null ? recent : jp.cb6.search.AiSearch.recent(MwmApplication.from(requireContext()).getLocationHelper().getSavedLocation());'),
+         ('    lite.start(query, fix, (rows, status) -> {\n      mSearchAdapter.aiResults(rows, fix);','''    lite.start(query, fix, (rows, status) -> {
+              if (getView()==null) return;
+              mSearchAdapter.aiResults(rows, fix);
+              native128.start(requireContext(),query,fix,rows,merged -> {
+              if(getView()==null)return;
+              mSearchAdapter.aiResults(merged, fix);'''),
+         ('      mInitialSearchOnMap = false;\n    });','      mInitialSearchOnMap = false;\n      });\n    });'),
+         ('    lite.close();','    native128.cancel();\n    lite.close();'),
+         ('    lite.cancel();','    native128.cancel();\n    lite.cancel();')])
+
+        p=u/'SearchAdapter.java'
+        t=p.read_text(); a=t.index('  private void rankNearby() {'); b=t.index('  boolean hasMapPoints()',a); p.write_text(t[:a]+t[b:])
+
+        CB6_STEP128_FILE_END
+        cat > step128-work/NativeSearch128.java <<'CB6_STEP128_FILE_END'
+        package jp.cb6.search;
+        import android.content.Context;
+        import android.location.Location;
+        import android.os.Handler;
+        import android.os.Looper;
+        import app.organicmaps.sdk.search.SearchEngine;
+        import app.organicmaps.sdk.search.SearchListener;
+        import app.organicmaps.sdk.search.SearchResult;
+        import java.util.*;
+        /** A single standard CoMaps query, scoped to an explicit user search. */
+        public final class NativeSearch128 implements SearchListener {
+         public interface Callback {void done(List<Cb6SearchEngine.Result> rows);}
+         private final Handler main=new Handler(Looper.getMainLooper());
+         private long ticket; private Callback done; private SearchResult[] last=new SearchResult[0];
+         private String query; private List<Cb6SearchEngine.Result> local;
+         private final Runnable timeout=()->finish();
+         public void cancel(){
+          if(done!=null)SearchEngine.INSTANCE.removeListener(this);
+          done=null;main.removeCallbacks(timeout);last=new SearchResult[0];
+         }
+         public void start(Context ctx,String q,Location origin,List<Cb6SearchEngine.Result> rows,Callback callback){
+          cancel();
+          if(!SearchPolicy128.addressQuery(q)&&rows.stream().allMatch(Cb6SearchEngine.Result::hasPosition)){callback.done(rows);return;}
+          query=q;local=rows;done=callback;ticket=System.nanoTime();
+          SearchEngine.INSTANCE.addListener(this);
+          main.postDelayed(timeout,3500);
+          try {
+           if(!SearchEngine.INSTANCE.search(ctx,q,false,ticket,origin!=null,origin==null?0:origin.getLatitude(),origin==null?0:origin.getLongitude()))finish();
+          }catch(RuntimeException|LinkageError e){finish();}
+         }
+         @Override public void onResultsUpdate(SearchResult[] results,long stamp){if(done!=null&&stamp==ticket)last=results;}
+         @Override public void onResultsEnd(long stamp){if(done!=null&&stamp==ticket)finish();}
+         private void finish(){
+          if(done==null)return;
+          Callback callback=done;List<Cb6SearchEngine.Result> merged=new ArrayList<>(local);
+          boolean address=SearchPolicy128.addressQuery(query);
+          for(int i=0;i<last.length;i++){
+           SearchResult n=last[i];
+           if(n.type!=SearchResult.TYPE_RESULT||n.description==null||!SearchPolicy128.valid(n.lat,n.lon))continue;
+           String region=n.description.region==null?"":n.description.region;
+           if(address){
+            if(!SearchPolicy128.addressQuery(n.name))continue;
+            if(!SearchPolicy128.sameAddress(query,n.name)&&!SearchPolicy128.sameAddress(query,region+n.name))continue;
+            merged.add(new Cb6SearchEngine.Result(-1L-i,"CoMaps",n.name,region,n.lat,n.lon,"CoMaps住所候補","town",110));
+           }else{
+            for(int j=0;j<merged.size();j++){
+             Cb6SearchEngine.Result r=merged.get(j);
+             if(r.hasPosition()||!Cb6SearchEngine.normalize(r.name).equals(Cb6SearchEngine.normalize(n.name))||!SearchPolicy128.sameAddress(r.address,region))continue;
+             // Refuse ambiguous coordinates for identically named facilities.
+             boolean unique=true;
+             for(SearchResult other:last)if(other!=n&&other.type==SearchResult.TYPE_RESULT&&other.description!=null&&
+               Cb6SearchEngine.normalize(n.name).equals(Cb6SearchEngine.normalize(other.name))&&
+               SearchPolicy128.sameAddress(region,other.description.region)&&
+               SearchPolicy128.meters(n.lat,n.lon,other.lat,other.lon)>15)unique=false;
+             if(unique)merged.set(j,r.withPosition(n.lat,n.lon,"CoMaps施設代表点"));
+            }
+           }
+          }
+          cancel();callback.done(merged);
+         }
+        }
+
+        CB6_STEP128_FILE_END
+        cat > step128-work/SearchPolicy128.java <<'CB6_STEP128_FILE_END'
+        package jp.cb6.search;
+        import java.text.Normalizer;
+        import java.util.Locale;
+        /** Search-only policy; never treats a nonmatching facility as an address coordinate. */
+        public final class SearchPolicy128 {
+         private SearchPolicy128(){}
+         public static String key(String input){
+          return Normalizer.normalize(input==null?"":input,Normalizer.Form.NFKC)
+           .toLowerCase(Locale.ROOT).replaceAll("[\\s　,、]","").replaceAll("[−‐‑‒–—―ー－]","-");
+         }
+         public static boolean addressQuery(String input){
+          String s=key(input);
+          if(s.isEmpty())return false;
+          if(s.matches(".*(?:丁目|番地|番|号|条|区|市|町|村|郡)$"))return true;
+          return s.matches(".*(?:北海道|[市区町村郡]|[東西南北][0-9一二三四五六七八九十]+条|[0-9一二三四五六七八九十]+丁目).*?[0-9]+(?:-[0-9]+)*$");
+         }
+         public static boolean sameAddress(String a,String b){
+          String x=key(a),y=key(b);
+          if(x.startsWith("北海道"))x=x.substring(3);
+          if(y.startsWith("北海道"))y=y.substring(3);
+          return !x.isEmpty()&&x.equals(y);
+         }
+         public static boolean valid(double lat,double lon){
+          return Double.isFinite(lat)&&Double.isFinite(lon)&&lat>=40&&lat<=46&&lon>=139&&lon<=147;
+         }
+         public static double meters(double a,double b,double c,double d){
+          double p=Math.toRadians(c-a),q=Math.toRadians(d-b);
+          double h=Math.sin(p/2)*Math.sin(p/2)+Math.cos(Math.toRadians(a))*Math.cos(Math.toRadians(c))*Math.sin(q/2)*Math.sin(q/2);
+          return 12742000*Math.asin(Math.sqrt(Math.max(0,Math.min(1,h))));
+         }
+         public static String distanceLabel(double m){
+          return m<1000?String.format(Locale.JAPAN,"直線距離 %.0f m",m):String.format(Locale.JAPAN,"直線距離 %.1f km",m/1000);
+         }
+        }
+
+        CB6_STEP128_FILE_END
+        cat > step128-work/PolicyTest128.java <<'CB6_STEP128_FILE_END'
+        import jp.cb6.search.SearchPolicy128;
+        public class PolicyTest128 {
+         static void ok(boolean x,String n){if(!x)throw new AssertionError(n);System.out.println("PASS "+n);}
+         public static void main(String[] args){
+          ok(SearchPolicy128.addressQuery("北海道札幌市中央区旭ケ丘１丁目"),"address fullwidth");
+          ok(SearchPolicy128.addressQuery("札幌市中央区北1条西2丁目1-2"),"address street number");
+          ok(!SearchPolicy128.addressQuery("札幌市役所"),"facility not address");
+          ok(!SearchPolicy128.addressQuery("ローソン札幌駅前店"),"brand not address");
+          ok(SearchPolicy128.sameAddress("北海道札幌市中央区北1条西2丁目１－２","札幌市中央区北1条西2丁目1-2"),"same normalized full address");
+          ok(!SearchPolicy128.sameAddress("札幌市中央区北1条西2丁目","札幌市中央区北1条西2丁目1-2"),"no approximate address");
+          ok(SearchPolicy128.meters(43,141,43.001,141)<SearchPolicy128.meters(43,141,43.02,141),"nearest first");
+          ok(SearchPolicy128.distanceLabel(123).contains("123 m"),"meters");
+          ok(SearchPolicy128.distanceLabel(1234).contains("1.2 km"),"kilometers");
+          ok(!SearchPolicy128.valid(Double.NaN,141)&&!SearchPolicy128.valid(0,0),"invalid coordinate");
+         }
+        }
+
+        CB6_STEP128_FILE_END
+        cat > step128-work/Parse128.java <<'CB6_STEP128_FILE_END'
+        import com.sun.source.util.JavacTask;
+        import javax.tools.*;
+        import java.util.*;
+        public class Parse128 {
+         public static void main(String[] args)throws Exception{
+          JavaCompiler compiler=ToolProvider.getSystemJavaCompiler();
+          DiagnosticCollector<JavaFileObject> diags=new DiagnosticCollector<>();
+          try(StandardJavaFileManager fm=compiler.getStandardFileManager(diags,null,null)){
+           JavacTask task=(JavacTask)compiler.getTask(null,fm,diags,List.of("-proc:none"),null,fm.getJavaFileObjectsFromStrings(Arrays.asList(args)));
+           for(var unit:task.parse())System.out.println("PARSED "+unit.getSourceFile().getName());
+          }
+          for(var d:diags.getDiagnostics())if(d.getKind()==Diagnostic.Kind.ERROR)throw new AssertionError(d.toString());
+         }
+        }
+
+        CB6_STEP128_FILE_END
+        cat > step128-work/compile128.sh <<'CB6_STEP128_FILE_END'
+        set -euo pipefail
+        root="$1"; handoff="$2"; work="$3"
+        java="$root/android/app/src/main/java"
+        sdk="$root/android/sdk/src/main/java/app/organicmaps/sdk/search"
+        mkdir -p "$work/classes" "$work/shim/app/organicmaps/sdk/search" "$work/lib" "$work/evidence"
+        androidjar="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/platforms/android-36/android.jar"
+        test -f "$androidjar" || { sdkmanager 'platforms;android-36' >/dev/null; }
+        for f in litert-1.4.2 litert-api-1.4.2; do unzip -p "$handoff/litert-offline/$f.aar" classes.jar > "$work/lib/$f.jar"; done
+        # Existing XZ dependency, no new runtime dependency introduced.
+        if [ -f /usr/share/java/xz.jar ]; then cp /usr/share/java/xz.jar "$work/lib/xz.jar"; else curl --fail --silent --show-error --location https://repo.maven.apache.org/maven2/org/tukaani/xz/1.10/xz-1.10.jar -o "$work/lib/xz.jar"; fi
+        # Verify the pinned SDK API before isolated compiler harness. JNI is not executed.
+        grep -F 'boolean search(@NonNull Context context, @NonNull String query, boolean isCategory, long timestamp,' "$sdk/SearchEngine.java"
+        grep -F 'public void addListener(SearchListener listener)' "$sdk/SearchEngine.java"
+        grep -F 'public void removeListener(SearchListener listener)' "$sdk/SearchEngine.java"
+        grep -F 'public final String region;' "$sdk/SearchResult.java"
+        grep -F 'public final double lat;' "$sdk/SearchResult.java"
+        cat > "$work/shim/app/organicmaps/sdk/search/SearchEngine.java" <<'JAVA'
+        package app.organicmaps.sdk.search;
+        import android.content.Context;
+        public enum SearchEngine { INSTANCE;
+         public boolean search(Context c,String q,boolean cat,long stamp,boolean loc,double lat,double lon){throw new UnsupportedOperationException();}
+         public void addListener(SearchListener l){}
+         public void removeListener(SearchListener l){}
+        }
+        JAVA
+        cat > "$work/shim/app/organicmaps/sdk/search/SearchListener.java" <<'JAVA'
+        package app.organicmaps.sdk.search;
+        public interface SearchListener {void onResultsUpdate(SearchResult[] results,long timestamp);void onResultsEnd(long timestamp);}
+        JAVA
+        cat > "$work/shim/app/organicmaps/sdk/search/SearchResult.java" <<'JAVA'
+        package app.organicmaps.sdk.search;
+        public class SearchResult {public static final int TYPE_RESULT=2;public int type;public double lat,lon;public String name;public Description description;public static class Description{public String region;}}
+        JAVA
+        javac -encoding UTF-8 -cp "$androidjar:$work/lib/*" -d "$work/classes" "$work"/shim/app/organicmaps/sdk/search/*.java \
+         "$java"/jp/cb6/search/Cb6SearchEngine.java "$java"/jp/cb6/search/Cb6SearchDb.java "$java"/jp/cb6/search/Cb6LiteRtController.java \
+         "$java"/jp/cb6/search/Cb6LiteRtSearch.java "$java"/jp/cb6/search/Cb6NgramEncoder.java "$java"/jp/cb6/search/Cb6PlaceIndex.java \
+         "$java"/jp/cb6/search/Cb6CategoryDictionary.java "$java"/jp/cb6/search/Cb6CategoryResolver.java "$java"/jp/cb6/search/Cb6QueryConstraintParser.java \
+         "$java"/jp/cb6/search/Cb6SqliteLookup.java "$java"/jp/cb6/search/SearchPolicy128.java "$java"/jp/cb6/search/NativeSearch128.java "$work/PolicyTest128.java" \
+         2>&1 | tee "$work/evidence/compile.txt"
+        java -cp "$work/classes" PolicyTest128 | tee "$work/evidence/policy-test.txt"
+        java "$work/Parse128.java" "$java"/app/organicmaps/search/{SearchFragment,SearchAdapter,Cb6SearchRows}.java | tee "$work/evidence/ui-parse.txt"
+        printf '%s\n' 'search core: actual restored Java and Android SDK, CoMaps interface harness only; UI syntax parser only; not APK or device validation' > "$work/evidence/scope.txt"
+
+        CB6_STEP128_FILE_END
+    - name: Restore and apply only search changes
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |2
+
+        set -euo pipefail
+        h="$GITHUB_WORKSPACE/handoff/build-support/e230-102"
+        j=android/app/src/main/java
+        for patch in "$h/search-stage7/search-db.patch" "$h/ai-search-stage7/ai-search.patch" "$h/litert-offline/ai-only.patch"; do
+         git -C comaps apply --include="$j/app/organicmaps/search/SearchAdapter.java" --include="$j/app/organicmaps/search/SearchFragment.java" --include="$j/app/organicmaps/search/Cb6SearchRows.java" --include="$j/jp/cb6/search/Cb6SearchEngine.java" "$patch"
+        done
+        # Use the original handoff voice transformation on the search fragment only.
+        python3 - "$h" <<'PY2'
+        import pathlib,runpy,sys
+        h=pathlib.Path(sys.argv[1]); p=pathlib.Path('comaps/android/app/src/main/java/app/organicmaps/search/SearchFragment.java')
+        sys.argv=['apply_voice_v3.py','comaps']
+        m=runpy.run_path(str(h/'litert-offline/apply_voice_v3.py'))
+        p.write_text(m['transform'](p.read_text(),m['changes']['search/SearchFragment.java']))
+        PY2
+        cp "$h"/litert-offline/*.java "comaps/$j/jp/cb6/search/"
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17683023077/zip" > delta.zip
+        echo 'f825b336a51f7cb405579046491aea977c6ffa310a751617714de5852cd97fb5  delta.zip' | sha256sum -c -
+        python3 - <<'PY2'
+        import zipfile,pathlib,hashlib
+        base=pathlib.Path('comaps/android/app/src/main/java/jp/cb6/search')
+        with zipfile.ZipFile('delta.zip') as z:
+         for name in ('Cb6SearchDb.java','Cb6LiteRtController.java'):
+          p=base/name
+          p.write_bytes(z.read(str(p)))
+         assert hashlib.sha256((base/'Cb6LiteRtController.java').read_bytes()).hexdigest()=='92bd626d2cd8d3b4697289e2451789449913d01fccb48f6d505dc12720e238ab'
+        PY2
+        echo '4a097a7b11bf7e45aa329caa47b1cf528d5382b8cb7b4cec8f30430d9a955d59  comaps/android/app/src/main/java/jp/cb6/search/Cb6SearchEngine.java' | sha256sum -c -
+        echo 'ce348c7bba43d846276168c0070cdbcf9eba1238bf4dccf2acfde72f9734f727  comaps/android/app/src/main/java/app/organicmaps/search/Cb6SearchRows.java' | sha256sum -c -
+        python3 step128-work/apply128.py comaps
+    - name: Compile and test new search logic
+      run: bash step128-work/compile128.sh "$GITHUB_WORKSPACE/comaps" "$GITHUB_WORKSPACE/handoff/build-support/e230-102" "$GITHUB_WORKSPACE/step128-work"
+    - name: Save new evidence only
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: cb6-step128-search-evidence
+        path: step128-work/evidence/
+        if-no-files-found: warn
+        retention-days: 30
