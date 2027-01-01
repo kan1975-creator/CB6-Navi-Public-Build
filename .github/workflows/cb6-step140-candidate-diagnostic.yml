@@ -15,6 +15,7 @@ jobs:
       - name: Compare fixed graph candidates without provider calls
         env:
           GH_TOKEN: ${{ github.token }}
+          TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
         run: |
           set -euo pipefail
           umask 077
@@ -96,21 +97,68 @@ jobs:
            while i<len(s):
             lat+=read();lon+=read();out.append((lat/1e6,lon/1e6))
            return out
-          initial=call('route',base)
-          if 'trip' not in initial:
-           print(json.dumps(dict(stage='no_baseline')),flush=True)
+          free=set(policy['free'])
+          points=[];traced=0
+          for line in prefs:
+           if len(line)<2 or not any(min(a[1],b[1])-.65<x<max(a[1],b[1])+.65 and min(a[0],b[0])-.4<y<max(a[0],b[0])+.4 for x,y in line):continue
+           try:
+            t=call('trace_attributes',dict(costing='auto',shape_match='map_snap',shape=[dict(lat=y,lon=x) for x,y in line]))
+            edges=t.get('edges',[]);shape=decode(t.get('shape',''));traced+=1
+            for e in edges:
+             if e.get('id') not in free:continue
+             lo=e.get('begin_shape_index',-1);hi=e.get('end_shape_index',-1)
+             if 0<=lo<=hi<len(shape):points.append(shape[(lo+hi)//2])
+           except (ValueError,IndexError,KeyError,TypeError):pass
+          points=list(dict.fromkeys(points))
+          print(json.dumps(dict(stage='corridor_scan',traced=traced,free_points=len(points))),flush=True)
+          # Bound probes and spread them along the corridor.
+          points.sort(key=lambda p:p[0])
+          if len(points)>12:points=[points[round(i*(len(points)-1)/11)] for i in range(12)]
+          extra=json.loads(json.dumps(base))
+          extra['linear_cost_factors']=[]
+          extra['costing_options']['auto'].update(use_highways=.85,use_tolls=0.0,exclude_tolls=True,exclude_highways=False)
+          extra['alternates']=2
+          candidates=[]
+          for i,p in enumerate(points):
+           req=json.loads(json.dumps(extra))
+           req['locations']=[dict(lat=a[0],lon=a[1]),dict(lat=p[0],lon=p[1],type='break'),dict(lat=b[0],lon=b[1])]
+           response=call('route',req)
+           for obj in [response]+response.get('alternates',[]):
+            if 'trip' not in obj:continue
+            try:
+             row=inspect(obj['trip'])
+             if row['trace']=='ok' and row['e62_named_km']>=5 and row['policy_free_edges']>0 and not any(row.get(k) for k in ['has_toll','policy_paid_edges','policy_partial_edges','graph_toll_edges']):
+              candidates.append((row['km'],row,obj['trip']))
+            except (ValueError,KeyError,TypeError):pass
+          if not candidates:
+           print(json.dumps(dict(stage='no_qualified_candidate')),flush=True)
           else:
-           pts=decode(initial['trip']['legs'][0]['shape'])
-           cuts=[.22,.34,.46,.58,.70,.80]
-           for fractions in [[x] for x in cuts]+[[.34,.58],[.46,.70],[.34,.70]]:
-            req=json.loads(json.dumps(base))
-            req['linear_cost_factors']=[]
-            req['costing_options']['auto'].update(use_highways=.85)
-            req['alternates']=2
-            exclude=req.setdefault('exclude_locations',[])
-            for f in fractions:
-             y,x=pts[round(f*(len(pts)-1))]
-             exclude.append(dict(lat=y,lon=x))
-            run('exclude_'+','.join(str(f) for f in fractions),req)
+           import urllib.request,urllib.parse,urllib.error
+           _,row,trip=min(candidates,key=lambda x:x[0])
+           print(json.dumps(dict(stage='qualified_candidate',metrics=row)),flush=True)
+           key=os.environ.get('TOMTOM_API_KEY','')
+           if not key:
+            print(json.dumps(dict(stage='tomtom_key_unavailable')),flush=True)
+           else:
+            pts=[]
+            for leg in trip['legs']:
+             seg=decode(leg['shape'])
+             pts.extend(seg[1:] if pts and pts[-1]==seg[0] else seg)
+            query=urllib.parse.urlencode(dict(key=key,apiVersion=2,routeType='fast',reconstructionMode='track',traffic='live',travelMode='car',avoid='tollRoads',maxAlternatives=0,routeRepresentation='polyline'))
+            query+='&sectionType=traffic&sectionType=motorway&sectionType=toll'
+            loc=f'{pts[0][0]},{pts[0][1]}:{pts[-1][0]},{pts[-1][1]}'
+            url='https://api.tomtom.com/maps/orbis/routing/calculateRoute/'+loc+'/json?'+query
+            body=json.dumps(dict(supportingPoints=[dict(latitude=y,longitude=x) for y,x in pts])).encode()
+            request=urllib.request.Request(url,data=body,headers={'Content-Type':'application/json','Accept':'application/json'},method='POST')
+            try:
+             with urllib.request.urlopen(request,timeout=45) as response:
+              data=json.load(response);status=response.status
+             routes=data.get('routes',[])
+             summary=routes[0].get('summary',{}) if len(routes)==1 else {}
+             print(json.dumps(dict(stage='tomtom_result',http=status,route_count=len(routes),seconds=summary.get('travelTimeInSeconds'),delay=summary.get('trafficDelayInSeconds'),length_m=summary.get('lengthInMeters'))),flush=True)
+            except urllib.error.HTTPError as err:
+             print(json.dumps(dict(stage='tomtom_error',http=err.code)),flush=True)
+            except Exception as err:
+             print(json.dumps(dict(stage='tomtom_error',kind=type(err).__name__)),flush=True)
           PY
           GRAPH_DIR="$graph" python3 work/diagnostic.py
