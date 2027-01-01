@@ -87,6 +87,12 @@ jobs:
           extra['costing_options']['auto'].update(use_highways=.85,use_tolls=0.0,exclude_tolls=True,exclude_highways=False)
           extra['alternates']=2
           run('highway_preference',extra)
+          for profile in (.5,.45,.35):
+           legacy=json.loads(json.dumps(base))
+           legacy['linear_cost_factors']=[]
+           legacy['costing_options']['auto'].update(use_highways=profile,use_tolls=0.0,exclude_tolls=True,exclude_highways=profile==.5)
+           legacy['alternates']=2
+           run('legacy_'+str(profile),legacy)
           
           PY
           GRAPH_DIR="$graph" python3 work/diagnostic.py
