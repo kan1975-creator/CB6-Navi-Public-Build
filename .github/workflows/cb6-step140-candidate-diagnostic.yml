@@ -82,22 +82,39 @@ jobs:
             try:rows.append(inspect(r['trip']))
             except (KeyError,ValueError,TypeError):rows.append(dict(trace='invalid'))
            print(json.dumps(dict(profile=label,candidates=rows),ensure_ascii=True),flush=True)
-          run('base',base)
-          extra=json.loads(json.dumps(base));extra['linear_cost_factors']=[]
-          extra['costing_options']['auto'].update(use_highways=.85,use_tolls=0.0,exclude_tolls=True,exclude_highways=False)
-          extra['alternates']=2
-          run('highway_preference',extra)
-          for profile in (.5,.45,.35):
-           legacy=json.loads(json.dumps(base))
-           legacy['linear_cost_factors']=[]
-           legacy['costing_options']['auto'].update(use_highways=profile,use_tolls=0.0,exclude_tolls=True,exclude_highways=profile==.5)
-           legacy['alternates']=2
-           run('legacy_'+str(profile),legacy)
-          for toll,locations in ((False,True),(True,False),(False,False)):
-           probe=json.loads(json.dumps(extra))
-           probe['costing_options']['auto'].update(exclude_tolls=toll)
-           if not locations:probe['exclude_locations']=[]
-           run('diagnostic_exclusions_'+str(toll)+'_'+str(locations),probe)
+          def decode(s):
+           out=[];i=0;lat=lon=0
+           def read():
+            nonlocal i
+            n=shift=0
+            while True:
+             c=ord(s[i])-63;i+=1;n|=(c&31)<<shift;shift+=5
+             if c<32:break
+            return ~(n>>1) if n&1 else n>>1
+           while i<len(s):
+            lat+=read();lon+=read();out.append((lat/1e6,lon/1e6))
+           return out
+          free=set(policy['free'])
+          points=[];traced=0
+          for line in prefs:
+           if len(line)<2 or not any(min(a[1],b[1])-.65<x<max(a[1],b[1])+.65 and min(a[0],b[0])-.4<y<max(a[0],b[0])+.4 for x,y in line):continue
+           try:
+            t=call('trace_attributes',dict(costing='auto',shape_match='map_snap',shape=[dict(lat=y,lon=x) for x,y in line]))
+            edges=t.get('edges',[]);shape=decode(t.get('shape',''));traced+=1
+            for e in edges:
+             if e.get('id') not in free:continue
+             lo=e.get('begin_shape_index',-1);hi=e.get('end_shape_index',-1)
+             if 0<=lo<=hi<len(shape):points.append(shape[(lo+hi)//2])
+           except (ValueError,IndexError,KeyError,TypeError):pass
+          points=list(dict.fromkeys(points))
+          print(json.dumps(dict(stage='corridor_scan',traced=traced,free_points=len(points))),flush=True)
+          # Bound probes and spread them along the corridor.
+          points.sort(key=lambda p:p[0])
+          if len(points)>12:points=[points[round(i*(len(points)-1)/11)] for i in range(12)]
+          for i,p in enumerate(points):
+           req=json.loads(json.dumps(extra))
+           req['locations']=[dict(lat=a[0],lon=a[1]),dict(lat=p[0],lon=p[1],type='through'),dict(lat=b[0],lon=b[1])]
+           run('via_free_'+str(i),req)
           
           PY
           GRAPH_DIR="$graph" python3 work/diagnostic.py
