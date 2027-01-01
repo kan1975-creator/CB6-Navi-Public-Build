@@ -65,16 +65,16 @@ jobs:
             except ValueError:pass
            return {}
           def inspect(trip):
-           s=trip['summary']; leg=trip['legs'][0]
+           s=trip['summary']; legs=trip['legs'];edges=[];errors=[]
            attrs=['edge.id','edge.length','edge.toll','edge.use','edge.road_class','edge.names']
-           tr=call('trace_attributes',dict(costing='auto',shape_match='edge_walk',encoded_polyline=leg['shape'],filters=dict(action='include',attributes=attrs)))
-           edges=tr.get('edges',[])
-           if not edges:return dict(trace='missing',km=round(s['length'],2))
+           for leg in legs:
+            tr=call('trace_attributes',dict(costing='auto',shape_match='edge_walk',encoded_polyline=leg['shape'],filters=dict(action='include',attributes=attrs)))
+            if not tr.get('edges'):errors.append(tr.get('error_code','no_edges'))
+            edges.extend(tr.get('edges',[]))
            free=set(policy['free']);paid=set(policy['paid']);partial=set(policy['partial'])
            ids=[e.get('id') for e in edges]
-           express=[e for e in edges if e.get('road_class')=='motorway' or any(str(n).startswith('E') and str(n)[1:].isdigit() for n in e.get('names',[]))]
            named=sum(float(e.get('length',0)) for e in edges if any('E62' in str(n).upper() or ('深川' in str(n) and '留萌' in str(n)) for n in e.get('names',[])))
-           return dict(trace='ok',km=round(s['length'],2),seconds=round(s.get('time_unweighted',s['time'])),has_highway=s.get('has_highway'),has_toll=s.get('has_toll'),edge_count=len(edges),motorway_or_named_km=round(sum(float(e.get('length',0)) for e in express),2),e62_named_km=round(named,2),policy_free_edges=sum(x in free for x in ids),policy_paid_edges=sum(x in paid for x in ids),policy_partial_edges=sum(x in partial for x in ids),missing_toll_flags=sum('toll' not in e for e in edges),graph_toll_edges=sum(e.get('toll') is True for e in edges))
+           return dict(trace='ok' if not errors else 'failed',trace_errors=errors,legs=len(legs),km=round(s['length'],2),seconds=round(s.get('time_unweighted',s['time'])),has_highway=s.get('has_highway'),has_toll=s.get('has_toll'),edge_count=len(edges),e62_named_km=round(named,2),policy_free_edges=sum(x in free for x in ids),policy_paid_edges=sum(x in paid for x in ids),policy_partial_edges=sum(x in partial for x in ids),graph_toll_edges=sum(e.get('toll') is True for e in edges))
           def run(label,req):
            response=call('route',req); rows=[]
            for r in [response]+response.get('alternates',[]):
