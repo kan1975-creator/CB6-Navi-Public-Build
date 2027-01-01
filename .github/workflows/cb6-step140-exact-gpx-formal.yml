@@ -1,0 +1,86 @@
+name: CB6 Step140 exact GPX formal fare and live track
+'on':
+  push:
+    branches:
+    - cb6-step140-hybrid-live-isolated-20270101
+    paths:
+    - .github/workflows/cb6-step140-exact-gpx-formal.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    if: github.event.repository.private == false && github.run_attempt == 1 && github.ref == 'refs/heads/cb6-step140-hybrid-live-isolated-20270101'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+    - name: Create scoped encrypted receiver
+      run: 'set -euo pipefail
+
+        umask 077
+
+        mkdir -p work/private "$RUNNER_TEMP/cb6-step140-gpx-receiver"
+
+        openssl req -x509 -newkey rsa:3072 -nodes -days 1 -subj "/CN=CB6-Step140-GPX-$GITHUB_RUN_ID/" -keyout work/private/key.pem -out "$RUNNER_TEMP/cb6-step140-gpx-receiver/input-public.pem"
+        >/dev/null 2>&1
+
+        printf ''%s\n'' "$GITHUB_RUN_ID" > "$RUNNER_TEMP/cb6-step140-gpx-receiver/run-id.txt"
+
+        '
+    - uses: actions/upload-artifact@v4
+      with:
+        name: cb6-step140-gpx-receiver
+        path: ${{ runner.temp }}/cb6-step140-gpx-receiver
+        retention-days: 1
+    - name: Restore fixed existing Valhalla graph
+      run: "mkdir -p work\nset -euo pipefail\numask 077\ngh api \"repos/$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip\" > work/runtime-artifact.zip\n\
+        echo 'e87d228187a266714bbc88f97a0ed0e5e8b4ef560ad122ce51adb4d94fefbfad  work/runtime-artifact.zip' | sha256sum -c -\nunset GH_TOKEN GITHUB_TOKEN\n\
+        python3 - <<'PYGRAPH'\nfrom pathlib import Path\nfrom zipfile import ZipFile\nimport hashlib,json\np=Path('work')\ndef sha(f):\n h=hashlib.sha256()\n\
+        \ with f.open('rb') as fp:\n  for b in iter(lambda:fp.read(1024*1024),b''):h.update(b)\n return h.hexdigest()\nwith ZipFile(p/'runtime-artifact.zip')\
+        \ as z:\n (p/'runtime.zip').write_bytes(z.read('runtime.zip'))\nassert sha(p/'runtime.zip')=='22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05'\n\
+        with ZipFile(p/'runtime.zip') as z:z.extractall(p/'graph')\ng=p/'graph/cb6-vh-50466133612'\nassert sha(g/'SHA256SUMS')=='536f103d442544ecc46e9888130446689c019adf075ddad9ae106d07c144f66f'\n\
+        assert (g/'graph.id').read_text().strip()=='50466133612'\nc=json.loads((g/'config.template.json').read_text().replace('__CB6_PRIVATE__','/graph'))\n\
+        c['mjolnir'].update(tile_dir='/graph/tiles',concurrency=1)\nc['mjolnir']['data_processing']['scan_tar']=False\nc['mjolnir'].pop('traffic_extract',None);c['mjolnir'].pop('tile_extract',None)\n\
+        (p/'static.json').write_text(json.dumps(c))\nPYGRAPH\ngraph=$(realpath work/graph/cb6-vh-50466133612)\n(cd \"$graph\"; sha256sum -c SHA256SUMS >/dev/null)\n\
+        docker pull 'ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43'\necho 'Fixed original graph integrity\
+        \ verified; no regeneration or ID matching'\n"
+      env:
+        GH_TOKEN: ${{ github.token }}
+    - name: Receive encrypted private input
+      run: "set -euo pipefail\numask 077\nfor i in $(seq 1 180); do\n  if gh api \"repos/$GITHUB_REPOSITORY/contents/cb6-step140-gpx-input/$GITHUB_RUN_ID.cms.b64?ref=cb6-step140-hybrid-live-isolated-20270101\"\
+        \ --jq .content > work/private/transfer.b64 2>/dev/null; then\n    base64 -d work/private/transfer.b64 | base64 -d > work/private/input.cms\n  \
+        \  openssl cms -decrypt -binary -inform DER -in work/private/input.cms -recip \"$RUNNER_TEMP/cb6-step140-gpx-receiver/input-public.pem\" -inkey\
+        \ work/private/key.pem -out work/private/input.zip\n    echo '3da8009221fef45a6e9a8a445e8f7e337cb88d689995336f6ee73a72e14df117  work/private/input.zip'\
+        \ | sha256sum -c -\n    mkdir -p work/private/input\n    unzip -q work/private/input.zip -d work/private/input\n    (cd work/private/input && sha256sum\
+        \ -c SHA256SUMS >/dev/null)\n    rm -f work/private/key.pem\n    echo \"Encrypted test source verified\"\n    exit 0\n  fi\n  sleep 5\ndone\nexit\
+        \ 1\n"
+      env:
+        GH_TOKEN: ${{ github.token }}
+    - name: Formal host route search and one bounded live track call
+      env:
+        TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+      run: "set -euo pipefail\numask 077\ngraph=$(realpath work/graph/cb6-vh-50466133612)\nimage='ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43'\n\
+        docker run -d --name cb6-140-formal --network=none --user \"$(id -u):$(id -g)\" -v \"$graph:/graph:ro\" -v \"$(realpath work):/work:ro\" --entrypoint\
+        \ sleep \"$image\" infinity >/dev/null\nexport CB6_GRAPH=\"$graph\" CB6_WORK=\"$(realpath work)\"\ncleanup() {\n docker rm -f cb6-140-formal >/dev/null\
+        \ 2>&1 || true\n if test -f \"$CB6_WORK/result.json\"; then\n  openssl cms -encrypt -binary -aes-256-gcm -in \"$CB6_WORK/result.json\" -outform\
+        \ DER -out \"$CB6_WORK/result.cms\" \"$CB6_WORK/private/input/result-public.pem\"\n  sha256sum \"$CB6_WORK/result.cms\" > \"$CB6_WORK/result.sha256\"\
+        \n  rm -f \"$CB6_WORK/result.json\"\n fi\n if test -f \"$CB6_WORK/private/test.log\"; then\n  openssl cms -encrypt -binary -aes-256-gcm -in \"$CB6_WORK/private/test.log\"\
+        \ -outform DER -out \"$CB6_WORK/diagnostic.cms\" \"$CB6_WORK/private/input/result-public.pem\"\n fi\n rm -rf \"$CB6_WORK/private\" \"$CB6_WORK/graph\"\
+        \n}\ntrap cleanup EXIT\ncd work/private/input\nexport JAVA_HOME=\"$JAVA_HOME_17_X64\"\nexport PATH=\"$JAVA_HOME/bin:$PATH\"\nmkdir -p classes\n\
+        jar=$(find \"$HOME/.m2\" \"$HOME/.gradle\" /usr/share/java -name 'json-20240303.jar' -print -quit 2>/dev/null || true)\nif [ -z \"$jar\" ]; then\n\
+        \ curl -fsSL --retry 2 https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o json.jar\n jar=json.jar\nfi\nif ! javac\
+        \ -encoding UTF-8 -cp \"$jar\" -d classes $(find src -name '*.java') > \"$CB6_WORK/private/test.log\" 2>&1; then\n echo '{\"status\":\"JAVA_COMPILE_FAILED\"\
+        ,\"success\":false,\"api_calls\":0}' > \"$CB6_WORK/result.json\"\n echo 'JAVA_COMPILE_FAILED'; exit 1\nfi\nset +e\njava -cp \"classes:$jar\" app.organicmaps.Step140FormalTest\
+        \ >> \"$CB6_WORK/private/test.log\" 2>&1\nrc=$?\nset -e\ntest -f \"$CB6_WORK/result.json\"\npython3 -c 'import json,os; x=json.load(open(os.environ[\"\
+        CB6_WORK\"]+\"/result.json\")); print(\"STEP140_STATUS=\"+x[\"status\"]+\"; API_CALLS=\"+str(x.get(\"api_calls\",0)))'\nexit \"$rc\"\n"
+    - if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: cb6-step140-gpx-formal-encrypted-result
+        path: 'work/result.cms
+
+          work/result.sha256
+
+          work/diagnostic.cms'
+        retention-days: 1
+        if-no-files-found: warn
