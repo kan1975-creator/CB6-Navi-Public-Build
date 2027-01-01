@@ -193,15 +193,11 @@ jobs:
               return dict(http=status,match=match,source_m=round(length(pts)),returned_m=summary.get('lengthInMeters'),seconds=summary.get('travelTimeInSeconds'),delay=summary.get('trafficDelayInSeconds'),closure=closed,unknown=unknown)
              except urllib.error.HTTPError as err:return dict(http=err.code,match=False)
              except Exception as err:return dict(error=type(err).__name__,match=False)
-            results=[]
-            for leg in trip['legs']:
-             points_leg=decode(leg['shape'])
-             result=request_leg(points_leg)
-             if not result.get('match') and len(points_leg)>=4 and result.get('http')==200:
-              mid=len(points_leg)//2
-              results.extend([request_leg(points_leg[:mid+1]),request_leg(points_leg[mid:])])
-             else:results.append(result)
+            legs=[decode(leg['shape']) for leg in trip['legs']]
+            first=legs[0];mid=len(first)//2;late=mid+(len(first)-mid)//2
+            pieces=[first[:mid+1],first[mid:late+1],first[late:]]+legs[1:]
+            results=[request_leg(p) for p in pieces]
             ok=all(x.get('match') and isinstance(x.get('seconds'),(int,float)) and x['seconds']>0 and isinstance(x.get('delay'),(int,float)) and 0<=x['delay']<=x['seconds'] for x in results)
-            print(json.dumps(dict(stage='adaptive_track',segments=results,accepted=ok,total_seconds=sum(x['seconds'] for x in results) if ok else None,total_delay=sum(x['delay'] for x in results) if ok else None)),flush=True)
+            print(json.dumps(dict(stage='fixed_segment_track',segments=results,accepted=ok,total_seconds=sum(x['seconds'] for x in results) if ok else None,total_delay=sum(x['delay'] for x in results) if ok else None)),flush=True)
           PY
           GRAPH_DIR="$graph" python3 work/diagnostic.py
