@@ -64,30 +64,14 @@ jobs:
              if isinstance(x,dict):return x
             except ValueError:pass
            return {}
-          def encode(points):
-           out='';a=b=0
-           def component(n):
-            v=~(n<<1) if n<0 else n<<1
-            s=''
-            while v>=32:s+=chr(((v&31)|32)+63);v>>=5
-            return s+chr(v+63)
-           for y,x in points:
-            y=round(y*1e6);x=round(x*1e6)
-            out+=component(y-a)+component(x-b);a=y;b=x
-           return out
           def inspect(trip):
-           s=trip['summary'];legs=trip['legs'];edges=[];errors=[]
+           s=trip['summary']; legs=trip['legs'];edges=[];errors=[]
            attrs=['edge.id','edge.length','edge.toll','edge.use','edge.road_class','edge.names']
            for leg in legs:
-            def trace(shape):
-             return call('trace_attributes',dict(costing='auto',shape_match='edge_walk',encoded_polyline=shape,filters=dict(action='include',attributes=attrs)))
-            tr=trace(leg['shape'])
+            tr=call('trace_attributes',dict(costing='auto',shape_match='edge_walk',encoded_polyline=leg['shape'],filters=dict(action='include',attributes=attrs)))
             if not tr.get('edges'):
-             pts=decode(leg['shape']);mid=len(pts)//2
-             left=trace(encode(pts[:mid+1]));right=trace(encode(pts[mid:]))
-             if left.get('edges') and right.get('edges'):
-              tr=dict(edges=left['edges']+right['edges'])
-             else:errors.append([tr.get('error_code'),left.get('error_code'),right.get('error_code')])
+             errors.append(tr.get('error_code','no_edges'))
+             tr=call('trace_attributes',dict(costing='auto',shape_match='map_snap',encoded_polyline=leg['shape'],filters=dict(action='include',attributes=attrs)))
             edges.extend(tr.get('edges',[]))
            free=set(policy['free']);paid=set(policy['paid']);partial=set(policy['partial'])
            ids=[e.get('id') for e in edges]
@@ -112,32 +96,21 @@ jobs:
            while i<len(s):
             lat+=read();lon+=read();out.append((lat/1e6,lon/1e6))
            return out
-          free=set(policy['free'])
-          points=[];traced=0
-          for line in prefs:
-           if len(line)<2 or not any(min(a[1],b[1])-.65<x<max(a[1],b[1])+.65 and min(a[0],b[0])-.4<y<max(a[0],b[0])+.4 for x,y in line):continue
-           try:
-            t=call('trace_attributes',dict(costing='auto',shape_match='map_snap',shape=[dict(lat=y,lon=x) for x,y in line]))
-            edges=t.get('edges',[]);shape=decode(t.get('shape',''));traced+=1
-            for e in edges:
-             if e.get('id') not in free:continue
-             lo=e.get('begin_shape_index',-1);hi=e.get('end_shape_index',-1)
-             if 0<=lo<=hi<len(shape):points.append(shape[(lo+hi)//2])
-           except (ValueError,IndexError,KeyError,TypeError):pass
-          points=list(dict.fromkeys(points))
-          print(json.dumps(dict(stage='corridor_scan',traced=traced,free_points=len(points))),flush=True)
-          # Bound probes and spread them along the corridor.
-          points.sort(key=lambda p:p[0])
-          if len(points)>12:points=[points[round(i*(len(points)-1)/11)] for i in range(12)]
-          extra=json.loads(json.dumps(base))
-          extra['linear_cost_factors']=[]
-          extra['costing_options']['auto'].update(use_highways=.85,use_tolls=0.0,exclude_tolls=True,exclude_highways=False)
-          extra['alternates']=2
-          points=points[3:9:2]
-          for i,p in enumerate(points):
-           req=json.loads(json.dumps(extra))
-           req['locations']=[dict(lat=a[0],lon=a[1]),dict(lat=p[0],lon=p[1],type='through'),dict(lat=b[0],lon=b[1])]
-           run('via_free_'+str(i),req)
-          
+          initial=call('route',base)
+          if 'trip' not in initial:
+           print(json.dumps(dict(stage='no_baseline')),flush=True)
+          else:
+           pts=decode(initial['trip']['legs'][0]['shape'])
+           cuts=[.22,.34,.46,.58,.70,.80]
+           for fractions in [[x] for x in cuts]+[[.34,.58],[.46,.70],[.34,.70]]:
+            req=json.loads(json.dumps(base))
+            req['linear_cost_factors']=[]
+            req['costing_options']['auto'].update(use_highways=.85)
+            req['alternates']=2
+            exclude=req.setdefault('exclude_locations',[])
+            for f in fractions:
+             y,x=pts[round(f*(len(pts)-1))]
+             exclude.append(dict(lat=y,lon=x))
+            run('exclude_'+','.join(str(f) for f in fractions),req)
           PY
           GRAPH_DIR="$graph" python3 work/diagnostic.py
