@@ -46,7 +46,7 @@ jobs:
           cat > work/diagnostic.py <<'PY'
           import json, os, subprocess, math
           from pathlib import Path
-          g=Path('/graph')
+          g=Path(os.environ['GRAPH_DIR'])
           base=json.loads((g/'request.json').read_text())
           prefs=json.loads((g/'preferences.json').read_text())
           policy=json.loads((g/'policy.json').read_text())
@@ -89,4 +89,4 @@ jobs:
           run('highway_preference',extra)
           
           PY
-          python3 work/diagnostic.py
+          GRAPH_DIR="$graph" python3 work/diagnostic.py
