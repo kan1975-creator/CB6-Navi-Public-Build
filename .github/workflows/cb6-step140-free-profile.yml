@@ -1,0 +1,238 @@
+name: CB6 Step140 missing free motorway targeted preflight
+on:
+  push:
+    branches: [cb6-step140-hybrid-live-isolated-20270101]
+    paths: ['.github/workflows/cb6-step140-free-profile.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  live:
+    if: github.event.repository.private == false && github.run_attempt == 1 && github.ref == 'refs/heads/cb6-step140-hybrid-live-isolated-20270101'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Restore immutable existing graph (no map downloads)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p work
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17473443461/zip" > work/runtime-artifact.zip
+          echo 'e87d228187a266714bbc88f97a0ed0e5e8b4ef560ad122ce51adb4d94fefbfad  work/runtime-artifact.zip' | sha256sum -c -
+          unset GH_TOKEN GITHUB_TOKEN
+          python3 - <<'PYGRAPH'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import hashlib,json
+          p=Path('work')
+          def sha(f):
+           h=hashlib.sha256()
+           with f.open('rb') as fp:
+            for b in iter(lambda:fp.read(1024*1024),b''):h.update(b)
+           return h.hexdigest()
+          with ZipFile(p/'runtime-artifact.zip') as z:
+           (p/'runtime.zip').write_bytes(z.read('runtime.zip'))
+          assert sha(p/'runtime.zip')=='22d8ac2b4e4800f91540165645befe25e18c07a52452f7a21af62d4c89c63c05'
+          with ZipFile(p/'runtime.zip') as z:z.extractall(p/'graph')
+          g=p/'graph/cb6-vh-50466133612'
+          assert sha(g/'SHA256SUMS')=='536f103d442544ecc46e9888130446689c019adf075ddad9ae106d07c144f66f'
+          assert (g/'graph.id').read_text().strip()=='50466133612'
+          c=json.loads((g/'config.template.json').read_text().replace('__CB6_PRIVATE__','/graph'))
+          c['mjolnir'].update(tile_dir='/graph/tiles',concurrency=1)
+          c['mjolnir']['data_processing']['scan_tar']=False
+          c['mjolnir'].pop('traffic_extract',None);c['mjolnir'].pop('tile_extract',None)
+          (p/'static.json').write_text(json.dumps(c))
+          PYGRAPH
+          graph=$(realpath work/graph/cb6-vh-50466133612)
+          (cd "$graph"; sha256sum -c SHA256SUMS >/dev/null)
+          docker pull 'ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43'
+          echo 'Fixed original graph integrity verified; no regeneration or ID matching'
+      - name: Target only missing free E62 with additional no-toll profiles and live track
+        env:
+          TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          image='ghcr.io/valhalla/valhalla@sha256:2b19ea46551a9687b245022551183829d817fdee9b58c5e7b2adb6e422749c43'
+          graph=$(realpath work/graph/cb6-vh-50466133612)
+          docker run -d --name cb6-123-live-graph --network=none --user "$(id -u):$(id -g)" -v "$graph:/graph:ro" -v "$(realpath work):/work:ro" --entrypoint sleep "$image" infinity >/dev/null
+          trap 'docker rm -f cb6-123-live-graph >/dev/null 2>&1 || true; rm -rf work' EXIT
+          cat > work/live_probe.py <<'PYPROBE'
+          """Live Orbis v2 track replay; never persist raw response, credentials or coordinates."""
+          import copy, json, math, os, subprocess, urllib.error, urllib.request, urllib.parse, time, datetime
+          from pathlib import Path
+          from bisect import bisect_left
+          W=Path(os.environ.get('CB6_LIVE_DIR','work'))
+          GRAPH=W/'graph/cb6-vh-50466133612'
+          R=6371000.; LIMIT=100.; STEP=40.
+          def dist(a,b):
+           x,y=map(math.radians,(a[0],b[0])); dl=math.radians(b[1]-a[1]); h=math.sin((y-x)/2)**2+math.cos(x)*math.cos(y)*math.sin(dl/2)**2
+           return 2*R*math.asin(min(1,math.sqrt(max(0,h))))
+          def length(p):return sum(dist(x,y) for x,y in zip(p,p[1:]))
+          def decode(s):
+           out=[]; i=0; lat=lon=0
+           while i<len(s):
+            a=[]
+            for _ in range(2):
+             v=shift=0
+             while True:
+              c=ord(s[i])-63;i+=1
+              if not 0<=c<=63 or shift>30:raise ValueError('polyline')
+              v|=(c&31)<<shift
+              if not c&32:break
+              shift+=5
+             a.append(~(v>>1) if v&1 else v>>1)
+            lat+=a[0];lon+=a[1];out.append((lat/1e6,lon/1e6))
+            if len(out)>10000:raise ValueError('point limit')
+           if len(out)<2:raise ValueError('point count')
+           return out
+          def sample(p):
+           out=[p[0]]
+           for a,b in zip(p,p[1:]):
+            n=max(1,math.ceil(dist(a,b)/STEP))
+            if len(out)+n>60000:raise ValueError('sample limit')
+            out.extend((a[0]+(b[0]-a[0])*i/n,a[1]+(b[1]-a[1])*i/n) for i in range(1,n+1))
+           return out
+          def ordered(a,b):
+           origin=b[0];scale=math.cos(math.radians(origin[0]))
+           def cell(p):return (math.floor(R*math.radians(p[1]-origin[1])*scale/LIMIT),math.floor(R*math.radians(p[0]-origin[0])/LIMIT))
+           cells={}
+           for i,p in enumerate(b):cells.setdefault(cell(p),[]).append(i)
+           prev=0
+           for p in a:
+            x,y=cell(p);best=len(b)
+            for dx in range(-2,3):
+             for dy in range(-2,3):
+              ids=cells.get((x+dx,y+dy),[])
+              for j in range(bisect_left(ids,prev),len(ids)):
+               i=ids[j]
+               if i>=best:break
+               if dist(p,b[i])<=LIMIT:best=i;break
+            if best==len(b):return False
+            prev=best
+           return True
+          def matches(a,b,reported):
+           if not 2<=len(a)<=10000 or not 2<=len(b)<=10000:return False
+           m=length(a); n=length(b)
+           if m<1 or abs(reported-m)>m*.02 or abs(n-m)>m*.02 or dist(a[0],b[0])>LIMIT or dist(a[-1],b[-1])>LIMIT:return False
+           aa,bb=sample(a),sample(b)
+           return ordered(aa,bb) and ordered(bb,aa)
+          def vcall(req,action='route'):
+           p=subprocess.run(['docker','exec','cb6-123-live-graph','valhalla_service','/work/static.json',action,json.dumps(req,separators=(',',':'))],capture_output=True,text=True,timeout=90)
+           for line in [p.stdout]+p.stdout.splitlines()[::-1]:
+            try:
+             x=json.loads(line)
+             if isinstance(x,dict):return x
+            except ValueError:pass
+           return {}
+          def candidate(t):
+           s=t['summary']; leg=t['legs'][0];p=decode(leg['shape'])
+           coastal=e62=0.
+           for m in leg.get('maneuvers',[]):
+            names=' '.join(str(v) for v in m.get('street_names',[])+m.get('begin_street_names',[]))
+            if '231' in names or '国道２３１' in names:coastal+=float(m.get('length',0))
+            if 'E62' in names.upper() or ('深川' in names and '留萌' in names):e62+=float(m.get('length',0))
+           return dict(points=p,shape=leg['shape'],km=float(s['length']),seconds=float(s.get('time_unweighted',s['time'])),coastal_named_km=coastal,e62_named_km=e62,has_toll=s.get('has_toll',leg.get('summary',{}).get('has_toll')),has_highway=s.get('has_highway',leg.get('summary',{}).get('has_highway')))
+          def candidates(gpx):
+           a,b=gpx[0],gpx[-1]
+           base=json.loads((GRAPH/'request.json').read_text())
+           base.update(locations=[{'lat':a[0],'lon':a[1]},{'lat':b[0],'lon':b[1]}],units='kilometers',shape_format='polyline6')
+           base['costing_options']['auto'].update(exclude_tolls=True,use_tolls=0.0,exclude_highways=False)
+           lines=base.setdefault('linear_cost_factors',[])
+           for line in json.loads((GRAPH/'preferences.json').read_text()):
+            if any(min(a[1],b[1])-.65<x<max(a[1],b[1])+.65 and min(a[0],b[0])-.4<y<max(a[0],b[0])+.4 for x,y in line):
+             lines.append({'type':'Feature','geometry':{'type':'LineString','coordinates':line},'properties':{'factor':.5}})
+           seen={}
+           # Same fixed graph and base/supplement profiles as product; no edge ID/trace attributes.
+           for profile in (.85,1.0,.25,0.0):
+            req=copy.deepcopy(base)
+            if profile is not None:
+             req['linear_cost_factors']=[];req['costing_options']['auto'].update(use_highways=profile,exclude_highways=False,exclude_tolls=True,use_tolls=0.0);req['alternates']=2
+            rr=vcall(req)
+            for row in [rr]+rr.get('alternates',[]):
+             try:
+              c=candidate(row['trip'])
+              if c['has_toll'] is not True and 80<c['km']<185:
+               c['profile']=profile;seen[c['shape']]=c
+             except (KeyError,ValueError,IndexError,TypeError):pass
+           # Route 231 must have substantial named-road use; not merely a guessed path.
+           allc=list(seen.values())
+           coast=max((c for c in allc if c['coastal_named_km']>20),key=lambda x:(x['coastal_named_km'],-x['seconds']),default=None)
+           free=max((c for c in allc if c['e62_named_km']>1),key=lambda x:(-x['seconds'],x['e62_named_km']),default=None)
+           return coast,free,len(allc)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+           def redirect_request(self,*a,**k):return None
+          def intervals(sections,kind,n):
+           s=set()
+           for sec in sections:
+            if sec.get('sectionType')==kind:
+             a,b=sec.get('startPointIndex'),sec.get('endPointIndex')
+             if type(a)==int and type(b)==int and 0<=a<=b<n:s.update(range(a,b))
+           return s
+          def provider(points,key):
+           a,b=points[0],points[-1]; loc=f'{a[0]},{a[1]}:{b[0]},{b[1]}'
+           params=[('key',key),('apiVersion','2'),('routeType','fast'),('reconstructionMode','track'),('traffic','live'),('travelMode','car'),('avoid','tollRoads'),('maxAlternatives','0'),('routeRepresentation','polyline'),('sectionType','traffic'),('sectionType','motorway'),('sectionType','toll')]
+           url='https://api.tomtom.com/maps/orbis/routing/calculateRoute/'+loc+'/json?'+urllib.parse.urlencode(params)
+           body=json.dumps({'supportingPoints':[{'latitude':a,'longitude':b} for a,b in points]},separators=(',',':')).encode()
+           req=urllib.request.Request(url,data=body,headers={'Content-Type':'application/json','Accept':'application/json','Cache-Control':'no-store'},method='POST')
+           try:
+            with urllib.request.build_opener(NoRedirect()).open(req,timeout=35) as f:
+             status=f.status;raw=f.read(24*1024*1024+1)
+           except urllib.error.HTTPError as e:return {'http':e.code,'status':'FREE_GATE' if e.code in (401,403,429) else 'HTTP_ERROR'}
+           except Exception:return {'http':None,'status':'NETWORK_ERROR'}
+           if status!=200 or len(raw)>24*1024*1024:return {'http':status,'status':'UNAVAILABLE'}
+           try:
+            route,=json.loads(raw)['routes'];s=route['summary'];sec=route.get('sections',[])
+            p=[]
+            for leg in route['legs']:
+             q=[(float(x['latitude']),float(x['longitude'])) for x in leg['points']]
+             if p and q and dist(p[-1],q[0])<.01:q=q[1:]
+             p.extend(q)
+            seconds=int(s['travelTimeInSeconds']);delay=int(s['trafficDelayInSeconds']);metres=float(s['lengthInMeters'])
+            if not 0<=delay<=seconds<=7*86400 or seconds<=0:raise ValueError('time')
+            geometry=matches(points,p,metres)
+            motor=intervals(sec,'MOTORWAY',len(p));toll=intervals(sec,'TOLL',len(p));ds=[dist(x,y) for x,y in zip(p,p[1:])]
+            cats=[x.get('simpleCategory','UNKNOWN') for x in sec if x.get('sectionType')=='TRAFFIC']
+            closed='ROAD_CLOSURE' in cats;unknown=any(x not in ('JAM','ROAD_WORK','OTHER','ROAD_CLOSURE') for x in cats)
+            return {'http':status,'status':'ROAD_CLOSURE' if closed else 'RESTRICTION_UNKNOWN' if unknown else 'LIVE' if geometry else 'GEOMETRY_CHANGED','travel_seconds':seconds,'traffic_delay_seconds':delay,'length_m':round(metres),'source_shape_m':round(length(points)),'geometry_pass':geometry,'sections_reported':'sections' in route,'traffic_categories':{x:cats.count(x) for x in sorted(set(cats))},'motorway_m':round(sum(ds[i] for i in motor)),'toll_m':round(sum(ds[i] for i in toll)),'motorway_not_marked_toll_m':round(sum(ds[i] for i in motor-toll)),'toll_section_reported':any(x.get('sectionType')=='TOLL' for x in sec)}
+           except Exception:return {'http':status,'status':'INVALID_RESPONSE'}
+          def remaining(p):
+           half=length(p)/2;cur=0.
+           for i,(a,b) in enumerate(zip(p,p[1:])):
+            cur+=dist(a,b)
+            if cur>=half:return p[i+1:]
+           return []
+          
+          def main():
+           endpoints=[(43.0687,141.3508),(43.9411,141.6370)]
+           report={'gate':'targeted_missing_free_profile','graph_id':'50466133612','calls':0}
+           key=os.environ.get('TOMTOM_API_KEY','')
+           if not key:print('GATE_FAILED: missing credential');return 1
+           coast,free,n=candidates(endpoints)
+           report['distinct_candidates']=n
+           if not free:
+            print(json.dumps(dict(report,status='NO_FREE_E62_CANDIDATE')));return 1
+           # Exact edge-walk verification against original graph. No route geometry is published.
+           t=vcall({'costing':'auto','shape_match':'edge_walk','encoded_polyline':free['shape'],
+            'filters':{'action':'include','attributes':['edge.id','edge.length','edge.toll','edge.use','edge.road_class','edge.names']}},'trace_attributes')
+           edges=t.get('edges',[])
+           if not edges or any(e.get('toll') is not False for e in edges):
+            print(json.dumps(dict(report,status='FREE_EDGE_TOLL_UNKNOWN_OR_PRESENT',edge_count=len(edges),explicit_toll_flags=sum('toll' in e for e in edges))));return 1
+           report['free_motorway']={'profile':free['profile'],'valhalla_km':round(free['km'],2),
+            'valhalla_seconds':round(free['seconds']),'E62_named_km':round(free['e62_named_km'],2),
+            'edge_count':len(edges),'all_graph_toll_flags_false':True}
+           result=provider(free['points'],key);report['calls']=1
+           report['free_motorway'].update(http=result.get('http'),status=result['status'])
+           if result['status']!='LIVE':
+            print(json.dumps(dict(report,status='FAIL')));return 1
+           print(json.dumps(dict(report,status='TARGETED_HOST_GATE_PASS',formal_product_fare_audit='NOT_RUN',actual_android_integration='NOT_RUN',product_build_authorized=False)))
+           return 0
+          if __name__=='__main__':
+           try:raise SystemExit(main())
+           except Exception:print('GATE_FAILED: unexpected exception');raise SystemExit(1)
+          
+          PYPROBE
+          python3 -m py_compile work/live_probe.py
+          python3 work/live_probe.py
