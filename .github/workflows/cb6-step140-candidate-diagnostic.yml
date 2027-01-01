@@ -93,6 +93,11 @@ jobs:
            legacy['costing_options']['auto'].update(use_highways=profile,use_tolls=0.0,exclude_tolls=True,exclude_highways=profile==.5)
            legacy['alternates']=2
            run('legacy_'+str(profile),legacy)
+          for toll,locations in ((False,True),(True,False),(False,False)):
+           probe=json.loads(json.dumps(extra))
+           probe['costing_options']['auto'].update(exclude_tolls=toll)
+           if not locations:probe['exclude_locations']=[]
+           run('diagnostic_exclusions_'+str(toll)+'_'+str(locations),probe)
           
           PY
           GRAPH_DIR="$graph" python3 work/diagnostic.py
