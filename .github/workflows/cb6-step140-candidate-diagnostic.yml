@@ -119,7 +119,7 @@ jobs:
           extra['alternates']=2
           for i,p in enumerate(points):
            req=json.loads(json.dumps(extra))
-           req['locations']=[dict(lat=a[0],lon=a[1]),dict(lat=p[0],lon=p[1],type='through'),dict(lat=b[0],lon=b[1])]
+           req['locations']=[dict(lat=a[0],lon=a[1]),dict(lat=p[0],lon=p[1],type='break'),dict(lat=b[0],lon=b[1])]
            run('via_free_'+str(i),req)
           
           PY
