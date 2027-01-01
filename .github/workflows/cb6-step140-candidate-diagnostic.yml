@@ -15,7 +15,6 @@ jobs:
       - name: Compare fixed graph candidates without provider calls
         env:
           GH_TOKEN: ${{ github.token }}
-          TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
         run: |
           set -euo pipefail
           umask 077
@@ -136,68 +135,28 @@ jobs:
            import urllib.request,urllib.parse,urllib.error
            _,row,trip=min(candidates,key=lambda x:abs(x[1]['e62_named_km']-12.13))
            print(json.dumps(dict(stage='qualified_candidate',metrics=row)),flush=True)
-           key=os.environ.get('TOMTOM_API_KEY','')
-           if not key:
-            print(json.dumps(dict(stage='tomtom_key_unavailable')),flush=True)
-           else:
-            import math
-            def dist(a,b):
-             y=math.radians(b[0]-a[0]);x=math.radians(b[1]-a[1])
-             h=math.sin(y/2)**2+math.cos(math.radians(a[0]))*math.cos(math.radians(b[0]))*math.sin(x/2)**2
-             return 12742000*math.asin(min(1,math.sqrt(max(0,h))))
-            def length(ps):return sum(dist(ps[i-1],ps[i]) for i in range(1,len(ps)))
-            def sample(ps):
-             out=ps[:1]
-             for a,b in zip(ps,ps[1:]):
-              n=max(1,math.ceil(dist(a,b)/40))
-              out.extend((a[0]+(b[0]-a[0])*j/n,a[1]+(b[1]-a[1])*j/n) for j in range(1,n+1))
-             return out
-            def ordered(src,dst):
-             scale=math.cos(math.radians(dst[0][0]));origin=dst[0];grid={}
-             def cell(p):return (math.floor((p[1]-origin[1])*111195*scale/100),math.floor((p[0]-origin[0])*111195/100))
-             for i,p in enumerate(dst):grid.setdefault(cell(p),[]).append(i)
-             prev=0
-             for p in src:
-              x,y=cell(p);hits=[i for dx in range(-2,3) for dy in range(-2,3) for i in grid.get((x+dx,y+dy),[]) if i>=prev and dist(p,dst[i])<=100]
-              if not hits:return False
-              prev=min(hits)
-             return True
-            def check(pts,returned,reported):
-             if len(pts)<2 or len(returned)<2:return False
-             m=length(pts);n=length(returned)
-             if m<1 or not isinstance(reported,(int,float)) or abs(n-m)>m*.02 or abs(reported-m)>m*.02:return False
-             if dist(pts[0],returned[0])>100 or dist(pts[-1],returned[-1])>100:return False
-             aa,bb=sample(pts),sample(returned)
-             return ordered(aa,bb) and ordered(bb,aa)
-            def request_leg(pts):
-             query=urllib.parse.urlencode(dict(key=key,apiVersion=2,routeType='fast',reconstructionMode='track',traffic='live',travelMode='car',avoid='tollRoads',maxAlternatives=0,routeRepresentation='polyline'))
-             query+='&sectionType=traffic&sectionType=motorway&sectionType=toll'
-             loc=f'{pts[0][0]},{pts[0][1]}:{pts[-1][0]},{pts[-1][1]}'
-             url='https://api.tomtom.com/maps/orbis/routing/calculateRoute/'+loc+'/json?'+query
-             body=json.dumps(dict(supportingPoints=[dict(latitude=y,longitude=x) for y,x in pts])).encode()
-             request=urllib.request.Request(url,data=body,headers={'Content-Type':'application/json','Accept':'application/json'},method='POST')
-             try:
-              with urllib.request.urlopen(request,timeout=45) as response:
-               data=json.load(response);status=response.status
-              routes=data.get('routes',[])
-              if len(routes)!=1:return dict(http=status,match=False)
-              route=routes[0];summary=route.get('summary',{});returned=[]
-              for leg in route.get('legs',[]):
-               for p in leg.get('points',[]):
-                xy=(p['latitude'],p['longitude'])
-                if not returned or returned[-1]!=xy:returned.append(xy)
-              sections=route.get('sections',[])
-              closed=any(x.get('sectionType')=='TRAFFIC' and x.get('simpleCategory')=='ROAD_CLOSURE' for x in sections)
-              unknown=any(x.get('sectionType')=='TRAFFIC' and x.get('simpleCategory') not in ['JAM','ROAD_WORK','OTHER'] for x in sections)
-              match=check(pts,returned,summary.get('lengthInMeters')) and not closed and not unknown
-              return dict(http=status,match=match,source_m=round(length(pts)),returned_m=summary.get('lengthInMeters'),seconds=summary.get('travelTimeInSeconds'),delay=summary.get('trafficDelayInSeconds'),closure=closed,unknown=unknown)
-             except urllib.error.HTTPError as err:return dict(http=err.code,match=False)
-             except Exception as err:return dict(error=type(err).__name__,match=False)
-            results=[]
-            for leg in trip['legs']:
-             result=request_leg(decode(leg['shape']))
-             results.append(result)
-            ok=all(x.get('match') and isinstance(x.get('seconds'),(int,float)) and x['seconds']>0 and isinstance(x.get('delay'),(int,float)) and 0<=x['delay']<=x['seconds'] for x in results)
-            print(json.dumps(dict(stage='per_leg_track',legs=results,accepted=ok,total_seconds=sum(x['seconds'] for x in results) if ok else None,total_delay=sum(x['delay'] for x in results) if ok else None)),flush=True)
+           checks=[]
+           for _,row,trip in candidates:
+            legs=trip['legs']
+            if len(legs)!=2:continue
+            traces=[call('trace_attributes',dict(costing='auto',shape_match='edge_walk',encoded_polyline=l['shape'],filters=dict(action='include',attributes=['edge.id']))) for l in legs]
+            e0=traces[0].get('edges',[]);e1=traces[1].get('edges',[])
+            p0=decode(legs[0]['shape']);p1=decode(legs[1]['shape'])
+            def bearing(p,q):
+             return math.atan2((q[1]-p[1])*math.cos(math.radians(p[0])),q[0]-p[0])
+            def near(ps,reverse):
+             anchor=ps[-1] if reverse else ps[0]
+             seq=reversed(ps[:-1]) if reverse else iter(ps[1:])
+             for p in seq:
+              if math.hypot(p[0]-anchor[0],(p[1]-anchor[1])*math.cos(math.radians(anchor[0])))>=.0003:return p
+             return None
+            p=near(p0,True);q=near(p1,False)
+            angle=180
+            if p and q:
+             aa=bearing(p,p0[-1]);bb=bearing(p1[0],q)
+             angle=abs(math.degrees(math.atan2(math.sin(aa-bb),math.cos(aa-bb))))
+            same=bool(e0 and e1 and e0[-1].get('id')==e1[0].get('id'))
+            checks.append(dict(same_directed_edge=same,heading_delta_deg=round(angle,1),join_m=round(math.hypot(p0[-1][0]-p1[0][0],p0[-1][1]-p1[0][1])*111195,3),e62_km=row['e62_named_km']))
+           print(json.dumps(dict(stage='guidance_join_check',checks=checks)),flush=True)
           PY
           GRAPH_DIR="$graph" python3 work/diagnostic.py
