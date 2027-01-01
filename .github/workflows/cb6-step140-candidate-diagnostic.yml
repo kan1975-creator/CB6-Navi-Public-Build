@@ -134,7 +134,7 @@ jobs:
            print(json.dumps(dict(stage='no_qualified_candidate')),flush=True)
           else:
            import urllib.request,urllib.parse,urllib.error
-           _,row,trip=min(candidates,key=lambda x:x[0])
+           _,row,trip=min(candidates,key=lambda x:abs(x[1]['e62_named_km']-12.13))
            print(json.dumps(dict(stage='qualified_candidate',metrics=row)),flush=True)
            key=os.environ.get('TOMTOM_API_KEY','')
            if not key:
@@ -155,7 +155,39 @@ jobs:
               data=json.load(response);status=response.status
              routes=data.get('routes',[])
              summary=routes[0].get('summary',{}) if len(routes)==1 else {}
-             print(json.dumps(dict(stage='tomtom_result',http=status,route_count=len(routes),seconds=summary.get('travelTimeInSeconds'),delay=summary.get('trafficDelayInSeconds'),length_m=summary.get('lengthInMeters'))),flush=True)
+             returned=[]
+              if len(routes)==1:
+               for leg in routes[0].get('legs',[]):
+                for p in leg.get('points',[]):
+                 xy=(p['latitude'],p['longitude'])
+                 if not returned or returned[-1]!=xy:returned.append(xy)
+              def dist(a,b):
+               y=math.radians(b[0]-a[0]);x=math.radians(b[1]-a[1])
+               h=math.sin(y/2)**2+math.cos(math.radians(a[0]))*math.cos(math.radians(b[0]))*math.sin(x/2)**2
+               return 12742000*math.asin(min(1,math.sqrt(h)))
+              def length(ps):return sum(dist(ps[i-1],ps[i]) for i in range(1,len(ps)))
+              def sample(ps):
+               out=ps[:1]
+               for a,b in zip(ps,ps[1:]):
+                n=max(1,math.ceil(dist(a,b)/40))
+                out.extend((a[0]+(b[0]-a[0])*j/n,a[1]+(b[1]-a[1])*j/n) for j in range(1,n+1))
+               return out
+              def ordered(src,dst):
+               scale=math.cos(math.radians(dst[0][0]));origin=dst[0];grid={}
+               def cell(p):return (math.floor((p[1]-origin[1])*111195*scale/100),math.floor((p[0]-origin[0])*111195/100))
+               for i,p in enumerate(dst):grid.setdefault(cell(p),[]).append(i)
+               prev=0
+               for p in src:
+                x,y=cell(p);hits=[i for dx in range(-2,3) for dy in range(-2,3) for i in grid.get((x+dx,y+dy),[]) if i>=prev and dist(p,dst[i])<=100]
+                if not hits:return False
+                prev=min(hits)
+               return True
+              match=False
+              if len(returned)>=2:
+               m=length(pts);n=length(returned);reported=summary.get('lengthInMeters',0)
+               aa,bb=sample(pts),sample(returned)
+               match=abs(n-m)<=m*.02 and abs(reported-m)<=m*.02 and dist(pts[0],returned[0])<=100 and dist(pts[-1],returned[-1])<=100 and ordered(aa,bb) and ordered(bb,aa)
+              print(json.dumps(dict(stage='tomtom_result',http=status,route_count=len(routes),seconds=summary.get('travelTimeInSeconds'),delay=summary.get('trafficDelayInSeconds'),length_m=summary.get('lengthInMeters'),geometry_match=match)),flush=True)
             except urllib.error.HTTPError as err:
              print(json.dumps(dict(stage='tomtom_error',http=err.code)),flush=True)
             except Exception as err:
