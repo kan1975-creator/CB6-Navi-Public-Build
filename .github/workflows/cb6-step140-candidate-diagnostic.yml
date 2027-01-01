@@ -196,8 +196,19 @@ jobs:
             legs=[decode(leg['shape']) for leg in trip['legs']]
             first=legs[0];mid=len(first)//2;late=mid+(len(first)-mid)//2
             pieces=[first[:mid+1],first[mid:late+1],first[late:]]+legs[1:]
-            results=[request_leg(p) for p in pieces]
+            calls=0
+            def solve(ps,depth):
+             global calls
+             if calls>=8:return [dict(match=False,error='BUDGET')]
+             calls+=1
+             result=request_leg(ps)
+             if result.get('match'):return [result]
+             if result.get('http')!=200 or depth>=2 or len(ps)<4:return [result]
+             cut=len(ps)//2
+             return solve(ps[:cut+1],depth+1)+solve(ps[cut:],depth+1)
+            results=[]
+            for p in pieces:results.extend(solve(p,0))
             ok=all(x.get('match') and isinstance(x.get('seconds'),(int,float)) and x['seconds']>0 and isinstance(x.get('delay'),(int,float)) and 0<=x['delay']<=x['seconds'] for x in results)
-            print(json.dumps(dict(stage='fixed_segment_track',segments=results,accepted=ok,total_seconds=sum(x['seconds'] for x in results) if ok else None,total_delay=sum(x['delay'] for x in results) if ok else None)),flush=True)
+            print(json.dumps(dict(stage='bounded_segment_track',calls=calls,segments=results,accepted=ok,total_seconds=sum(x['seconds'] for x in results) if ok else None,total_delay=sum(x['delay'] for x in results) if ok else None)),flush=True)
           PY
           GRAPH_DIR="$graph" python3 work/diagnostic.py
