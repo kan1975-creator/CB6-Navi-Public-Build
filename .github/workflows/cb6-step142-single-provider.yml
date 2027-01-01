@@ -1,4 +1,4 @@
-name: CB6 Step142 guarded source integration and Java compilation
+name: CB6 Step142 signed ARM64 single-provider product
 'on':
   push:
     branches:
@@ -792,5 +792,129 @@ jobs:
         python3 "$RUNNER_TEMP/integrate142.py" .
 
         '
-    - name: Compile integrated Android Java without packaging
-      run: "set -euo pipefail\numask 077\ncd comaps/android\nlog=\"$RUNNER_TEMP/step142-compile.log\"\nset +e\ngradle --no-daemon --max-workers=2 -Parm64 -Pnjobs=2 :app:compileWebReleaseJavaWithJavac > \"$log\" 2>&1\nstatus=$?\nset -e\nif test \"$status\" != 0; then\n  python3 - \"$log\" <<'PYERROR'\nimport re,sys\nfrom pathlib import Path\ns=Path(sys.argv[1]).read_text(errors='replace')\nerrors=re.findall(r'([^/\\s]+\\.java):([0-9]+): error: ([^\\n]+)',s)\nfor name,line,reason in errors[:30]:\n print('JAVA_ERROR',name,line,re.sub(r'[^a-zA-Z ]','',reason)[:80])\nprint('STEP142_COMPILE_FAILED',len(errors))\nPYERROR\n  exit \"$status\"\nfi\necho STEP142_JAVA_COMPILE_PASS\n"
+    - name: Build and link actual signed Valhalla 0.6.2 ARM64 APK
+      run: 'set -euo pipefail
+
+        OUT="$GITHUB_WORKSPACE/f19e-out"
+
+        cd comaps/android
+
+        set +e
+
+        gradle --no-daemon --max-workers=2 -Parm64 -Pnjobs=2 app:assembleWebRelease > "$OUT/build.log" 2>&1
+
+        result=$?
+
+        set -e
+
+        printf ''%s\n'' "$result" > "$OUT/build.exit"
+
+        exit "$result"
+
+        '
+    - name: Verify Step142 signed ARM64 APK
+      id: verify135
+      run: "set -euo pipefail\numask 077\nmkdir -p deliver\npython3 - <<'PYVERIFY'\nimport hashlib,json,os,re,shutil,struct,subprocess,zipfile\nfrom pathlib import Path\nroot=Path('comaps');out=Path('f19e-out');bt=Path(os.environ['ANDROID_HOME'])/'build-tools/35.0.0'\ndef sha(p):\n    with Path(p).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()\ndef run(args,name):\n    r=subprocess.run([str(x) for x in args],capture_output=True,text=True,check=True)\n    (out/name).write_text(r.stdout+r.stderr);return r.stdout+r.stderr\nassert (out/'build.exit').read_text().strip()=='0'\nassert 'BUILD SUCCESSFUL' in (out/'build.log').read_text(errors='replace')\napks=list((root/'android/app/build/outputs/apk/web/release').glob('*.apk'));assert len(apks)==1\napk=apks[0];sig=run([bt/'apksigner','verify','--verbose','--print-certs',apk],'signature.txt')\ncert=re.search(r'Signer #1 certificate SHA-256 digest: (\\w+)',sig).group(1)\nassert cert=='0cccc7c349bcc0005f53aa1a58f42b1c8ec6a387513f7c33576390842eac301a'\nbadging=run([bt/'aapt','dump','badging',apk],'badging.txt')\npkg,code,version=re.search(r\"package: name='([^']+)' versionCode='([^']+)' versionName='([^']*)'\",badging).groups()\nassert pkg=='jp.cb6.navi' and int(code)>=26090601\nsrc=root/'android/app/src/main/java/app/organicmaps'\nassert sha(src/'Cb6Engine.java')=='fdd94ebbc88d210ac6523c232540c74cb0a00942f65eaaae526c2d494f631ef3'\nassert sha(src/'MwmActivity.java')=='822d873a88aec82fef916eaa9ae3880f9d6c55d01b25df82be77a8432bcad5b2'\nwith zipfile.ZipFile(apk) as z:\n    assert z.testzip() is None\n    names=z.namelist()\n    assert {n.split('/')[1] for n in names if n.startswith('lib/') and n.endswith('.so')}=={'arm64-v8a'}\n    for lib in ('liborganicmaps.so','libvalhalla-wrapper.so'):\n        with z.open('lib/arm64-v8a/'+lib) as f:b=f.read(20)\n        assert b[:4]==b'\\x7fELF' and b[4]==2 and struct.unpack('<H',b[18:20])[0]==183\n    dex=[z.read(n) for n in names if re.fullmatch(r'classes(?:[0-9]+)?\\.dex',n)]\n    for mark in ('nativeCb6FitChoices136','無料高速','案内開始','CB6MULTI1'):\n        assert any(mark.encode() in d for d in dex),mark\n    assert not any(n.rsplit('/',1)[-1] in {'credential.gcm','quota.bin','blocked.bin','secure.properties.release','owner-enrollment.json'} for n in names)\nfinal=Path('deliver/CB6_Navi_Step142_ARM64_signed.apk');shutil.copy2(apk,final)\nresult={'step':142,'apk':final.name,'bytes':final.stat().st_size,'sha256':sha(final),'certificate_sha256':cert,'package':pkg,'versionCode':code,'versionName':version,'abi':'arm64-v8a','product_build':'PASS','apk_signature':'PASS','source_activity_sha256':sha(src/'MwmActivity.java'),'source_engine_sha256':sha(src/'Cb6Engine.java'),'single_track_helper_sha256':sha(src/'Cb6SingleTrackEta142.java'),'provider_calls_build':0,'offline_behavior_tests':'PASS_LOCAL','device_test':'NOT_RUN','live_tomtom_test':'NOT_RUN_AFTER_429'}\n(out/'step142-product-proof.json').write_text(json.dumps(result,indent=2)+'\\n')\nPath('deliver/APK_RESULT.json').write_text(json.dumps(result,indent=2)+'\\n')\nPath('deliver/SHA256SUMS.txt').write_text(result['sha256']+'  '+final.name+'\\n')\nprint('CB6_STEP142_SIGNED_APK_RESULT',json.dumps(result),flush=True)\nPYVERIFY\n(cd deliver && sha256sum -c SHA256SUMS.txt)\n"
+    - name: Encrypt Step142 signed APK and proof
+      if: always()
+      env:
+        VERIFY_OUTCOME: ${{ steps.verify135.outcome }}
+      run: "set -euo pipefail\numask 077\nt=\"$RUNNER_TEMP\"\nmkdir -p \"$t/step135-abr-result\" \"$t/step135-abr-public\"\ncat > \"$t/step135-abr-result/recipient.pem\" <<'CERT'\n-----BEGIN CERTIFICATE-----\nMIIELzCCApegAwIBAgIUHRCTa1AP/lqoW8i3G7rA63n8NfAwDQYJKoZIhvcNAQEL\nBQAwJzElMCMGA1UEAwwcQ0I2LVN0ZXAxMjYtUHJpdmF0ZS1SZWNvdmVyeTAeFw0y\nNjEyMzEwODM5MjRaFw0yNzAxMzAwODM5MjRaMCcxJTAjBgNVBAMMHENCNi1TdGVw\nMTI2LVByaXZhdGUtUmVjb3ZlcnkwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGK\nAoIBgQCXH1dH3rJX2zeuf903aNbvn4DvtLdbXkVbIqydXTfnQvixsD+bxNzeTvkR\nu75pNVUvFb0ShefZMnpJAZfXkVpjrx00yAsnPYCb1yLHSrtfME4fW+MGR8asGydr\n1BIpFjCb6HT46wNQ2XdVlI0mHR/JXUusxcx54btI3A7LXSBwFF+KDs0sBdnFmx6X\nuvj8mKVmQEzpHaaCV3Vp+lja39VRzfUz0KYmf+QAWwQ01DLgUuaCDkWWqfnvMgao\nox45EIaokuB5RlDtSObiqQ5gD633arThSzRHTHM4SNX6B0GxpBD5TVtZWS4zRQJb\nbsG3LPPevipjU+8dTwNXPG5QxiZHY6KxC8brbpGVhHil62bqdUfBGOJ2kIJq2Awa\nAa+LbjjsuAG/6Cn/8Vp2VOrViw6jqHkIVgkXgHyYovaSWeU7w+C32O1tQUhosume\nBRTo4gdJMbcrr37664SApVrjSxCsYLGnIqQ6gSWsqJd7ZIyT6FWSwIMnmfZTlD2g\nf2VhHVECAwEAAaNTMFEwHQYDVR0OBBYEFDWVRNwg1tJNGYdlz3xo+QE1HxUmMB8G\nA1UdIwQYMBaAFDWVRNwg1tJNGYdlz3xo+QE1HxUmMA8GA1UdEwEB/wQFMAMBAf8w\nDQYJKoZIhvcNAQELBQADggGBAGPW0SzIbfU/YXVpvF+qD8a0Idi3qKQ3GHGuplPX\nlJFypWf2SKRwastkHorldIFt4szxoI+/6dZ7/erc64Xqj5+OSvDS0IJ8DatsVsif\n/qVdowdZdg9qAcc3imQF01s5IanSQDF01VaGAZmVrLXJILP7isjGZs7+NnWVwcLX\nTGsDZlr+99dEiK6E/fQUYyZ2M0jICza133OkgknxcZmNhPHigrPowLSoxxvGKTmO\nS39ORTJpJux4yxPK+R7RwVJLa4QVe7dxp//vhqrtmGWI5fpaNjsleBbU+WGYROTo\nBVamUIjtzYnDOGY6+wNuiF/EoI7uoNBYN1L01KHlz1yYsPgmFhjKmKVrDV1mT9Ek\nB0AqTOSWgHE5p3bTrHxTukh5fIiSB0huKb+br9kfGiHTLqNM4trtf/ycj7nZllVr\nBhCSWEUTfIHCUMy/jUY27XWGOLgI6b5NmVvK7kZQV3aRIr/sLhYmLXju2NXYQWYd\ncdBiu3qzvqRZgIhrt8d3S40y5g==\n-----END CERTIFICATE-----\nCERT\npython3 - <<'PY'\nfrom pathlib import Path\nimport os,json,zipfile,hashlib\nt=Path(os.environ[\"RUNNER_TEMP\"]);d=Path(\"f19e-out\")\nreceipt={\"step\":142,\"run_id\":int(os.environ[\"GITHUB_RUN_ID\"]),\"verify_product\":os.environ[\"VERIFY_OUTCOME\"],\"provider_calls\":0}\nwith zipfile.ZipFile(t/\"step135-abr-result/result.zip\",\"w\",zipfile.ZIP_STORED) as z:\n    z.writestr(\"run-receipt.json\",json.dumps(receipt))\n    if receipt[\"verify_product\"]==\"success\":\n        result=json.loads(Path(\"deliver/APK_RESULT.json\").read_text())\n        apk=Path(\"deliver\")/result[\"apk\"]\n        with apk.open(\"rb\") as f:assert hashlib.file_digest(f,\"sha256\").hexdigest()==result[\"sha256\"]\n        for q in (apk,Path(\"deliver/APK_RESULT.json\"),Path(\"deliver/SHA256SUMS.txt\")):z.write(q,q.name)\n    else:\n        candidate_paths=list(Path(\"comaps/android/app/build/outputs/apk/web/release\").glob(\"*.apk\"))\n        if len(candidate_paths)==1 and (d/\"build.exit\").is_file() and (d/\"build.exit\").read_text().strip()==\"0\":\n            candidate=candidate_paths[0]\n            with candidate.open(\"rb\") as f: digest=hashlib.file_digest(f,\"sha256\").hexdigest()\n            z.write(candidate,\"UNVERIFIED_CANDIDATE.apk\")\n            z.writestr(\"UNVERIFIED_CANDIDATE.json\",json.dumps({\"bytes\":candidate.stat().st_size,\"sha256\":digest,\"status\":\"NOT_APPROVED\"}))\n    for p in (d,t/\"step114-proof\",t/\"step115-proof\",t/\"step118-proof\",t/\"step119-proof\",t/\"step123-proof\"):\n        for name in (\"build.log\",\"build.exit\",\"signature.txt\",\"badging.txt\",\"asset_comparison.json\",\"step119-dex-jni-proof.json\",\"overlay.json\",\"native-overlay.json\",\"dependency-retry.json\",\"listenablefuture.sha256\",\"step119-protobuf-r8-proof.json\",\"dependency-resolution.log\",\"dependency-resolution.json\",\"source-overlay.json\",\"local-new-test.txt\",\"step118-new-feature-proof.json\",\"step119-new-feature-proof.json\",\"step118-device-followup-audit.json\",\"step135-product-proof.json\",\"step135-source.json\",\"step136-fit-source.json\",\"step138-ui-source.json\",\"step142-ui-source.json\",\"step135-manifest.txt\",\"step129-source.json\",\"step129-new-test.txt\",\"step120-source.json\"):\n            q=p/name\n            if q.is_file():z.write(q,\"proof/\"+p.name+\"/\"+q.name)\nPY\nopenssl cms -encrypt -binary -aes-256-gcm -in \"$t/step135-abr-result/result.zip\" -outform DER -out \"$t/step135-abr-public/result.cms\" \"$t/step135-abr-result/recipient.pem\"\n(cd \"$t/step135-abr-public\"; sha256sum result.cms > SHA256SUMS)\nrm -rf \"$t/step135-abr-result\" deliver\npython3 - <<'PYSPLIT'\nimport os,hashlib,json\nfrom pathlib import Path\nroot=Path(os.environ[\"RUNNER_TEMP\"]);src=root/\"step135-abr-public/result.cms\";out=root/\"step142-route-chunks\";out.mkdir()\nparts=[];h=hashlib.sha256();total=0\nwith src.open(\"rb\") as f:\n    while True:\n        data=f.read(64*1024*1024)\n        if not data:break\n        i=len(parts);name=f\"part-{i:02d}.cms\";(out/name).write_bytes(data)\n        h.update(data);total+=len(data);parts.append({\"file\":name,\"bytes\":len(data),\"sha256\":hashlib.sha256(data).hexdigest()})\nassert 1<=len(parts)<=10\nmanifest={\"step\":142,\"run_id\":int(os.environ[\"GITHUB_RUN_ID\"]),\"ciphertext_bytes\":total,\"ciphertext_sha256\":h.hexdigest(),\"parts\":parts}\n(out/\"manifest.json\").write_text(json.dumps(manifest,indent=2)+\"\\n\")\nprint(\"CB6_STEP142_ENCRYPTED_CHUNKS\",len(parts),total)\nPYSPLIT\nrm -rf \"$t/step135-abr-public\"\n"
+    - name: Upload encrypted split manifest only
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP142_ROUTE_ENCRYPTED_MANIFEST
+        path: ${{ runner.temp }}/step142-route-chunks/manifest.json
+        retention-days: 7
+        if-no-files-found: error
+    - name: Upload encrypted result part 00
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP142_ROUTE_ENCRYPTED_PART_00
+        path: ${{ runner.temp }}/step142-route-chunks/part-00.cms
+        retention-days: 7
+        compression-level: 0
+        if-no-files-found: ignore
+    - name: Upload encrypted result part 01
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP142_ROUTE_ENCRYPTED_PART_01
+        path: ${{ runner.temp }}/step142-route-chunks/part-01.cms
+        retention-days: 7
+        compression-level: 0
+        if-no-files-found: ignore
+    - name: Upload encrypted result part 02
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP142_ROUTE_ENCRYPTED_PART_02
+        path: ${{ runner.temp }}/step142-route-chunks/part-02.cms
+        retention-days: 7
+        compression-level: 0
+        if-no-files-found: ignore
+    - name: Upload encrypted result part 03
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP142_ROUTE_ENCRYPTED_PART_03
+        path: ${{ runner.temp }}/step142-route-chunks/part-03.cms
+        retention-days: 7
+        compression-level: 0
+        if-no-files-found: ignore
+    - name: Upload encrypted result part 04
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP142_ROUTE_ENCRYPTED_PART_04
+        path: ${{ runner.temp }}/step142-route-chunks/part-04.cms
+        retention-days: 7
+        compression-level: 0
+        if-no-files-found: ignore
+    - name: Upload encrypted result part 05
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP142_ROUTE_ENCRYPTED_PART_05
+        path: ${{ runner.temp }}/step142-route-chunks/part-05.cms
+        retention-days: 7
+        compression-level: 0
+        if-no-files-found: ignore
+    - name: Upload encrypted result part 06
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP142_ROUTE_ENCRYPTED_PART_06
+        path: ${{ runner.temp }}/step142-route-chunks/part-06.cms
+        retention-days: 7
+        compression-level: 0
+        if-no-files-found: ignore
+    - name: Upload encrypted result part 07
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP142_ROUTE_ENCRYPTED_PART_07
+        path: ${{ runner.temp }}/step142-route-chunks/part-07.cms
+        retention-days: 7
+        compression-level: 0
+        if-no-files-found: ignore
+    - name: Upload encrypted result part 08
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP142_ROUTE_ENCRYPTED_PART_08
+        path: ${{ runner.temp }}/step142-route-chunks/part-08.cms
+        retention-days: 7
+        compression-level: 0
+        if-no-files-found: ignore
+    - name: Upload encrypted result part 09
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP142_ROUTE_ENCRYPTED_PART_09
+        path: ${{ runner.temp }}/step142-route-chunks/part-09.cms
+        retention-days: 7
+        compression-level: 0
+        if-no-files-found: ignore
