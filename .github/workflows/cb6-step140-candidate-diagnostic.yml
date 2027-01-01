@@ -195,9 +195,13 @@ jobs:
              except Exception as err:return dict(error=type(err).__name__,match=False)
             results=[]
             for leg in trip['legs']:
-             result=request_leg(decode(leg['shape']))
-             results.append(result)
+             points_leg=decode(leg['shape'])
+             result=request_leg(points_leg)
+             if not result.get('match') and len(points_leg)>=4 and result.get('http')==200:
+              mid=len(points_leg)//2
+              results.extend([request_leg(points_leg[:mid+1]),request_leg(points_leg[mid:])])
+             else:results.append(result)
             ok=all(x.get('match') and isinstance(x.get('seconds'),(int,float)) and x['seconds']>0 and isinstance(x.get('delay'),(int,float)) and 0<=x['delay']<=x['seconds'] for x in results)
-            print(json.dumps(dict(stage='per_leg_track',legs=results,accepted=ok,total_seconds=sum(x['seconds'] for x in results) if ok else None,total_delay=sum(x['delay'] for x in results) if ok else None)),flush=True)
+            print(json.dumps(dict(stage='adaptive_track',segments=results,accepted=ok,total_seconds=sum(x['seconds'] for x in results) if ok else None,total_delay=sum(x['delay'] for x in results) if ok else None)),flush=True)
           PY
           GRAPH_DIR="$graph" python3 work/diagnostic.py
