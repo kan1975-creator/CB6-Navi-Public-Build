@@ -765,7 +765,7 @@ jobs:
 
         cd comaps
 
-        echo "2450d02779a54769d019ce858496a19e73fdbc2838f139235594095e08fdc407  android/app/src/main/java/app/organicmaps/MwmActivity.java" | sha256sum -c -
+        echo "45126f338aef880804bd4b15adbd063ade1749f478582d463821899ce301fec1  android/app/src/main/java/app/organicmaps/MwmActivity.java" | sha256sum -c -
 
         git apply --check "$RUNNER_TEMP/cb6-step93a2-keys/route_cards.patch"
 
