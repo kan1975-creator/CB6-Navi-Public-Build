@@ -69,7 +69,9 @@ jobs:
            attrs=['edge.id','edge.length','edge.toll','edge.use','edge.road_class','edge.names']
            for leg in legs:
             tr=call('trace_attributes',dict(costing='auto',shape_match='edge_walk',encoded_polyline=leg['shape'],filters=dict(action='include',attributes=attrs)))
-            if not tr.get('edges'):errors.append(tr.get('error_code','no_edges'))
+            if not tr.get('edges'):
+            errors.append(tr.get('error_code','no_edges'))
+            tr=call('trace_attributes',dict(costing='auto',shape_match='map_snap',encoded_polyline=leg['shape'],filters=dict(action='include',attributes=attrs)))
             edges.extend(tr.get('edges',[]))
            free=set(policy['free']);paid=set(policy['paid']);partial=set(policy['partial'])
            ids=[e.get('id') for e in edges]
