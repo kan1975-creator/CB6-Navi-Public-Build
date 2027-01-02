@@ -1,0 +1,86 @@
+name: CB6 Step160 Photon language option correction
+'on':
+  push:
+    branches:
+      - cb6-step157-places-evaluation-20270102
+    paths:
+      - .github/workflows/cb6-step160-photon-language.yml
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Occasional lookup of publicly listed locations only
+        run: |
+          python3 - <<'PY'
+          import urllib.request,urllib.error,urllib.parse,json,re,time,unicodedata
+          def norm(s):
+              s=unicodedata.normalize('NFKC',str(s))
+              s=re.sub(r'[番地号]', '',s)
+              return ''.join(c for c in s if c.isalnum()).casefold()
+          cases=[
+              {'id':'wisteria','name':'ウィステリア南1条','addr':'南1条西14丁目29181','web':'北海道 札幌 ウィステリア南1条 所在地 住所','bbox':'141.20,42.94,141.55,43.20','city':'札幌'},
+              {'id':'caesars','name':'シーザーズマンション','addr':'栄町3丁目528','web':'北海道 滝川 シーザーズマンション 所在地 住所','bbox':'141.80,43.48,142.13,43.68','city':'滝川'},
+              {'id':'ramen','name':'ラーメン','addr':'','web':'札幌市東区 ラーメン店 店舗 住所','bbox':'141.25,42.95,141.50,43.18','city':'札幌'}
+          ]
+          def call(provider,case):
+              if provider=='photon':
+                  query=urllib.parse.urlencode({'q':case['name'],'bbox':case['bbox'],'limit':10})
+                  req=urllib.request.Request('https://photon.komoot.io/api/?'+query,headers={'User-Agent':'CB6-Navi search evaluation/Step160 (occasional test)','Accept':'application/json'})
+              else:
+                  payload={'query':case['web'],'limit':5}
+                  req=urllib.request.Request('https://api.firecrawl.dev/v2/search',data=json.dumps(payload,ensure_ascii=False).encode(),headers={'Content-Type':'application/json','Accept':'application/json'},method='POST')
+              out={'provider':provider,'case':case['id'],'http':None}
+              t=time.monotonic()
+              try:
+                  with urllib.request.urlopen(req,timeout=30) as response:
+                      out['http']=response.status
+                      obj=json.loads(response.read())
+                  if provider=='photon':
+                      rows=obj.get('features',[])
+                      name_matches=0; named_geo=0; correct_addr=0; restaurants=0
+                      for row in rows:
+                          p=row.get('properties') or {}
+                          match=norm(case['name']) in norm(p.get('name',''))
+                          g=row.get('geometry') or {}
+                          xy=g.get('coordinates') or []
+                          geo=g.get('type')=='Point' and len(xy)==2 and all(isinstance(x,(float,int)) for x in xy) and -180<=xy[0]<=180 and -90<=xy[1]<=90
+                          name_matches+=int(match); named_geo+=int(match and geo)
+                          # Photon address representation may differ; count strict published fragment matches only, not correctness.
+                          addr=norm(' '.join(str(p.get(x,'')) for x in ('city','district','locality','street','housenumber','name')))
+                          correct_addr+=int(bool(case['addr']) and match and norm(case['addr']) in addr)
+                          restaurants+=int(p.get('osm_key')=='amenity' and p.get('osm_value') in ('restaurant','fast_food'))
+                      out.update({'returned':len(rows),'name_keyword_matches':name_matches,'matching_with_point':named_geo,'strict_published_address_fragment_matches':correct_addr,'restaurant_or_fast_food_tags':restaurants})
+                  else:
+                      d=obj.get('data',{})
+                      rows=d if isinstance(d,list) else d.get('web',[])
+                      if not isinstance(rows,list): rows=[]
+                      matches=0; addr_matches=0; domains=set()
+                      for row in rows:
+                          s=norm(str(row.get('title',''))+' '+str(row.get('description',''))+' '+str(row.get('snippet','')))
+                          matched=norm(case['name']) in s
+                          matches+=int(matched)
+                          found=bool(case['addr']) and matched and norm(case['addr']) in s
+                          addr_matches+=int(found)
+                          if found:
+                              host=urllib.parse.urlparse(row.get('url','')).hostname
+                              if host: domains.add(host)
+                      out.update({'returned':len(rows),'name_keyword_evidence':matches,'name_and_address_fragment_evidence':addr_matches,'distinct_address_evidence_hosts':len(domains)})
+              except urllib.error.HTTPError as e:
+                  out['http']=e.code
+                  detail=e.read(2000).decode('utf-8','replace').lower()
+                  out['error_mentions_language']='language' in detail or 'lang' in detail
+                  out['error_mentions_bbox']='bbox' in detail or 'bounding' in detail
+              except Exception as e:
+                  out['error_type']=type(e).__name__
+              out['elapsed_ms']=round((time.monotonic()-t)*1000)
+              print('CB6_STEP160_PHOTON '+json.dumps(out,sort_keys=True),flush=True)
+              return out
+          for provider in ('photon',):
+              for case in cases:
+                  out=call(provider,case)
+                  if out.get('http')!=200: break
+                  time.sleep(2)
+          PY
