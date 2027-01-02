@@ -1,0 +1,60 @@
+name: CB6 Step157 building name evaluation
+'on':
+  push:
+    branches:
+      - cb6-step157-places-evaluation-20270102
+    paths:
+      - .github/workflows/cb6-step157-building-evaluation.yml
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Bounded public building name search
+        env:
+          TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os,json,re,time,urllib.request,urllib.error,unicodedata,uuid,math
+          key=os.environ.get("TOMTOM_API_KEY","")
+          if not key:
+           print('CB6_BUILDING_PROBE {"status":"KEY_MISSING"}');raise SystemExit(0)
+          def norm(s):
+           return "".join(c for c in unicodedata.normalize("NFKC",str(s)).lower() if c.isalnum())
+          loc={"type":"point","coordinates":[141.35,43.06]}
+          cases=[
+           ("generic_ja","マンション",[],[],5000),
+           ("generic_en","apartment",[],[],5000),
+           ("category_only","",["flats_or_apartment_complex"],[],5000),
+           ("public_name_a","ウィステリア南1条",[],["ウィステリア南1条","wisteria minami 1","wisteria south 1"],15000),
+           ("public_name_b","シーザーズマンション",[],["シーザーズマンション","caesars mansion","caesar's mansion","cesars mansion"],15000),
+          ]
+          count=0
+          for tag,q,types,aliases,radius in cases:
+           filters={"types":["poi"],"countryCodesIso2":["JP"],"geometry":{"type":"circle","center":[141.35,43.06],"radiusInMeters":radius}}
+           if types:filters["poiTypes"]=types
+           body={"query":q,"origin":loc,"preferences":{"geometry":loc},"filters":filters,"maxResults":60}
+           req=urllib.request.Request("https://api.tomtom.com/maps/orbis/places/discover",data=json.dumps(body,ensure_ascii=False).encode(),headers={"TomTom-Api-Key":key,"TomTom-Api-Version":"3","Attributes":"results(id,title,position,poiTypes,address)","Content-Type":"application/json","Accept-Language":"ja-JP,ja;q=0.9","Session-Id":str(uuid.uuid4())},method="POST")
+           t=time.monotonic(); count+=1
+           try:
+            with urllib.request.urlopen(req,timeout=12) as response:
+             http=response.status;data=json.load(response)
+           except urllib.error.HTTPError as e:http=e.code;data={}
+           except Exception as e:http=type(e).__name__;data={}
+           rows=data.get("results",[]) if isinstance(data,dict) else []
+           result={"case":tag,"http":http,"ms":round((time.monotonic()-t)*1000),"returned":len(rows),"valid_coordinate":0,"building_tag":0,"building_name_hint":0,"exact_or_alias_name":0,"address_present":0}
+           for r in rows:
+            title=r.get("title",""); n=norm(title)
+            tags={t.get("id","") for t in r.get("poiTypes",[]) if isinstance(t,dict)}
+            result["building_tag"]+=int(bool(tags.intersection({"flats_or_apartment_complex","residential_entrance"})))
+            result["building_name_hint"]+=int(bool(re.search(r"マンション|アパート|レジデンス|コーポ|apartments?|condominium|residence|mansion",unicodedata.normalize("NFKC",title).lower())))
+            result["exact_or_alias_name"]+=int(bool(aliases and any(norm(a) in n for a in aliases)))
+            result["address_present"]+=int(bool(r.get("address")))
+            p=r.get("position",{}).get("coordinates",[])
+            if isinstance(p,list) and len(p)==2 and all(isinstance(v,(int,float)) and math.isfinite(v) for v in p) and 139<=p[0]<=147 and 40<=p[1]<=46:result["valid_coordinate"]+=1
+           print("CB6_BUILDING_PROBE "+json.dumps(result,sort_keys=True),flush=True)
+           if http in (401,403,429) or not isinstance(http,int):break
+          print("CB6_BUILDING_PROBE "+json.dumps({"total_requests":count,"raw_response_saved":False}),flush=True)
+          PY
