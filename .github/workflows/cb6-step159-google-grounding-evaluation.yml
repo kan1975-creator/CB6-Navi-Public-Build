@@ -1,0 +1,81 @@
+name: CB6 Step159 free Google Search grounding display evaluation
+'on':
+  push:
+    branches:
+      - cb6-step157-places-evaluation-20270102
+    paths:
+      - .github/workflows/cb6-step159-google-grounding-evaluation.yml
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Three public searches on confirmed free project only
+        env:
+          GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          umask 077
+          python3 - <<'PY'
+          import urllib.request,urllib.error,os,json,time,html,pathlib,subprocess,base64
+          key=os.environ.pop('GEMINI_KEY','')
+          if not key:
+              print('CB6_STEP159_LIVE '+json.dumps({'status':'secret_missing'}),flush=True)
+              raise SystemExit(0)
+          cases=[
+              ('building','札幌市の「ウィステリア南1条」という公開施設の正式名称と所在地を、実際にGoogle検索して確認し、出典付きで教えてください。推測はしないでください。'),
+              ('ramen','札幌市東区のラーメン店を実際にGoogle検索して、店舗名と公開されている住所を3件程度、出典付きで教えてください。不確かな場合はその旨を書いてください。'),
+              ('ambiguous','「さっぽろしやくしょ」と入力したとき、実際にGoogle検索して正式名称と所在地を出典付きで教えてください。')
+          ]
+          blocks=[]
+          for tag,prompt in cases:
+              t=time.monotonic()
+              out={'case':tag,'model':'gemini-2.5-flash-lite'}
+              payload={'contents':[{'parts':[{'text':prompt}]}],'tools':[{'google_search':{}}],'generationConfig':{'temperature':0.1,'maxOutputTokens':1500}}
+              req=urllib.request.Request('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent',data=json.dumps(payload,ensure_ascii=False).encode(),headers={'x-goog-api-key':key,'Content-Type':'application/json'},method='POST')
+              try:
+                  with urllib.request.urlopen(req,timeout=60) as resp:
+                      out['http']=resp.status
+                      obj=json.loads(resp.read())
+                  can=(obj.get('candidates') or [{}])[0]
+                  ground=can.get('groundingMetadata') or {}
+                  body=''.join(p.get('text','') for p in can.get('content',{}).get('parts',[]) if not p.get('thought'))
+                  widget=(ground.get('searchEntryPoint') or {}).get('renderedContent','')
+                  source=(ground.get('groundingChunks') or [])
+                  out.update({'response_model':obj.get('modelVersion'),'answer_present':bool(body),'search_query_metadata_present':bool(ground.get('webSearchQueries')),'source_metadata_present':bool(source),'search_suggestions_present':bool(widget),'finish_reason':can.get('finishReason')})
+                  if body and widget and source:
+                      # End-user display preview only; no automated extraction into a location database.
+                      anchors=[]
+                      for chunk in source:
+                          web=chunk.get('web') or {}
+                          url=web.get('uri','')
+                          if url.startswith('https://'):
+                              anchors.append('<li><a href="'+html.escape(url,quote=True)+'">'+html.escape(web.get('title') or url)+'</a></li>')
+                      blocks.append('<article><h2>'+html.escape(prompt)+'</h2><div class="answer">'+html.escape(body)+'</div><h3>出典</h3><ul>'+''.join(anchors)+'</ul>'+widget+'</article>')
+                  else:
+                      blocks.append('<article><h2>'+html.escape(prompt)+'</h2><p>出典・検索候補付きの表示可能な回答を取得できませんでした。</p></article>')
+              except urllib.error.HTTPError as e:
+                  out['http']=e.code
+                  try:
+                      out['api_status']=json.loads(e.read()).get('error',{}).get('status')
+                  except Exception: pass
+              except Exception as e:
+                  out['error_type']=type(e).__name__
+              out['elapsed_ms']=round((time.monotonic()-t)*1000)
+              print('CB6_STEP159_LIVE '+json.dumps(out,sort_keys=True),flush=True)
+              if out.get('http') != 200: break
+          if blocks:
+              p=pathlib.Path(os.environ['RUNNER_TEMP'])
+              cert=p/'step159-cert.pem'
+              cert.write_text("-----BEGIN CERTIFICATE-----\nMIIELTCCApWgAwIBAgIUbk9MTeasWvvcmT1Jzs/IxtQCIDgwDQYJKoZIhvcNAQEL\nBQAwJjEkMCIGA1UEAwwbQ0I2IFN0ZXAxNTkgZXZhbHVhdGlvbiBvbmx5MB4XDTI3\nMDEwMjEwNDIzOFoXDTI3MDEwNDEwNDIzOFowJjEkMCIGA1UEAwwbQ0I2IFN0ZXAx\nNTkgZXZhbHVhdGlvbiBvbmx5MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKC\nAYEAu98I+j742+F8oc0hgzDFYaKQ7+qGy6ShzoRiaLEoOfpWv8Pm/a3wk7t6FSbP\nize8sERq7XlZ0W/7CbZcHAcyo6WEMYk95EHxQ54M46jBjUrYX+LLCQRTfclR2XBS\nBiyV7m/aZVqEYDX/qF0ygcv0gBeKxOSZe6w/ufJO0PXMsLokx9xcq3bz1ih5gVuG\n/acCbyJ2EGmS2U0sEize94xtR5L+Q6LkXgNKsBDwPqjHet06toxhOPPTxGBp+9jU\nSl+mFz1SGmgm7aIgreab4pnkBPNDJgLoL4CT0r7/U0md7aaJiQLs+XrpqxbBt4qj\nXYpcGrFXRKa370BsjyRCErOvRCDSkG84GxwAICX4jgu5T6AOK/D17t7umyEjMIuS\nuAKeDqtO5//vd9RAisWABh3+NrqnQXGBqX8rFi8Y9rMkoOpXU4+F0pTccOY19P33\nlmT+IucmvOtXxEceaXoNVy1ybkksRQ+fnvhtVBGldet4i4yxyMV0XrHhTdf4FXsh\nXxX1AgMBAAGjUzBRMB0GA1UdDgQWBBTaC+Vq3vklyCg1M8g8Khbge0kIujAfBgNV\nHSMEGDAWgBTaC+Vq3vklyCg1M8g8Khbge0kIujAPBgNVHRMBAf8EBTADAQH/MA0G\nCSqGSIb3DQEBCwUAA4IBgQBeS5Gr4Y0WBLUmCpnwkxgYtPaGOmIvw4RYAmaLRLNA\nyVkzXrm+dDfHGNCqkcWkkL41J1juZe0dItenxr8O7KD44nt/t0qI7k9CmhiNVza0\nTpzCqkyVQg9tEK2A2Gr8NjfvhvJJbnxP0shgSCxm65Hxob1IXFIhEL5OI7zSWwfr\nzjdGo2ynMSwDMCUU8B4fxzJlu9+3O38nfOCdaqMrK0296rjwTTqWaywfRPxtrNAC\nQ5UIFf+pLaLfUbb6hfrgu1C6yRSRHfXnSZdCYlmMip7UEULwrUh3sQjA0v/R6yTt\nggcU8RY0rFvtqKHevuXsy+9OceqBBHlItxCKvcXyKJCstklk4ObUj+a/J/I1zWfD\nFnaoEP/BPP1cMWWgGOlSlWk+LwLJ0yCxrj8xa9AllO7wFyRdD/oQc2MEM8L00cqH\nCI8JZli7LT9skCdECv2CxHckm13MztUHoGrw9Fir+yCTTS4BYxCd6GwAj8VMZ0Bs\nFEB8aCHAryBL2lghPDUWn7k=\n-----END CERTIFICATE-----\n")
+              page=p/'step159-preview.html'
+              page.write_text('''<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src https: data:; font-src https:; base-uri 'none'; form-action 'none'"><title>CB6 Navi Google検索 表示確認</title><style>body{font-family:system-ui,sans-serif;max-width:850px;margin:24px auto;padding:16px;line-height:1.6}article{border:1px solid #ccc;border-radius:12px;padding:18px;margin:18px 0}.answer{white-space:pre-wrap;overflow-wrap:anywhere}a{overflow-wrap:anywhere}h2{font-size:1.12rem}h3{font-size:1rem}</style><h1>Google検索連携・表示テスト</h1><p>Geminiの回答原文と出典・検索候補。目的地登録には使用していません。</p>'''+''.join(blocks)+'</html>',encoding='utf8')
+              encrypted=p/'step159-preview.cms'
+              subprocess.run(['openssl','cms','-encrypt','-binary','-aes-256-cbc','-in',str(page),'-outform','DER','-out',str(encrypted),str(cert)],check=True)
+              data=base64.b64encode(encrypted.read_bytes()).decode()
+              for i in range(0,len(data),3000):
+                  print('CB6_STEP159_CMS %04d %s'%(i//3000,data[i:i+3000]),flush=True)
+              page.unlink()
+              encrypted.unlink()
+          PY
