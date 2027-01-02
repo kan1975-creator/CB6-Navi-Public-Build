@@ -1,0 +1,44 @@
+name: CB6 Step156 Gemini response diagnostic only
+'on':
+  push:
+    branches:
+    - cb6-step156-gemini-diagnostic-20270102
+    paths:
+    - .github/workflows/cb6-step156-gemini-probe.yml
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+    - name: One-time transport certificate
+      run: 'set -eu
+
+        umask 077
+
+        mkdir -p "$RUNNER_TEMP/cert"
+
+        openssl req -x509 -newkey rsa:3072 -nodes -keyout "$RUNNER_TEMP/input-key.pem" -out "$RUNNER_TEMP/cert/input-public.pem" -subj "/CN=CB6-Step156-probe-$GITHUB_RUN_ID/" -days 1 >/dev/null 2>&1
+
+        printf ''%s\n'' "$GITHUB_RUN_ID" > "$RUNNER_TEMP/cert/run-id.txt"
+
+        '
+    - uses: actions/upload-artifact@v4
+      with:
+        name: cb6-step156-probe-cert
+        path: ${{ runner.temp }}/cert/
+        retention-days: 1
+    - name: Authenticate and decrypt one private synthetic request
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: "set -euo pipefail\numask 077\nt=\"$RUNNER_TEMP\"\nfor i in $(seq 1 120); do\n if gh api \"repos/$GITHUB_REPOSITORY/contents/step156-gemini-probe/$GITHUB_RUN_ID/request.b64?ref=cb6-step156-gemini-diagnostic-20270102\" --jq .content 2>/dev/null | base64 -d > \"$t/encoded\" && test -s \"$t/encoded\"; then break; fi\n sleep 5\ndone\nbase64 -d \"$t/encoded\" > \"$t/request.cms\"\nopenssl cms -decrypt -binary -inform DER -in \"$t/request.cms\" -recip \"$t/cert/input-public.pem\" -inkey \"$t/input-key.pem\" -out \"$t/request.json\"\necho \"582378aaa7435888fe5e44100cb8ef8bd86e326dddb7801e44552b4a951b5217  $t/request.json\" | sha256sum -c -\nrm -f \"$t/input-key.pem\"\n"
+    - name: Single public synthetic Gemini request and private response
+      env:
+        GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+      run: "set -euo pipefail\numask 077\npython3 - <<'PYPROBE'\nimport urllib.request,urllib.error,os,json,time\nfrom pathlib import Path\np=Path(os.environ['RUNNER_TEMP'])\nkey=os.environ.pop('GEMINI_KEY','').strip()\nassert key\nr=urllib.request.Request('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent',data=(p/'request.json').read_bytes(),headers={'Content-Type':'application/json','Accept':'application/json','x-goog-api-key':key},method='POST')\ntry:\n with urllib.request.urlopen(r,timeout=20) as res:\n  status=res.status;body=res.read(65537)\nexcept urllib.error.HTTPError as x:status=x.code;body=x.read(65537)\nassert len(body)<=65536\n# No raw key, prompt, or response ever logged.\nassert key.encode() not in body\n(p/'response.json').write_text(json.dumps({'status':status,'body':json.loads(body),'run_id':int(os.environ['GITHUB_RUN_ID'])}))\nprint('SYNTHETIC_GEMINI_HTTP',status)\nPYPROBE\ncat > \"$RUNNER_TEMP/result-public.pem\" <<'CERT'\n-----BEGIN CERTIFICATE-----\nMIIELzCCApegAwIBAgIUbRBi2WNVpMHmYLdQYSSTWDfVpogwDQYJKoZIhvcNAQEL\nBQAwJzElMCMGA1UEAwwcQ0I2LVN0ZXAxNTYtUHJpdmF0ZS1SZWNvdmVyeTAeFw0y\nNzAxMDIwNzM2MzJaFw0yNzAyMDEwNzM2MzJaMCcxJTAjBgNVBAMMHENCNi1TdGVw\nMTU2LVByaXZhdGUtUmVjb3ZlcnkwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGK\nAoIBgQDHHJnIiOn7zW0MAdr4m0DxL6Kqu2ni3v9cWJNY3clSWR8rojCmzyZspOZY\nOEOjqveTiCsEH8Z3DeNNaA2W1z2aEuWXyIVJDSe7+HbYzJKDA5fmVR+a60tBGWl1\nUMHrua/+Sf3R7qjYvqHOHHmlq4ou3CzsDxHX8uTjqRshQu2lCBHzj6qPWR2DCUIs\nC67exDTlc6AxvQIvJNI/ixlOvg9MgEhOJoj6UdTYn1Q8La6637PbCnIz6Zohl/Rc\nzyJWw3vRUmpoZzZuAdlvLaC6O82k2rwSjvIGW3qFUPIlOIEbPjc0NK7p9Ox0lZ8V\nfXilRJ2fPLDvYjBmf0hRWedrMserJ1ZpuygmniONdxrzETH7G3rbLlf2+WyLjFVa\n2Si3XrgK8HOtwNU+v6SHKgQ9/LhLsz8FUv7vB6J7xQpsLcBzoGd+HcrcRkxNL8BN\nHehJjVvKE/FoN9HQ5/Ug340trwyR38BwG9hNvkavSfEbbcezKKvWhHGtVMN/tPCY\nIqFalRcCAwEAAaNTMFEwHQYDVR0OBBYEFDQAOk91OJyFW2AYe6v5K5Rsyok8MB8G\nA1UdIwQYMBaAFDQAOk91OJyFW2AYe6v5K5Rsyok8MA8GA1UdEwEB/wQFMAMBAf8w\nDQYJKoZIhvcNAQELBQADggGBAMJhDsYbjPhQKeTlxwQIioPcg68EHXNrJq14SPaA\naU/ZEDms+ZgQjyAU9EzgOMT8Bbb8OPiTBqlLuYJapCG2aVGwlAvlG/c2vvlagtnS\ncbQSsxhR+CGzCXLPqU5LUanbG+eeQnaR5Xi9D2Tyg8oFyHrnk6Fubgws7/W1wtls\nc1ziaFUeLJiM4bAWrtYtY1TdVqpHuBwBZngZeKKl2Ani1XtONRz9EgNxlro0WxbB\nr63sUDYGEz8DyGNg31S5w/f3+WX4UftEmUWZZ+PZmcKADc6UGffwEdwQFKkNKjlp\n1ijHtoRpqxVdY42DpU1bjUMW2wIbG1kvfwkwFsfJk3/ipGaNy9voFSsKLMYRuOr5\n/uByP5Zg2hS1pou0i6Jm5o4AjV35cl2rKvyClGWA5uSZH0GMJPUMyFfgjV0BLT+3\no1j6Yy0BlZmnwkRSE6rD2UUBH6/SQssTMqD9WCPYoTI5D663OOw2P/Hxen93vIwy\nXA89KLT/QL6u9N77Gnlt/noGFg==\n-----END CERTIFICATE-----\nCERT\nmkdir -p \"$RUNNER_TEMP/result\"\nopenssl cms -encrypt -binary -aes-256-gcm -in \"$RUNNER_TEMP/response.json\" -outform DER -out \"$RUNNER_TEMP/result/response.cms\" \"$RUNNER_TEMP/result-public.pem\"\n(cd \"$RUNNER_TEMP/result\" && sha256sum response.cms > SHA256SUMS)\n"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: CB6_STEP156_PROBE_ENCRYPTED
+        path: ${{ runner.temp }}/result/
+        retention-days: 1
