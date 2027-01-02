@@ -1,0 +1,129 @@
+name: CB6 Step157 Places search bounded evaluation
+'on':
+  push:
+    branches:
+      - cb6-step157-places-evaluation-20270102
+    paths:
+      - .github/workflows/cb6-step157-places-evaluation.yml
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Compare Orbis Discover and legacy Search
+        env:
+          TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import urllib.request, urllib.error, urllib.parse
+          import os, json, time, math, re, uuid, unicodedata
+          
+          key=os.environ.get("TOMTOM_API_KEY","")
+          if not key:
+              print("CB6_PLACES_PROBE "+json.dumps({"state":"KEY_MISSING"})); raise SystemExit(0)
+          
+          def meters(lat,lon,y,x):
+              a=math.sin(math.radians(y-lat)/2)**2+math.cos(math.radians(lat))*math.cos(math.radians(y))*math.sin(math.radians(x-lon)/2)**2
+              return round(12742000*math.asin(min(1,math.sqrt(a))))
+          def norm(s):
+              return unicodedata.normalize("NFKC",str(s)).lower()
+          def call(req):
+              start=time.monotonic()
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as resp:
+                      code=resp.status
+                      data=json.load(resp)
+                  return code, data,round((time.monotonic()-start)*1000)
+              except urllib.error.HTTPError as e:
+                  return e.code,None,round((time.monotonic()-start)*1000)
+              except Exception as e:
+                  return type(e).__name__,None,round((time.monotonic()-start)*1000)
+          def summarize(tag,code,data,ms,lat,lon,radius,kind,old=False):
+              d={"case":tag,"http":code,"ms":ms,"results":0,"coordinate_valid":0,"within_radius":0,"name_evidence":0,"category_evidence":0,"name_or_category":0,"address_present":0,"hours_present":0,"japanese_title":0,"unique_ids":0}
+              dist=[]; evidence_dist=[]; ids=set()
+              if isinstance(data,dict):
+                  rows=data.get("results",[])
+                  if not isinstance(rows,list):rows=[]
+                  d["results"]=len(rows)
+                  for row in rows:
+                      if not isinstance(row,dict):continue
+                      try:
+                          title=row.get("title","")
+                          tags=[]
+                          if old:
+                              title=row.get("poi",{}).get("name","")
+                              tags=[str(z.get("name","")) for z in row.get("poi",{}).get("classifications",[]) if isinstance(z,dict)]
+                              tags.extend(str(z) for z in row.get("poi",{}).get("categories",[]))
+                              p=row.get("position",{}); y,x=p.get("lat"),p.get("lon")
+                          else:
+                              for t in row.get("poiTypes",[]) or []:
+                                  if isinstance(t,dict):tags.extend([str(t.get("id","")),str(t.get("parentId",""))])
+                              p=row.get("position",{}).get("coordinates",[])
+                              x,y=p if isinstance(p,list) and len(p)==2 else (None,None)
+                          s=norm(title); ts=norm(" ".join(tags))
+                          if kind=="ramen":
+                              n=bool(re.search(r"ラーメン|らーめん|らぁめん|らあめん|らぁ麺|拉麺|らー麺|ramen|中華そば|つけ麺|つけめん|麺屋|麺処",s))
+                              c="ramen" in ts
+                          elif kind=="convenience":
+                              n=bool(re.search(r"セイコーマート|セコマ|セブン.?イレブン|ローソン|ファミリーマート|コンビニ|seicomart|7.eleven|lawson|familymart",s))
+                              c="convenience" in ts
+                          elif kind=="cityhall":
+                              n=bool(re.search(r"市役所|city hall|city office",s)) and not bool(re.search(r"食堂|売店|銀行|駐車場|支店",s))
+                              c=False
+                          else:
+                              n=bool(re.search(r"北.?1.?条|北一条|札幌市役所",s))
+                              c=False
+                          d["name_evidence"]+=int(n);d["category_evidence"]+=int(c);d["name_or_category"]+=int(n or c)
+                          d["japanese_title"]+=int(bool(re.search(r"[\u3040-\u30ff\u3400-\u9fff]",s)))
+                          d["address_present"]+=int(bool(row.get("address")))
+                          d["hours_present"]+=int(bool(row.get("openingHours")))
+                          if row.get("id"):ids.add(str(row["id"]))
+                          if isinstance(y,(float,int)) and isinstance(x,(float,int)) and math.isfinite(x) and math.isfinite(y) and 40<=y<=46 and 139<=x<=147:
+                              d["coordinate_valid"]+=1
+                              v=meters(lat,lon,y,x);dist.append(v)
+                              if n or c:evidence_dist.append(v)
+                              d["within_radius"]+=int(v<=radius+10)
+                      except (TypeError,ValueError,AttributeError):continue
+              d["unique_ids"]=len(ids)
+              if dist:d["nearest_m"]=min(dist);d["furthest_m"]=max(dist)
+              if evidence_dist:d["nearest_evidence_m"]=min(evidence_dist)
+              print("CB6_PLACES_PROBE "+json.dumps(d,ensure_ascii=False,sort_keys=True),flush=True)
+              return d
+          
+          # Public test points only, not the user's GPS fix. Each case is at most one API request.
+          cases=[
+           ("sapporo_ramen","ラーメン",43.06,141.35,5000,"ramen",None),
+           ("sapporo_ramen_restaurant","ラーメン",43.06,141.35,5000,"ramen",["restaurant"]),
+           ("sapporo_miso","味噌ラーメン",43.06,141.35,5000,"ramen",["restaurant"]),
+           ("sapporo_typo","ラメーン",43.06,141.35,5000,"ramen",["restaurant"]),
+           ("asahikawa_ramen","ラーメン",43.77,142.36,5000,"ramen",["restaurant"]),
+           ("rumoi_ramen","ラーメン",43.94,141.64,5000,"ramen",["restaurant"]),
+           ("sapporo_convenience","コンビニ",43.06,141.35,5000,"convenience",["convenience_store"]),
+           ("hokkaido_cityhall","北海道 市役所",43.06,141.35,500000,"cityhall",None),
+           ("sapporo_public_address","札幌市中央区北1条西2丁目",43.06,141.35,10000,"address",None),
+          ]
+          count=0
+          for tag,q,lat,lon,radius,kind,pt in cases:
+              loc={"type":"point","coordinates":[lon,lat]}
+              filters={"types":["address","street","poi"] if kind=="address" else ["poi"],"countryCodesIso2":["JP"],"geometry":{"type":"circle","center":[lon,lat],"radiusInMeters":radius}}
+              if pt:filters["poiTypes"]=pt
+              # The official circle center schema is a position array.
+              payload={"query":q,"origin":loc,"preferences":{"geometry":loc},"filters":filters,"maxResults":60}
+              req=urllib.request.Request("https://api.tomtom.com/maps/orbis/places/discover",data=json.dumps(payload,ensure_ascii=False).encode(),headers={
+                 "TomTom-Api-Key":key,"TomTom-Api-Version":"3","Attributes":"results(id,title,position,poiTypes,address,distanceInMeters,openingHours)","Content-Type":"application/json","Accept":"application/json","Accept-Language":"ja-JP,ja;q=0.9","Session-Id":str(uuid.uuid4())},method="POST")
+              code,data,ms=call(req);count+=1
+              summarize(tag,code,data,ms,lat,lon,radius,kind)
+              if code in (401,403,429) or not isinstance(code,int): break
+              if code==400 and count==1:break
+          # One old Search API comparator, unless quota exhausted or key missing.
+          if code!=429:
+              lat,lon=43.06,141.35
+              params={"key":key,"countrySet":"JP","lat":lat,"lon":lon,"radius":5000,"limit":60,"idxSet":"POI","language":"ja-JP"}
+              u="https://api.tomtom.com/search/2/search/"+urllib.parse.quote("ラーメン")+".json?"+urllib.parse.urlencode(params)
+              code,data,ms=call(urllib.request.Request(u,headers={"Accept":"application/json"}));count+=1
+              summarize("legacy_sapporo_ramen",code,data,ms,lat,lon,5000,"ramen",True)
+          print("CB6_PLACES_PROBE "+json.dumps({"requests_total":count,"no_raw_results_saved":True},sort_keys=True),flush=True)
+          PY
