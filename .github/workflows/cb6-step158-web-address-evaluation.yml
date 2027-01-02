@@ -1,0 +1,52 @@
+name: CB6 Step158 keyless web address evaluation
+'on':
+  push:
+    branches:
+      - cb6-step157-places-evaluation-20270102
+    paths:
+      - .github/workflows/cb6-step158-web-address-evaluation.yml
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Two publicly listed building names
+        run: |
+          python3 - <<'PY'
+          import urllib.request,urllib.error,urllib.parse,json,time,re,unicodedata
+          def norm(s):
+              s=unicodedata.normalize('NFKC',s)
+              for v in ('番地','番','号'):
+                  s=s.replace(v,'')
+              return ''.join(c for c in s if c.isalnum())
+          # Public building names and published addresses; no user's location or private address.
+          tests=[
+              ('wisteria','北海道 札幌 ウィステリア南1条 所在地 住所','ウィステリア南1条','南1条西14丁目29181'),
+              ('caesars','北海道 シーザーズマンション 所在地 住所','シーザーズマンション','滝川市栄町3丁目528')
+          ]
+          for tag,query,name,address in tests:
+              start=time.monotonic()
+              req=urllib.request.Request('https://api.tavily.com/search',data=json.dumps({'query':query,'max_results':5,'search_depth':'basic','include_answer':False,'include_raw_content':False},ensure_ascii=False).encode(),headers={'Content-Type':'application/json','X-Tavily-Access-Mode':'keyless'},method='POST')
+              try:
+                  with urllib.request.urlopen(req,timeout=20) as resp:
+                      code=resp.status
+                      data=json.load(resp)
+              except urllib.error.HTTPError as e:
+                  code=e.code;data={}
+              except Exception as e:
+                  code=type(e).__name__;data={}
+              matches=set();names=0;address_matches=0;official=0
+              rows=data.get('results',[]) if isinstance(data,dict) else []
+              for row in rows:
+                  s=norm(str(row.get('title',''))+' '+str(row.get('content','')))
+                  host=urllib.parse.urlparse(str(row.get('url',''))).hostname or ''
+                  n=norm(name) in s
+                  a=norm(address) in s
+                  names+=int(n);address_matches+=int(n and a)
+                  if n and a:matches.add(host)
+                  if n and a and tag=='wisteria' and any(host==d or host.endswith('.'+d) for d in ('msnw-wis.jp','msnw-wiss1bld.jp','mlit.go.jp')): official+=1
+              print('CB6_WEB_ADDRESS_PROBE '+json.dumps({'case':tag,'http':code,'returned':len(rows),'name_evidence':names,'name_and_published_address_match':address_matches,'distinct_matching_hosts':len(matches),'official_or_public_registry_matches':official,'elapsed_ms':round((time.monotonic()-start)*1000)},sort_keys=True),flush=True)
+              if code in (401,403,429) or not isinstance(code,int):break
+          PY
