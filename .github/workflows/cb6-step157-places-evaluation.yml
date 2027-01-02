@@ -93,37 +93,34 @@ jobs:
               print("CB6_PLACES_PROBE "+json.dumps(d,ensure_ascii=False,sort_keys=True),flush=True)
               return d
           
-          # Public test points only, not the user's GPS fix. Each case is at most one API request.
+          # English keyword adaptation evaluation; no repeated cases from the first run.
           cases=[
-           ("sapporo_ramen","ラーメン",43.06,141.35,5000,"ramen",None),
-           ("sapporo_ramen_restaurant","ラーメン",43.06,141.35,5000,"ramen",["restaurant"]),
-           ("sapporo_miso","味噌ラーメン",43.06,141.35,5000,"ramen",["restaurant"]),
-           ("sapporo_typo","ラメーン",43.06,141.35,5000,"ramen",["restaurant"]),
-           ("asahikawa_ramen","ラーメン",43.77,142.36,5000,"ramen",["restaurant"]),
-           ("rumoi_ramen","ラーメン",43.94,141.64,5000,"ramen",["restaurant"]),
-           ("sapporo_convenience","コンビニ",43.06,141.35,5000,"convenience",["convenience_store"]),
-           ("hokkaido_cityhall","北海道 市役所",43.06,141.35,500000,"cityhall",None),
-           ("sapporo_public_address","札幌市中央区北1条西2丁目",43.06,141.35,10000,"address",None),
+           ("sapporo_en_ramen","ramen",43.06,141.35,5000,"ramen",None),
+           ("sapporo_en_ramen_restaurant","ramen restaurant",43.06,141.35,5000,"ramen",["restaurant"]),
+           ("sapporo_en_miso","miso ramen",43.06,141.35,5000,"ramen",["restaurant"]),
+           ("asahikawa_en_ramen","ramen",43.77,142.36,5000,"ramen",["restaurant"]),
+           ("rumoi_en_ramen","ramen",43.94,141.64,5000,"ramen",["restaurant"]),
+           ("sapporo_named_ichiran","Ichiran",43.06,141.35,5000,"ramen",["restaurant"]),
+           ("sapporo_en_public_address","Kita 1 Nishi 2 Chuo-ku Sapporo",43.06,141.35,10000,"address",None),
           ]
           count=0
           for tag,q,lat,lon,radius,kind,pt in cases:
               loc={"type":"point","coordinates":[lon,lat]}
               filters={"types":["address","street","poi"] if kind=="address" else ["poi"],"countryCodesIso2":["JP"],"geometry":{"type":"circle","center":[lon,lat],"radiusInMeters":radius}}
               if pt:filters["poiTypes"]=pt
-              # The official circle center schema is a position array.
               payload={"query":q,"origin":loc,"preferences":{"geometry":loc},"filters":filters,"maxResults":60}
               req=urllib.request.Request("https://api.tomtom.com/maps/orbis/places/discover",data=json.dumps(payload,ensure_ascii=False).encode(),headers={
                  "TomTom-Api-Key":key,"TomTom-Api-Version":"3","Attributes":"results(id,title,position,poiTypes,address,distanceInMeters,openingHours)","Content-Type":"application/json","Accept":"application/json","Accept-Language":"ja-JP,ja;q=0.9","Session-Id":str(uuid.uuid4())},method="POST")
               code,data,ms=call(req);count+=1
               summarize(tag,code,data,ms,lat,lon,radius,kind)
-              if code in (401,403,429) or not isinstance(code,int): break
-              if code==400 and count==1:break
-          # One old Search API comparator, unless quota exhausted or key missing.
-          if code!=429:
-              lat,lon=43.06,141.35
-              params={"key":key,"countrySet":"JP","lat":lat,"lon":lon,"radius":5000,"limit":60,"idxSet":"POI","language":"ja-JP"}
-              u="https://api.tomtom.com/search/2/search/"+urllib.parse.quote("ラーメン")+".json?"+urllib.parse.urlencode(params)
-              code,data,ms=call(urllib.request.Request(u,headers={"Accept":"application/json"}));count+=1
-              summarize("legacy_sapporo_ramen",code,data,ms,lat,lon,5000,"ramen",True)
+              # Additional counts of known restaurant classifications and query/name match;
+              # no titles, addresses, coordinates, IDs or response payload are published.
+              if isinstance(data,dict):
+                  rows=data.get("results",[])
+                  restaurant=sum(any("restaurant" in str(t.get("id","")) or "restaurant" in str(t.get("parentId","")) for t in r.get("poiTypes",[]) or [] if isinstance(t,dict)) for r in rows)
+                  known=sum(bool(re.search(r"ichiran|一蘭|yamaokaya|山岡家|santouka|santoka|山頭火|menya|men-dokoro",norm(r.get("title","")))) for r in rows)
+                  query_match=sum(bool(re.search(re.escape(q),norm(r.get("title","")))) for r in rows)
+                  print("CB6_PLACES_EXTRA "+json.dumps({"case":tag,"restaurant_type":restaurant,"known_ramen_name_evidence":known,"exact_query_substring":query_match},sort_keys=True),flush=True)
+              if code in (400,401,403,429) or not isinstance(code,int):break
           print("CB6_PLACES_PROBE "+json.dumps({"requests_total":count,"no_raw_results_saved":True},sort_keys=True),flush=True)
           PY
